@@ -30,8 +30,9 @@ pay.example.com {
 			response_header_timeout 65s
 		}
 
-		# 健康检查：后端不可用时返回 503，而不是把连接错误透给用户
-		health_uri /healthz
+		# 主动健康检查：/readyz 只在 PostgreSQL 不可用时返回 503（Redis 故障只降级，不摘除后端）。
+		# 后端被摘除后 Caddy 返回 503，而不是把连接错误透给用户
+		health_uri /readyz
 		health_interval 10s
 		health_timeout 3s
 	}

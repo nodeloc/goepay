@@ -76,7 +76,7 @@ type Plugin interface {
 一个插件实例要同时服务**所有**使用它的通道和**所有**并发请求，所以：
 
 - **插件无状态。** 通道参数（含密钥）每次从 `*channel.Channel.Config` 解析，用完即弃，不得保存在结构体字段、包级变量或任何缓存里。`demopay` 的 `loadConfig` 就是标准写法：每次调用现解析一个局部的 `config`。
-- **外部依赖只有 `channel.Deps` 三样：** 出站 HTTP 一律用 `Deps.HTTP`（统一超时与代理，测试时可替换成假上游的客户端）；取当前时间用 `Deps.Now()`（测试可以固定时间）；打日志用 `Deps.Logger`。`New` 里记得调用 `deps.WithDefaults()`。
+- **外部依赖只有 `channel.Deps` 三样：** 出站 HTTP 一律用 `Deps.HTTP`（统一超时与代理，测试时可替换成假上游的客户端；注册时 `plugins.RegisterAll` 会用 `Deps.WithMetrics(插件名)` 给每个插件包一层，按插件记录上游耗时与错误数，见架构说明 4.9）；取当前时间用 `Deps.Now()`（测试可以固定时间）；打日志用 `Deps.Logger`。`New` 里记得调用 `deps.WithDefaults()`。
 - **方法必须并发安全。** 无状态的插件天然满足。
 
 无状态有两种被接受的例外，新增时请在包注释里写明理由：

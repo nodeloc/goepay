@@ -36,6 +36,13 @@ x-goepay: &goepay
     GOEPAY_SHUTDOWN_TIMEOUT_SECONDS: ${GOEPAY_SHUTDOWN_TIMEOUT_SECONDS:-20}
     GOEPAY_IP2REGION_V4: ${GOEPAY_IP2REGION_V4:-./data/ip2region_v4.xdb}
     GOEPAY_IP2REGION_V6: ${GOEPAY_IP2REGION_V6:-./data/ip2region_v6.xdb}
+    GOEPAY_DB_STATEMENT_TIMEOUT_SECONDS: ${GOEPAY_DB_STATEMENT_TIMEOUT_SECONDS:-30}
+    GOEPAY_DB_IDLE_TX_TIMEOUT_SECONDS: ${GOEPAY_DB_IDLE_TX_TIMEOUT_SECONDS:-60}
+    GOEPAY_HTTP_REQUEST_TIMEOUT_SECONDS: ${GOEPAY_HTTP_REQUEST_TIMEOUT_SECONDS:-30}
+    GOEPAY_REDIS_OP_TIMEOUT_MS: ${GOEPAY_REDIS_OP_TIMEOUT_MS:-200}
+    GOEPAY_REDIS_BREAKER_THRESHOLD: ${GOEPAY_REDIS_BREAKER_THRESHOLD:-5}
+    GOEPAY_REDIS_BREAKER_COOLDOWN_SECONDS: ${GOEPAY_REDIS_BREAKER_COOLDOWN_SECONDS:-10}
+    GOEPAY_REDIS_REQUIRED: ${GOEPAY_REDIS_REQUIRED:-false}
     TZ: Asia/Shanghai
   depends_on:
     postgres:
@@ -72,9 +79,16 @@ services:
   worker:
     <<: *goepay
     command: ["worker"]
-    # worker 不监听 HTTP，镜像自带的健康检查对它没有意义
+    environment:
+      <<: *goepay-env
+      # worker 没有业务端口：在容器内的本机地址上提供 /livez（调度器心跳）与 /metrics，供下面的健康检查使用
+      GOEPAY_METRICS_ADDR: 127.0.0.1:9191
     healthcheck:
-      disable: true
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:9191/livez"]
+      interval: 15s
+      timeout: 3s
+      start_period: 20s
+      retries: 3
 
   postgres:
     image: postgres:18-alpine
