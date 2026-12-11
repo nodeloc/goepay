@@ -52,7 +52,7 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 		return fail("缺少必要参数")
 	}
 	if appID := chutil.FirstNonEmpty(data["sub_appid"], data["appid"]); !knownAppID(c, req.Channel, appID) {
-		p.deps.Logger.Info("wxpay: 通知的 appid 不是通道配置或绑定的 appid，按商户自带 appid 处理",
+		p.deps.Logger.InfoContext(ctx, "wxpay: 通知的 appid 不是通道配置或绑定的 appid，按商户自带 appid 处理",
 			"trade_no", data["out_trade_no"], "appid", appID)
 	}
 	res := &channel.NotifyResult{TradeNo: data["out_trade_no"], Ack: xmlAck(true, "OK")}

@@ -12,6 +12,9 @@ Type=exec
 User=goepay
 Group=goepay
 EnvironmentFile=/etc/goepay/goepay.env
+# 可选：/metrics 与本机健康检查（/livez、/readyz）的独立端口（worker 没有业务端口，/livez 反映调度器心跳）。
+# server 与 worker 必须用不同端口，所以写在各自的 unit 里，不要写进共用的 goepay.env（那里的同名变量会覆盖这里）。
+#Environment=GOEPAY_METRICS_ADDR=127.0.0.1:9191
 ExecStart=/usr/local/bin/goepay worker
 Restart=on-failure
 RestartSec=3

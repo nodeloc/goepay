@@ -185,7 +185,7 @@ func (h *handler) withMerchant(next http.Handler) http.Handler {
 		}
 		if m == nil || m.Status == model.MerchantBanned {
 			if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, id); err != nil {
-				h.a.Logger.Warn("merchant: 吊销已停用商户的会话失败", "merchant_id", id, "err", err)
+				h.a.Logger.WarnContext(r.Context(), "merchant: 吊销已停用商户的会话失败", "merchant_id", id, "err", err)
 			}
 			h.a.Auth.ClearCookie(w, auth.KindMerchant)
 			httpx.Fail(w, r, model.Unauthorized("账号已被停用，如有疑问请联系平台"))

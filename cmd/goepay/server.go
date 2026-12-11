@@ -158,15 +158,24 @@ func serve(ctx context.Context, a *app.App, ln net.Listener, withWorker bool) er
 		workerDone   chan error
 		workerCancel context.CancelFunc = func() {}
 	)
+	var alive func() bool // 指标端口 /livez 的判定：带 worker 时看调度器心跳
 	if withWorker {
 		var wctx context.Context
 		wctx, workerCancel = context.WithCancel(context.Background())
 		workerDone = make(chan error, 1)
 		sched := worker.NewFromApp(a)
+		alive = schedulerAlive(sched)
 		log.Info("后台任务已随 server 启动", "jobs", len(sched.Jobs()), "loops", len(sched.Loops()))
 		go func() { workerDone <- sched.Run(wctx) }()
 	}
 	defer workerCancel()
+
+	stopOps, err := startOpsServer(a, alive)
+	if err != nil {
+		workerCancel()
+		return fmt.Errorf("监听 GOEPAY_METRICS_ADDR 失败：%w", err)
+	}
+	defer stopOps()
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
@@ -219,6 +228,12 @@ func cmdWorker(ctx context.Context, std stdio, args []string) error {
 	defer a.Close()
 
 	sched := worker.NewFromApp(a)
+	// worker 没有业务 HTTP 端口：在 GOEPAY_METRICS_ADDR 上提供 /metrics 与 /livez（调度器心跳）、/readyz
+	stopOps, err := startOpsServer(a, schedulerAlive(sched))
+	if err != nil {
+		return fmt.Errorf("监听 GOEPAY_METRICS_ADDR 失败：%w", err)
+	}
+	defer stopOps()
 	a.Logger.Info("后台任务进程已启动", "jobs", len(sched.Jobs()), "loops", len(sched.Loops()), "version", version)
 	done := make(chan error, 1)
 	go func() { done <- sched.Run(ctx) }()
@@ -262,7 +277,7 @@ func newHTTPServer(a *app.App, h http.Handler) *http.Server {
 //
 // 路由归属：
 //
-//	/healthz                    健康检查（PG + Redis）
+//	/livez、/readyz、/healthz     存活 / 就绪检查（见 observe.go；Redis 默认只降级、不判为未就绪）
 //	/admin/api/*、/merchant/api/*  后台与商户中心 JSON API（api/admin、api/merchant）
 //	/admin/*、/merchant/*        前端静态资源（webui，带 SPA 回退）
 //	/user、/user/*               301 到 /merchant/（兼容旧书签）
@@ -273,9 +288,11 @@ func newRouter(a *app.App) http.Handler {
 		httpx.RequestID,
 		httpx.RealIP(a.Cfg.TrustedProxies),
 		httpx.AccessLog(a.Logger),
+		httpx.Metrics, // 按路由模板计数与计时（指标只在 GOEPAY_METRICS_ADDR 上输出）
 		httpx.Recover(a.Logger),
 		httpx.SecurityHeaders(httpx.SecurityOptions{HSTS: a.Cfg.IsProd()}),
 		bodyLimit(),
+		requestDeadline(a), // 请求处理截止时间（GOEPAY_HTTP_REQUEST_TIMEOUT_SECONDS）
 	)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, model.NotFound("页面或接口不存在"))
@@ -285,6 +302,8 @@ func newRouter(a *app.App) http.Handler {
 	})
 
 	r.Get("/healthz", healthz(a))
+	r.Get("/livez", livez(a, nil))
+	r.Get("/readyz", readyz(a))
 	// 首页默认跳到商户中心；paypage 如需自己的首页，在 Mount 里重新注册 GET / 即可覆盖
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/merchant/", http.StatusFound)
@@ -308,17 +327,4 @@ func newRouter(a *app.App) http.Handler {
 	admin.Mount(r, a)
 	merchant.Mount(r, a)
 	return r
-}
-
-// healthz 供负载均衡与容器编排探活：只暴露「好 / 不好」，具体原因写日志。
-func healthz(a *app.App) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if err := a.Health(r.Context()); err != nil {
-			a.Logger.Error("健康检查失败", "err", err)
-			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
-			return
-		}
-		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	}
 }

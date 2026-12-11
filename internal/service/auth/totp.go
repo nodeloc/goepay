@@ -113,7 +113,7 @@ func (s *Service) TOTPVerify(ctx context.Context, kind Kind, subjectID int64, se
 	usedKey := "totp:used:" + string(kind) + ":" + strconv.FormatInt(subjectID, 10) + ":" + code
 	first, err := s.d.Cache.SetNX(ctx, usedKey, "1", time.Duration(totpPeriod*(2*totpSkew+1))*time.Second)
 	if err != nil {
-		s.d.Logger.Warn("auth: TOTP 防重放不可用（Redis 故障）", "err", err)
+		s.d.Logger.WarnContext(ctx, "auth: TOTP 防重放不可用（Redis 故障）", "err", err)
 		return true
 	}
 	if !first {
@@ -131,7 +131,7 @@ func (s *Service) TOTPVerifySealed(ctx context.Context, kind Kind, subjectID int
 	}
 	plain, err := s.d.Secret.Open(*sealed)
 	if err != nil {
-		s.d.Logger.Error("auth: TOTP 密钥解密失败", "kind", kind, "subject_id", subjectID)
+		s.d.Logger.ErrorContext(ctx, "auth: TOTP 密钥解密失败", "kind", kind, "subject_id", subjectID)
 		return false
 	}
 	return s.TOTPVerify(ctx, kind, subjectID, plain, code)

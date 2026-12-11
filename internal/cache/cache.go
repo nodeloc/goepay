@@ -2,7 +2,9 @@
 //
 // 约定：
 //   - 所有方法的 key 参数都是「逻辑 key」，会自动加上前缀（默认 gp:）；直接用 Client() 操作时请用 Key() 拼前缀；
-//   - Redis 不是事实来源：任何方法失败都不应影响资金正确性，调用方按「失败即放行/降级」或「失败即拒绝」自行决定。
+//   - Redis 不是事实来源：任何方法失败都不应影响资金正确性，调用方按「失败即放行/降级」或「失败即拒绝」自行决定
+//     （各调用点的选择见 docs/architecture.md 4.8）；
+//   - New 创建的客户端带短超时与熔断（见 resilience.go）：Redis 卡死或宕机时调用快速失败，熔断期间返回 ErrUnavailable。
 package cache
 
 import (
@@ -10,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -22,34 +26,55 @@ const DefaultPrefix = "gp:"
 type Cache struct {
 	rdb    *redis.Client
 	prefix string
+	br     *breaker // 可为 nil（NewFromClient 构造的客户端不熔断）
 }
 
-// New 按 redis:// 连接串创建客户端（不立即连接，用 Ping 验证）。
-func New(redisURL string) (*Cache, error) {
+// New 按 redis:// 连接串创建客户端（不立即连接，用 Ping 验证），使用默认的韧性参数（见 resilience.go）。
+func New(redisURL string) (*Cache, error) { return NewWith(redisURL, Options{}) }
+
+// NewWith 与 New 相同，但可指定超时与熔断参数。
+func NewWith(redisURL string, o Options) (*Cache, error) {
 	opt, err := redis.ParseURL(redisURL)
 	if err != nil {
 		return nil, fmt.Errorf("cache: 解析 Redis 连接串失败：%w", err)
 	}
-	if opt.DialTimeout == 0 {
-		opt.DialTimeout = 3 * time.Second
+	applyOptions(opt, o)
+	rdb := redis.NewClient(opt)
+	c := NewFromClient(rdb)
+	if o.BreakerThreshold >= 0 {
+		if o.BreakerThreshold == 0 {
+			o.BreakerThreshold = defaultThreshold
+		}
+		if o.BreakerCooldown <= 0 {
+			o.BreakerCooldown = defaultCooldown
+		}
+		if o.Logger == nil {
+			o.Logger = slog.Default()
+		}
+		c.br = newBreaker(o.BreakerThreshold, o.BreakerCooldown, o.Logger)
+		rdb.AddHook(breakerHook{c.br})
 	}
-	if opt.ReadTimeout == 0 {
-		opt.ReadTimeout = 2 * time.Second
-	}
-	if opt.WriteTimeout == 0 {
-		opt.WriteTimeout = 2 * time.Second
-	}
-	return NewFromClient(redis.NewClient(opt)), nil
+	return c, nil
 }
 
-// NewFromClient 用现成的客户端构造（测试时接 miniredis）。
+// NewFromClient 用现成的客户端构造（测试时接 miniredis）。不挂熔断器。
 func NewFromClient(rdb *redis.Client) *Cache {
 	return &Cache{rdb: rdb, prefix: DefaultPrefix}
 }
 
+// Degraded 报告熔断器是否处于熔断 / 半开状态（健康检查展示用）。
+func (c *Cache) Degraded() bool {
+	if c.br == nil {
+		return false
+	}
+	c.br.mu.Lock()
+	defer c.br.mu.Unlock()
+	return c.br.state != stateClosed
+}
+
 // WithPrefix 返回使用另一前缀的视图（共享同一连接）。
 func (c *Cache) WithPrefix(prefix string) *Cache {
-	return &Cache{rdb: c.rdb, prefix: prefix}
+	return &Cache{rdb: c.rdb, prefix: prefix, br: c.br}
 }
 
 // Client 返回底层客户端，供需要原生命令的场景使用（记得用 Key 拼前缀）。
@@ -159,6 +184,28 @@ func (c *Cache) Count(ctx context.Context, key string) (int64, error) {
 		return 0, nil
 	}
 	return n, err
+}
+
+// Counts 用一次 MGET 读取多个计数器，返回与 keys 一一对应的值（不存在或不是整数时为 0）。
+func (c *Cache) Counts(ctx context.Context, keys ...string) ([]int64, error) {
+	out := make([]int64, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	full := make([]string, len(keys))
+	for i, k := range keys {
+		full[i] = c.Key(k)
+	}
+	vals, err := c.rdb.MGet(ctx, full...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range vals {
+		if s, ok := v.(string); ok {
+			out[i], _ = strconv.ParseInt(s, 10, 64)
+		}
+	}
+	return out, nil
 }
 
 // TTL 返回 key 的剩余存活时间；不存在或无过期时间时返回 0。

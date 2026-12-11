@@ -194,7 +194,7 @@ func (s *Service) Callback(ctx context.Context, in CallbackInput) (*CallbackResu
 	}
 	if err != nil {
 		// 错误文本由本包 / wechat 包构造，不含 appsecret、私钥与请求地址
-		s.d.Logger.Warn("oauthlogin: 第三方授权换取身份失败", "provider", in.Provider, "err", err)
+		s.d.Logger.WarnContext(ctx, "oauthlogin: 第三方授权换取身份失败", "provider", in.Provider, "err", err)
 		return nil, fail(providerTitle(in.Provider) + "授权失败，请重试")
 	}
 	rec.AppID, rec.OpenID, rec.Nickname = pc.appID, openID, truncateRunes(nickname, 32)

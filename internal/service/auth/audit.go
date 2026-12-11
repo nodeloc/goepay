@@ -36,7 +36,7 @@ func (s *Service) AuditAs(ctx context.Context, actorType int16, actorID int64, i
 	if detail != nil {
 		b, err := json.Marshal(detail)
 		if err != nil {
-			s.d.Logger.Warn("auth: 审计详情无法序列化", "action", action, "err", err)
+			s.d.Logger.WarnContext(ctx, "auth: 审计详情无法序列化", "action", action, "err", err)
 		} else {
 			raw = b
 		}
@@ -44,6 +44,6 @@ func (s *Service) AuditAs(ctx context.Context, actorType int16, actorID int64, i
 	log := &model.AuditLog{ActorType: actorType, ActorID: actorID, Action: action, Target: target, Detail: raw, IP: ip}
 	// 即使请求已取消也要落审计
 	if err := store.AuditInsert(context.WithoutCancel(ctx), s.d.Pool, log); err != nil {
-		s.d.Logger.Error("auth: 写入审计日志失败", "action", action, "target", target, "err", err)
+		s.d.Logger.ErrorContext(ctx, "auth: 写入审计日志失败", "action", action, "target", target, "err", err)
 	}
 }

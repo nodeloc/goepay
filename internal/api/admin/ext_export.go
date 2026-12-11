@@ -82,7 +82,7 @@ func (h *handler) merchantExport(w http.ResponseWriter, r *http.Request) {
 	})
 	c.flush()
 	if err != nil && !errors.Is(err, context.Canceled) {
-		h.a.Logger.Error("admin: 导出商户中断", "err", err)
+		h.a.Logger.ErrorContext(r.Context(), "admin: 导出商户中断", "err", err)
 	}
 }
 
@@ -111,6 +111,6 @@ func (h *handler) refundExport(w http.ResponseWriter, r *http.Request) {
 	})
 	c.flush()
 	if err != nil && !errors.Is(err, context.Canceled) {
-		h.a.Logger.Error("admin: 导出退款中断", "err", err)
+		h.a.Logger.ErrorContext(r.Context(), "admin: 导出退款中断", "err", err)
 	}
 }

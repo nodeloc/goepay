@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/logctx"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/service/risk"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
@@ -30,6 +31,7 @@ const (
 //
 // 热路径上商户、路由数据、系统配置、黑名单都来自进程内缓存，一笔新订单只有一次 PostgreSQL 往返（INSERT）。
 func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*model.Order, error) {
+	ctx = logctx.WithMerchantID(ctx, in.MerchantID) // 本次下单的日志带上商户号
 	if err := normalizeCreate(&in); err != nil {
 		return nil, err
 	}

@@ -197,7 +197,7 @@ func (s *Service) routeToSub(ctx context.Context, rt *routing, m *model.Merchant
 			return nil, model.ErrNoChannel.WithMsg("指定的子通道(channel_id)所属通道未对当前商户开放")
 		}
 	}
-	if !s.usable(ctx, c, pt.ID, bizType, amount, s.now()) {
+	if !s.usable(ctx, c, pt.ID, bizType, amount, s.now(), nil) {
 		return nil, model.ErrNoChannel
 	}
 	if !subInRange(sc, amount) {

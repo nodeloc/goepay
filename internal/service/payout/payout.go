@@ -104,7 +104,7 @@ func (s *Service) groupSettings(ctx context.Context, q db.Querier, groupID int64
 	}
 	gs, err := ParseGroupSettings(g.Settings)
 	if err != nil {
-		s.d.Logger.Warn("payout: 商户组设置无法解析，已忽略", "group_id", groupID)
+		s.d.Logger.WarnContext(ctx, "payout: 商户组设置无法解析，已忽略", "group_id", groupID)
 		return GroupSettings{}
 	}
 	return gs

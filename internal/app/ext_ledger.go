@@ -20,7 +20,7 @@ func (a *App) buildLedger() {
 		if err := a.Notice.Emit(ctx, notice.EventAdminLedger, 0, "admin_ledger:"+id, map[string]string{
 			"check_id": id, "count": strconv.Itoa(ledger.ProblemCount(c)), "summary": ledger.Summary(c),
 		}); err != nil {
-			a.Logger.Warn("app: 登记账本对账异常通知失败", "check_id", c.ID, "err", err)
+			a.Logger.WarnContext(ctx, "app: 登记账本对账异常通知失败", "check_id", c.ID, "err", err)
 		}
 	})
 }

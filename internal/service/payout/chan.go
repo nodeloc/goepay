@@ -43,7 +43,7 @@ func (s *Service) buildChannel(ctx context.Context, q db.Querier, mc *model.Chan
 	raw := map[string]any{}
 	if err := s.d.Secret.OpenJSON(mc.Config, &raw); err != nil {
 		// 不输出密文与解密细节
-		s.d.Logger.Error("payout: 通道参数解密失败", "channel_id", mc.ID)
+		s.d.Logger.ErrorContext(ctx, "payout: 通道参数解密失败", "channel_id", mc.ID)
 		return nil, model.Internal("通道参数无法读取，请在后台重新保存该通道")
 	}
 	cfg := make(map[string]string, len(raw))
@@ -73,7 +73,7 @@ func (s *Service) buildChannel(ctx context.Context, q db.Querier, mc *model.Chan
 		}
 		sec, err := s.d.Secret.Open(acc.AppSecret)
 		if err != nil {
-			s.d.Logger.Error("payout: 公众号密钥解密失败", "wx_account_id", acc.ID)
+			s.d.Logger.ErrorContext(ctx, "payout: 公众号密钥解密失败", "wx_account_id", acc.ID)
 			continue
 		}
 		*bind.dst = &channel.WxAccount{AppID: acc.AppID, AppSecret: sec}
@@ -229,7 +229,7 @@ func (s *Service) ChannelBalance(ctx context.Context, channelID int64) (money.Am
 		case errors.As(err, &ce):
 			return 0, model.Rejected("查询通道余额失败：%s", ce.Msg)
 		}
-		s.d.Logger.Warn("payout: 查询通道余额失败", "channel_id", channelID, "err", err)
+		s.d.Logger.WarnContext(ctx, "payout: 查询通道余额失败", "channel_id", channelID, "err", err)
 		return 0, model.Rejected("查询通道余额失败，请稍后再试")
 	}
 	return amt, nil

@@ -20,11 +20,13 @@ import (
 )
 
 // openApp 为一次性命令装配 App（不启动后台订阅，不注册通道插件）。
+// 一次性命令（导入旧库、批量操作）的单条语句可能很长：不使用在线服务的会话超时。
 func openApp(ctx context.Context) (*app.App, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
 	}
+	cfg.DBStatementTimeout, cfg.DBIdleTxTimeout = 0, 0
 	return app.New(ctx, cfg)
 }
 

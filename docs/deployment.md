@@ -34,7 +34,7 @@ GoePay 是一个单一二进制，前端页面和数据库迁移脚本都内嵌�
 外部依赖：
 
 - **PostgreSQL**：全部业务数据。开发与 CI 使用 18 版；建议使用仍在官方支持期内的版本。
-- **Redis**：登录会话、限流计数、任务互斥锁、配置变更广播。不存放业务数据，但清空它会让所有人掉登录、限流计数归零，所以生产环境应开启持久化并设置口令。
+- **Redis**：登录会话、限流计数、任务互斥锁、配置变更广播。不存放业务数据，但清空它会让所有人掉登录、限流计数归零，所以生产环境应开启持久化并设置口令。Redis 故障时 GoePay 降级运行（下单与回调照常，控制台登录等暂不可用），见[第 10 节](#10-日常运维)「健康检查」。
 
 `server` 可以横向扩展多个实例（无本地状态）；`worker` 可以运行多个实例，任务之间通过 Redis 锁和数据库行锁互斥，一般一个就够。
 
@@ -56,6 +56,20 @@ GoePay 是一个单一二进制，前端页面和数据库迁移脚本都内嵌�
 | `GOEPAY_ALLOW_PRIVATE_NOTIFY`、`GOEPAY_ENABLE_MOCK_CHANNEL` | 保持 `false`（`prod` 下开启会拒绝启动） |
 | `GOEPAY_DEV_SMS_ENDPOINT`、`GOEPAY_DEV_WECHAT_OPEN_BASE`、`GOEPAY_DEV_WECHAT_API_BASE` | 仅开发联调用，生产不要设置（`prod` 下设置会拒绝启动） |
 | `GOEPAY_IP2REGION_V4`、`GOEPAY_IP2REGION_V6` | 可选。IP 归属地离线库路径，默认工作目录下的 `./data/ip2region_v4.xdb`、`./data/ip2region_v6.xdb`，见[第 10 节](#10-日常运维)「IP 归属地库」。systemd 部署请写绝对路径 |
+| `GOEPAY_METRICS_ADDR` | 可选，默认关闭。`/metrics` 与本机健康检查的独立监听地址，**只能是本机或内网地址**，见[第 10 节](#10-日常运维)「监控与健康检查」 |
+
+超时与降级相关的配置（默认值适合大多数部署，原理见 [架构说明 4.8](architecture.md#48-超时与降级)）：
+
+| 变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `GOEPAY_DB_STATEMENT_TIMEOUT_SECONDS` | `30` | 数据库会话默认的 `statement_timeout`，0 为不限。后台任务按自己的超时放宽，导出请求放宽到 55 秒，`migrate` 与其它一次性命令不受影响 |
+| `GOEPAY_DB_IDLE_TX_TIMEOUT_SECONDS` | `60` | `idle_in_transaction_session_timeout`：事务内空闲超过这个时间由数据库断开并回滚，防止泄漏的事务一直持锁。0 为不限 |
+| `GOEPAY_HTTP_REQUEST_TIMEOUT_SECONDS` | `30` | 请求处理截止时间，0 为不限。导出与上传固定 55 秒 |
+| `GOEPAY_REDIS_OP_TIMEOUT_MS` | `200` | Redis 单次命令的读写超时（连接串里写了 `read_timeout` / `write_timeout` 时以连接串为准） |
+| `GOEPAY_REDIS_BREAKER_THRESHOLD`、`GOEPAY_REDIS_BREAKER_COOLDOWN_SECONDS` | `5`、`10` | Redis 连续失败 5 次后熔断 10 秒，期间直接走降级路径；阈值设 0 关闭熔断 |
+| `GOEPAY_REDIS_REQUIRED` | `false` | `true` 时 Redis 不可用则拒绝启动、`/readyz` 返回 503；默认降级运行 |
+
+> 会话超时通过连接启动参数下发。如果数据库前面有 PgBouncer，请在它的 `ignore_startup_parameters` 里放行 `statement_timeout,idle_in_transaction_session_timeout`，或者把这两项设为 0 改在数据库角色上设置。
 
 进程启动时会读取工作目录下的 `.env`；已经存在的环境变量优先。配置有误时进程拒绝启动并说明原因。
 
@@ -163,7 +177,7 @@ cp /path/to/deploy/systemd/goepay-server.service /path/to/deploy/systemd/goepay-
 systemctl daemon-reload
 systemctl enable --now goepay-server goepay-worker
 systemctl status goepay-server goepay-worker
-curl -fsS http://127.0.0.1:8190/healthz
+curl -fsS http://127.0.0.1:8190/readyz
 ```
 
 两个 unit 都做了沙箱加固：专用的无特权用户、只读的系统目录、私有 `/tmp`、不保留任何 capability、限制可用的系统调用和地址族。进程不需要写本地磁盘，所以没有配置任何可写目录。如果你的发行版 systemd 较旧、不认识其中某些指令，它会给出警告并忽略，不影响启动。
@@ -299,7 +313,24 @@ docker compose up -d
 
 ## 10. 日常运维
 
-**健康检查**：`GET /healthz`，数据库和 Redis 都正常时返回 200，否则 503。只回答「好 / 不好」，具体原因在日志里。它只在 `server` 上有。
+**健康检查**：`server` 的业务端口上有三个端点，响应里只有 `ok` / `down` / `degraded` 这样的状态，具体原因写在日志里：
+
+| 端点 | 含义 | 适合 |
+| --- | --- | --- |
+| `GET /livez` | 进程存活，能响应就返回 200（加 `?pg=1` 时同时要求 PostgreSQL 可达） | 容器 / 进程的重启判定（镜像自带的 `HEALTHCHECK` 用它） |
+| `GET /readyz` | 可接收流量：PostgreSQL 必须可用；Redis 的状态在 `redis` 字段里报告，默认**不**导致 503（`GOEPAY_REDIS_REQUIRED=true` 时才会） | 负载均衡的主动健康检查（`deploy/caddy/Caddyfile` 用它） |
+| `GET /healthz` | 旧端点，保留兼容：结论与 `/readyz` 相同，响应体只有 `status` | 已有的监控配置 |
+
+Redis 是可降级的：它挂掉时下单、上游回调、商户回调投递照常进行（限流放行、锁改走数据库认领），受影响的是控制台登录、验证码等只存在 Redis 里的状态。因此不应让 Redis 故障触发负载均衡摘除整站——这正是 `/readyz` 默认不看 Redis 的原因。各功能在 Redis 故障时的行为见 [架构说明 4.8](architecture.md#48-超时与降级)。
+
+**监控与健康检查（指标端口）**：设置 `GOEPAY_METRICS_ADDR`（例如 `127.0.0.1:9190`）后，进程在这个地址上额外提供：
+
+- `GET /metrics`：Prometheus 文本格式的指标，包括按路由模板的 HTTP 请求数与耗时、按通道插件的上游耗时与错误数、商户回调积压（`goepay_notify_tasks_pending`、`goepay_notify_tasks_oldest_pending_seconds`）、数据库连接池、后台任务执行次数 / 耗时 / 失败次数、Redis 失败与熔断次数、按商户排队数等，完整列表见 [架构说明 4.9](architecture.md#49-可观测性)；
+- `GET /livez`、`GET /readyz`：同上。`worker` 没有业务端口，它的 `/livez` 反映调度循环的心跳（30 秒不运转返回 503）。`server --with-worker` 时同样看调度器心跳。
+
+这个端口不经过反向代理，**只能监听本机或内网地址**，不要映射或转发到公网；配置为非本机地址时进程启动会打一条警告。`server` 与 `worker` 在同一台机器上时要用不同端口（systemd 示例里分别是 9190、9191，写在各自的 unit 里而不是共用的 `goepay.env`）；Compose 部署时 `worker` 容器固定在容器内的 `127.0.0.1:9191` 上提供，供它的健康检查使用。
+
+建议的告警：`goepay_notify_tasks_oldest_pending_seconds` 持续增长（回调投递停滞）、`goepay_redis_breaker_state` 不为 0（Redis 熔断中）、`goepay_pgxpool_acquired_conns` 长时间等于 `goepay_pgxpool_max_conns`（连接池耗尽）、`goepay_worker_job_runs_total{result="error"}` 增长、`goepay_upstream_errors_total` 突增。
 
 **日志**：结构化日志（默认 JSON）写到标准输出，由 Docker 或 journald 收集。日志里不会出现密钥、签名串和完整的证书。常用查看方式：
 

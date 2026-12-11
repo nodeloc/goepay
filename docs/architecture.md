@@ -56,7 +56,9 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 | `internal/config` | 环境变量配置（`GOEPAY_*`）与 `.env` 读取、启动时校验 |
 | `internal/app` | 依赖装配：连接池、缓存、全部 service；server 与 worker 共用 |
 | `internal/db` | pgxpool、事务助手、内嵌迁移的执行器 |
-| `internal/cache` | Redis 封装：分布式锁、限流、计数器、Pub/Sub 失效广播 |
+| `internal/cache` | Redis 封装：分布式锁、限流、计数器、Pub/Sub 失效广播；短超时与熔断（见 4.8） |
+| `internal/localcache` | 进程内整表快照：过期后后台刷新、版本号防旧数据回写（见 4.7） |
+| `internal/metrics`、`internal/logctx` | 轻量 Prometheus 指标（文本格式）；把 request_id / trade_no / merchant_id 注入日志的 slog 包装（见 4.9） |
 | `internal/secret` | AES-256-GCM 字段加密（`enc:v1:` 前缀）与用途隔离的 HMAC |
 | `internal/money` | 金额（分）与费率（万分比）的定点运算 |
 | `internal/geoip` | 离线 IP 归属地查询（自带 ip2region xdb 读取器，IPv4 / IPv6），把下单 IP 映射为 GB/T 2260 省份代码 |
@@ -201,7 +203,9 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 
 事务提交后：Redis 累加通道日计数，发布唤醒消息让 worker 立即投递回调。上游异步通知、同步跳转、主动查单补单、后台手动补单最终都走这一个入口，重复调用只会有一次生效。
 
-为避免高并发下大量事务同时等待同一商户的行锁而占满连接池，入账与退款确认前会先在进程内按商户排队（`internal/service/trade/keylock.go`），排到之后才开启事务。这只是削峰手段，正确性仍由数据库行锁保证。
+为避免高并发下大量事务同时等待同一商户的行锁而占满连接池，入账与退款确认前会先在进程内按商户排队（`internal/service/trade/keylock.go`），排到之后才开启事务。这只是削峰手段，正确性仍由数据库行锁保证。排队可被请求 ctx 取消（请求截止时间到、客户端断开）；同一商户的排队数超过上限（256）时直接返回 503「系统繁忙，请稍后重试」，上游会按自己的策略重发通知。
+
+入账事务内会读取系统配置、黑名单、通知订阅等进程内快照。这些快照过期后**在后台刷新**、刷新完成前继续返回旧值，读取永远不会在事务内另取数据库连接（否则连接池被一批事务占满时，加载者等连接、事务等加载者，互相锁死）；server / worker 启动时预热，见 4.7。
 
 ### 4.3 商户回调（outbox）
 
@@ -270,7 +274,49 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 - 路由快照（通道、商户组规则、支付方式、轮询组、公众号、子通道）整体载入；
 - 系统配置整体快照。
 
-缓存 TTL 为 30 秒。后台修改数据后，service 清掉本进程缓存，并通过 Redis Pub/Sub 广播失效消息，其它进程收到后清掉各自的缓存。Pub/Sub 断线期间的消息会丢失，此时由 TTL 兜底：最坏情况下改动在 30 秒后生效。缓存里的商户余额可能是旧值，所有资金判断一律以事务内加锁读到的值为准。不存在的商户只做短暂的负缓存，防止用无效 `pid` 反复打库。
+缓存 TTL 为 30 秒。后台修改数据后，service 立即重新加载本进程缓存，并通过 Redis Pub/Sub 广播失效消息，其它进程收到后在后台刷新各自的缓存。Pub/Sub 断线期间的消息会丢失，此时由 TTL 兜底：最坏情况下改动在 30 秒后生效。缓存里的商户余额可能是旧值，所有资金判断一律以事务内加锁读到的值为准。不存在的商户只做短暂的负缓存，防止用无效 `pid` 反复打库。
+
+整表快照（系统配置、路由快照、黑名单、通知订阅、分账接收方）统一用 `internal/localcache`：
+
+- **过期不阻塞**：过期后由一个后台 goroutine 用独立的 context（默认 5 秒超时）重新加载，加载完成前读取方继续拿到旧值；读取方从不在自己的路径上同步取数据库连接。入账事务内会读的快照（系统配置、黑名单、通知订阅）在 server / worker 启动时预热；从未加载过的快照（只会出现在 CLI 一次性命令与测试里）在首次读取时同步加载一次。
+- **版本号防回写**：失效时版本号加一，加载开始时记下版本，写入时版本变了就丢弃结果，避免「加载读到旧数据 → 后台修改并失效 → 加载把旧数据写回」。按商户 ID 缓存的商户凭据用同样的办法（失效代数）。
+- **淘汰**：商户凭据缓存超过 10 万条、授权域名缓存超过 1 万个商户时，先淘汰过期条目、再随机淘汰约 1/8，不整表清空。
+
+### 4.8 超时与降级
+
+**请求截止时间**：每个 HTTP 请求的 ctx 带截止时间（`GOEPAY_HTTP_REQUEST_TIMEOUT_SECONDS`，默认 30 秒；以 `/export` 结尾的导出与材料上传为 55 秒）。数据库查询、上游调用、按商户排队都随 ctx 取消。
+
+**数据库会话超时**：连接默认带 `statement_timeout`（`GOEPAY_DB_STATEMENT_TIMEOUT_SECONDS`，默认 30 秒）与 `idle_in_transaction_session_timeout`（`GOEPAY_DB_IDLE_TX_TIMEOUT_SECONDS`，默认 60 秒），兜底失控的查询和泄漏的事务。后台周期任务在自己的 ctx 上把两者放宽到任务超时（`db.WithSessionTimeouts`，取连接时自动设置、下次被普通请求取用时恢复）；导出请求放宽到 55 秒；`goepay migrate` 与其它 CLI 一次性命令（含 `import-epay`）不设会话超时。
+
+**Redis**：Redis 不是事实来源，任何 Redis 故障都不能影响资金正确性。客户端（`internal/cache`）的单次命令读写超时默认 200 毫秒（`GOEPAY_REDIS_OP_TIMEOUT_MS`）、建连超时 1 秒、失败只重试 1 次（go-redis 默认 3 次，且建连失败再重试 5 次，Redis 卡死时一次调用可能阻塞几十秒）；连续 5 次基础设施错误（超时、连接失败）后熔断 10 秒（`GOEPAY_REDIS_BREAKER_THRESHOLD` / `GOEPAY_REDIS_BREAKER_COOLDOWN_SECONDS`），期间命令直接返回 `cache.ErrUnavailable`、不发网络请求，冷却结束放一个探测请求，成功即恢复。Redis 不可用时进程照常启动（`GOEPAY_REDIS_REQUIRED=true` 时拒绝启动），`/readyz` 以 `redis` 字段报告状态但默认不判为未就绪。
+
+各调用点在 Redis 失败（含熔断）时的行为：
+
+| 调用点 | 失败时 | 说明 |
+| --- | --- | --- |
+| 下单限速（风控 `CheckRate`）、接口限流（`gateway` 的 `api.php` 等）、支付页限流 | **放行**（fail-open） | 限流是削峰手段，不能因 Redis 故障拒绝交易 |
+| HTTP 中间件限流（`httpx.RateLimit`，含控制台导出限流） | 放行（显式设置 `FailClosed` 的路由返回 503，目前没有） | 同上 |
+| 通道日限额 / 日笔数（选路时一次 `MGET` 读取全部候选通道） | 按未达上限处理 | 支付成功后的累加失败只记日志 |
+| 顺序轮询游标 | 改用进程内计数 | 多实例之间的顺序不再严格一致 |
+| 单号生成的同秒序列（`idgen`） | 改用随机数 | 唯一约束兜底，冲突时重试 |
+| 风控事件去重、上游通知失败告警去重 | 不去重（照常记录） | 只会多记几条 |
+| 主动查单节流（`order_query`、支付页查单） | 定时任务不节流；支付页这次不查 | 落库幂等 |
+| 统计缓存、商户概览缓存、后台通道用量缓存 | 不走缓存，直接查库 | |
+| 进程内缓存失效广播 | 广播丢失，由 30 秒 TTL 兜底 | |
+| 后台任务互斥锁（`job:*`、`complaint:sync`） | 仅依赖数据库认领 / 不加锁继续 | 周期任务仍然每周期只运行一次；投诉同步落库幂等 |
+| 单例常驻循环锁（`loop:*`） | 本实例不运行该循环，稍后重试 | 避免多实例同时投递 |
+| V2 接口签名防重放（`gw:v2sign:*`） | 跳过防重放检查（保持现有语义），时间戳窗口仍然校验 | 记 Warn 日志 |
+| 管理员 / 商户 TOTP 防重放 | 跳过防重放（保持现有语义），验证码本身仍然校验 | 记 Warn 日志 |
+| **登录会话**（创建、读取、续期、吊销） | **拒绝**（fail-closed） | 会话只存在 Redis，读不到即未登录；Redis 故障期间控制台无法登录 |
+| **登录失败计数与锁定**、验证码发送频控、短信日配额 | 拒绝 | 防爆破 / 防短信轰炸，宁可暂停服务 |
+| 邮箱 / 短信验证码、登录票据、快捷登录 state、TOTP 绑定暂存、收款码防重复提交 | 拒绝 | 这些一次性凭据只存在 Redis |
+| 商户中心退款防重入锁（`mrefund:*`） | 拒绝 | 防止重复发起退款 |
+
+### 4.9 可观测性
+
+- **日志**：结构化日志由 `internal/logctx` 包装：用 `XxxContext(ctx, …)` 记录时自动带上 ctx 中的 `request_id`（`httpx.RequestID` 写入）以及可选的 `trade_no`、`merchant_id`。
+- **指标**：配置 `GOEPAY_METRICS_ADDR`（默认关闭）后，在该地址（应为本机或内网地址，不要暴露到公网）提供 Prometheus 文本格式的 `/metrics`，以及 `/livez`、`/readyz`。指标由 `internal/metrics` 手写实现（零新依赖），主要有：`goepay_http_requests_total` / `goepay_http_request_duration_seconds`（按路由模板）、`goepay_upstream_request_duration_seconds` / `goepay_upstream_errors_total`（按通道插件）、`goepay_notify_tasks_pending` / `goepay_notify_tasks_oldest_pending_seconds`（回调积压）、`goepay_pgxpool_*`（连接池）、`goepay_worker_job_runs_total` / `goepay_worker_job_duration_seconds`（后台任务）、`goepay_redis_failures_total` / `goepay_redis_short_circuited_total` / `goepay_redis_breaker_state`（Redis 降级与熔断）、`goepay_trade_keylock_waiters`（按商户排队数）、`goepay_localcache_refresh_total`（进程内快照刷新）。
+- **健康检查**：`/livez` 只表示进程存活（worker 看调度循环心跳，30 秒不运转判为卡死）；`/readyz` 要求 PostgreSQL 可用，Redis 状态以字段报告；`/healthz` 为兼容旧配置保留，结论与 `/readyz` 相同。
 
 ## 5. 安全设计
 
@@ -290,7 +336,7 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 
 ## 6. 性能设计
 
-- **下单热路径**：商户、路由快照、系统配置都走进程内缓存（见 4.7），一次下单只有少量 PostgreSQL 往返。
+- **下单热路径**：商户、路由快照、系统配置都走进程内缓存（见 4.7），一次下单只有少量 PostgreSQL 往返；候选通道的日计数用一次 `MGET` 读取。
 - **入账**：单个事务完成；统计走增量聚合表，仪表盘与报表不扫订单表。复式凭证、分录与余额流水由同一条语句写入，平台科目不保存余额、不加行锁（见 3.1），锁商户行与改余额合并为一条语句，入账的数据库往返次数比启用账本前少一次。
 - **同一商户的串行点**：每笔入账都要锁该商户的余额行，同一商户的入账天然串行，不同商户之间并行。进程内按商户排队（4.2）避免等待行锁的事务占满连接池。
 - **列表接口**：带时间范围、命中索引，`page_size` 最大 100；导出使用流式 CSV。

@@ -238,7 +238,7 @@ func (s *Service) View(ctx context.Context, sc *model.SubChannel, inputs []chann
 	}
 	cfg, err := s.openConfig(sc)
 	if err != nil {
-		s.d.Logger.Error("subchannel: 子通道参数解密失败", "sub_channel_id", sc.ID)
+		s.d.Logger.ErrorContext(ctx, "subchannel: 子通道参数解密失败", "sub_channel_id", sc.ID)
 		v.ConfigError = "子通道参数无法读取（主密钥可能已更换），请重新填写并保存"
 		return v
 	}
@@ -472,7 +472,7 @@ func (s *Service) Update(ctx context.Context, id int64, in Input, merchantID int
 		old, err := s.openConfig(sc)
 		if err != nil {
 			// 旧参数读不出来（主密钥更换过）：当作全新填写
-			s.d.Logger.Error("subchannel: 子通道参数解密失败，按重新填写处理", "sub_channel_id", sc.ID)
+			s.d.Logger.ErrorContext(ctx, "subchannel: 子通道参数解密失败，按重新填写处理", "sub_channel_id", sc.ID)
 			old = map[string]string{}
 		}
 		cfg, changed, secrets, err := mergeConfig(inputs, old, in.Config)

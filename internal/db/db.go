@@ -3,13 +3,16 @@
 // 约定：
 //   - store 层的所有函数接受 Querier，因此既能直接用连接池，也能用事务；
 //   - 事务一律经 InTx 开启，回调返回 error 或 panic 时自动回滚；
-//   - 连接会话时区固定为 Asia/Shanghai，保证 CURRENT_DATE 等与业务日一致。
+//   - 连接会话时区固定为 Asia/Shanghai，保证 CURRENT_DATE 等与业务日一致；
+//   - 可选的会话级超时（statement_timeout / idle_in_transaction_session_timeout）兜底失控的查询与泄漏的事务；
+//     后台长任务用 WithSessionTimeouts 在自己的 ctx 上放宽（见 Options）。
 package db
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +45,69 @@ type Options struct {
 	MinConns    int               // 默认 2；负数表示 0（测试用，避免空闲连接占用）
 	SearchPath  string            // 非空时设置会话 search_path（测试用独立 schema）
 	RuntimeVars map[string]string // 额外的会话参数
+
+	// StatementTimeout 是会话默认的 statement_timeout（单条语句最长执行时间），0 表示不限（迁移、CLI 用）。
+	// IdleTxTimeout 是会话默认的 idle_in_transaction_session_timeout（事务内空闲最长时间，
+	// 超时后服务器断开连接并回滚，防止泄漏的事务一直持锁），0 表示不限。
+	// 两者都通过连接启动参数下发（不额外往返）；用 PgBouncer 事务池时需在其配置里放行这两个参数。
+	// 需要更长时间的调用方（后台任务）用 WithSessionTimeouts 在 ctx 上覆盖，取连接时自动 SET，归还后下次取用时恢复。
+	StatementTimeout time.Duration
+	IdleTxTimeout    time.Duration
+}
+
+// sessionTimeouts 是一组会话级超时。
+type sessionTimeouts struct{ stmt, idleTx time.Duration }
+
+type ctxKeyTimeouts struct{}
+
+// WithSessionTimeouts 让在 ctx 上获得的连接使用指定的会话超时（0 表示不限；注意这里的 0 会覆盖库 / 角色级设置）。
+// 用于后台长任务（统计汇总、清理、对账等）：它们的单条语句可能超过在线请求的默认上限。
+func WithSessionTimeouts(ctx context.Context, statement, idleTx time.Duration) context.Context {
+	return context.WithValue(ctx, ctxKeyTimeouts{}, sessionTimeouts{statement, idleTx})
+}
+
+func msParam(d time.Duration) string {
+	if d <= 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%d", d.Milliseconds())
+}
+
+// prepareTimeouts 在取连接时按 ctx 调整会话超时：只有和连接当前值不同时才执行一次 set_config。
+func prepareTimeouts(def sessionTimeouts) (prepare func(context.Context, *pgx.Conn) (bool, error), forget func(*pgx.Conn)) {
+	var state sync.Map // *pgx.Conn -> sessionTimeouts（只记录与默认值不同的连接）
+	prepare = func(ctx context.Context, c *pgx.Conn) (bool, error) {
+		want := def
+		if v, ok := ctx.Value(ctxKeyTimeouts{}).(sessionTimeouts); ok {
+			want = v
+		}
+		cur := def
+		if v, ok := state.Load(c); ok {
+			cur = v.(sessionTimeouts)
+		}
+		if want == cur {
+			return true, nil
+		}
+		var err error
+		if want == def {
+			// 恢复为会话默认值（连接启动参数，或库 / 角色级设置）
+			_, err = c.PgConn().Exec(ctx, `RESET statement_timeout; RESET idle_in_transaction_session_timeout`).ReadAll()
+		} else {
+			_, err = c.Exec(ctx, `SELECT set_config('statement_timeout', $1, false), set_config('idle_in_transaction_session_timeout', $2, false)`,
+				msParam(want.stmt), msParam(want.idleTx))
+		}
+		if err != nil {
+			state.Delete(c)
+			return false, fmt.Errorf("db: 设置会话超时失败：%w", err) // 销毁这条连接（状态未知）
+		}
+		if want == def {
+			state.Delete(c)
+		} else {
+			state.Store(c, want)
+		}
+		return true, nil
+	}
+	return prepare, func(c *pgx.Conn) { state.Delete(c) }
 }
 
 // Open 创建连接池并 Ping 验证。
@@ -77,9 +143,18 @@ func Open(ctx context.Context, dsn string, opts Options) (*pgxpool.Pool, error) 
 	if opts.SearchPath != "" {
 		rp["search_path"] = opts.SearchPath
 	}
+	def := sessionTimeouts{opts.StatementTimeout, opts.IdleTxTimeout}
+	// 只在配置了时下发：0 表示沿用服务器 / 库 / 角色级设置（迁移与 CLI 走这里）
+	if def.stmt > 0 {
+		rp["statement_timeout"] = msParam(def.stmt)
+	}
+	if def.idleTx > 0 {
+		rp["idle_in_transaction_session_timeout"] = msParam(def.idleTx)
+	}
 	for k, v := range opts.RuntimeVars {
 		rp[k] = v
 	}
+	cfg.PrepareConn, cfg.BeforeClose = prepareTimeouts(def)
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

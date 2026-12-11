@@ -127,7 +127,7 @@ func (s *Service) Complete(ctx context.Context, merchantID, id int64, actor Acto
 	note := &model.ComplaintReply{ComplaintID: c.ID, AuthorType: model.AuthorSystem, Author: actor.Name, Content: who + "已将投诉标记为处理完成"}
 	if err := store.ComplaintReplyInsert(ctx, s.d.Pool, note); err != nil {
 		// 状态已更新，时间线记录失败不影响结果
-		s.d.Logger.Warn("complaint: 写入完结记录失败", "complaint_id", c.ID, "err", err)
+		s.d.Logger.WarnContext(ctx, "complaint: 写入完结记录失败", "complaint_id", c.ID, "err", err)
 	}
 	return store.ComplaintGet(ctx, s.d.Pool, c.ID)
 }

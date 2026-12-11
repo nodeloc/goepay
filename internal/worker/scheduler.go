@@ -22,11 +22,14 @@ import (
 	"runtime/debug"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nodeloc/goepay/internal/cache"
+	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/metrics"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/store"
 )
@@ -75,7 +78,24 @@ type Scheduler struct {
 	state   map[string]model.Job // jobs 表的本地快照
 	started bool
 
+	heartbeat atomic.Int64 // 调度循环最近一次运转的时间（UnixNano），供 Alive 判断进程是否卡死
+
 	wg sync.WaitGroup
+}
+
+var (
+	mJobRuns = metrics.NewCounter("goepay_worker_job_runs_total",
+		"后台周期任务的执行次数（result: ok / error）。", "job", "result")
+	mJobDuration = metrics.NewHistogram("goepay_worker_job_duration_seconds",
+		"后台周期任务单次执行耗时（秒）。", []float64{0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 600}, "job")
+	mLoopRestarts = metrics.NewCounter("goepay_worker_loop_restarts_total",
+		"常驻循环异常退出后被重启的次数。", "loop")
+)
+
+// Alive 报告调度循环在 maxAge 内是否运转过（尚未启动时为 false）。用于 worker 的 /livez。
+func (s *Scheduler) Alive(maxAge time.Duration) bool {
+	ns := s.heartbeat.Load()
+	return ns != 0 && time.Since(time.Unix(0, ns)) <= maxAge
 }
 
 // New 创建调度器。
@@ -210,16 +230,18 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		s.wg.Add(1)
 		go s.superviseLoop(ctx, l)
 	}
-	s.d.Logger.Info("worker: 调度器已启动", "jobs", len(jobs), "loops", len(loops))
+	s.d.Logger.InfoContext(ctx, "worker: 调度器已启动", "jobs", len(jobs), "loops", len(loops))
 
 	ticker := time.NewTicker(s.opts.Tick)
 	defer ticker.Stop()
 	lastRefresh := time.Now()
+	s.heartbeat.Store(time.Now().UnixNano())
+	defer s.heartbeat.Store(0)
 	for {
 		select {
 		case <-ctx.Done():
 			s.wg.Wait()
-			s.d.Logger.Info("worker: 调度器已停止")
+			s.d.Logger.InfoContext(ctx, "worker: 调度器已停止")
 			return nil
 		case <-wake:
 			s.refresh(ctx)
@@ -231,6 +253,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			}
 		}
 		s.dispatch(ctx)
+		s.heartbeat.Store(time.Now().UnixNano())
 	}
 }
 
@@ -239,7 +262,7 @@ func (s *Scheduler) refresh(ctx context.Context) {
 	rows, err := store.JobList(ctx, s.d.Pool)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.d.Logger.Warn("worker: 读取任务状态失败", "err", err)
+			s.d.Logger.WarnContext(ctx, "worker: 读取任务状态失败", "err", err)
 		}
 		return
 	}
@@ -289,7 +312,7 @@ func (s *Scheduler) claimAndRun(ctx context.Context, j Job) {
 	row, ok, err := store.JobClaim(ctx, s.d.Pool, j.Name, s.d.Now())
 	if err != nil {
 		if ctx.Err() == nil {
-			s.d.Logger.Warn("worker: 认领任务失败", "job", j.Name, "err", err)
+			s.d.Logger.WarnContext(ctx, "worker: 认领任务失败", "job", j.Name, "err", err)
 		}
 		return
 	}
@@ -314,10 +337,10 @@ func (s *Scheduler) claimAndRun(ctx context.Context, j Job) {
 		case lerr == nil:
 			lock = l
 		case errors.Is(lerr, cache.ErrLockNotAcquired):
-			s.d.Logger.Info("worker: 上一轮仍在运行，跳过本次", "job", j.Name)
+			s.d.Logger.InfoContext(ctx, "worker: 上一轮仍在运行，跳过本次", "job", j.Name)
 			return
 		default:
-			s.d.Logger.Warn("worker: Redis 锁不可用，仅依赖数据库认领", "job", j.Name, "err", lerr)
+			s.d.Logger.WarnContext(ctx, "worker: Redis 锁不可用，仅依赖数据库认领", "job", j.Name, "err", lerr)
 		}
 	}
 	defer func() {
@@ -336,22 +359,30 @@ func (s *Scheduler) execute(ctx context.Context, j Job) error {
 	started := s.d.Now()
 	t0 := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, j.Timeout)
+	// 后台任务的单条语句可能远超在线请求的上限（统计汇总、清理、对账）：会话超时放宽到任务自身的超时
+	runCtx = db.WithSessionTimeouts(runCtx, j.Timeout, j.Timeout)
 	err := safeRun(runCtx, j.Run)
 	cancel()
 	dur := time.Since(t0)
+	mJobDuration.Observe(dur.Seconds(), j.Name)
+	if err != nil {
+		mJobRuns.Inc(j.Name, "error")
+	} else {
+		mJobRuns.Inc(j.Name, "ok")
+	}
 
 	status, msg := int16(model.JobSuccess), ""
 	if err != nil {
 		status, msg = model.JobFailed, err.Error()
-		s.d.Logger.Error("worker: 任务失败", "job", j.Name, "duration_ms", dur.Milliseconds(), "err", err)
+		s.d.Logger.ErrorContext(ctx, "worker: 任务失败", "job", j.Name, "duration_ms", dur.Milliseconds(), "err", err)
 	} else {
-		s.d.Logger.Debug("worker: 任务完成", "job", j.Name, "duration_ms", dur.Milliseconds())
+		s.d.Logger.DebugContext(ctx, "worker: 任务完成", "job", j.Name, "duration_ms", dur.Milliseconds())
 	}
 	// 即使正在关停也要把结果写回
 	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer wcancel()
 	if werr := store.JobFinish(wctx, s.d.Pool, j.Name, started, dur, status, msg); werr != nil {
-		s.d.Logger.Warn("worker: 写回任务结果失败", "job", j.Name, "err", werr)
+		s.d.Logger.WarnContext(ctx, "worker: 写回任务结果失败", "job", j.Name, "err", werr)
 	}
 	return err
 }
@@ -399,10 +430,11 @@ func (s *Scheduler) superviseLoop(ctx context.Context, l Loop) {
 		if time.Since(t0) > time.Minute {
 			backoff = s.opts.LoopBackoff // 稳定运行过一段时间，重置退避
 		}
+		mLoopRestarts.Inc(l.Name)
 		if err != nil {
-			s.d.Logger.Error("worker: 常驻循环异常退出，稍后重启", "loop", l.Name, "backoff", backoff.String(), "err", err)
+			s.d.Logger.ErrorContext(ctx, "worker: 常驻循环异常退出，稍后重启", "loop", l.Name, "backoff", backoff.String(), "err", err)
 		} else {
-			s.d.Logger.Warn("worker: 常驻循环提前返回，稍后重启", "loop", l.Name, "backoff", backoff.String())
+			s.d.Logger.WarnContext(ctx, "worker: 常驻循环提前返回，稍后重启", "loop", l.Name, "backoff", backoff.String())
 		}
 		sleepCtx(ctx, backoff)
 		if backoff *= 2; backoff > time.Minute {
@@ -440,7 +472,7 @@ func (s *Scheduler) runLoopOnce(ctx context.Context, l Loop) error {
 				return
 			case <-t.C:
 				if err := lock.Extend(runCtx, loopLockTTL); err != nil && runCtx.Err() == nil {
-					s.d.Logger.Warn("worker: 循环锁续期失败，停止本实例的循环", "loop", l.Name, "err", err)
+					s.d.Logger.WarnContext(ctx, "worker: 循环锁续期失败，停止本实例的循环", "loop", l.Name, "err", err)
 					cancel()
 					return
 				}

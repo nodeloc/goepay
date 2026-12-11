@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nodeloc/goepay/internal/config"
 	"github.com/nodeloc/goepay/internal/testutil"
 	"github.com/nodeloc/goepay/internal/testutil/apptest"
 )
@@ -82,11 +83,51 @@ func TestRouter(t *testing.T) {
 		t.Fatalf("405：%d %s", rec.Code, rec.Body)
 	}
 
-	// 依赖故障：503，且不向外暴露原因
+	// Redis 故障：只降级，不让负载均衡摘掉整站（修复前 /healthz 在 Redis 故障时返回 503）
 	mr.Close()
 	rec = get(t, h, http.MethodGet, "/healthz")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"status":"ok"}` {
+		t.Fatalf("Redis 故障时 healthz 应保持 200：%d %s", rec.Code, rec.Body)
+	}
+	rec = get(t, h, http.MethodGet, "/readyz")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"redis":"down"`) || !strings.Contains(rec.Body.String(), `"status":"degraded"`) {
+		t.Fatalf("Redis 故障时 readyz 应报告降级：%d %s", rec.Code, rec.Body)
+	}
+	if rec = get(t, h, http.MethodGet, "/livez"); rec.Code != http.StatusOK {
+		t.Fatalf("livez：%d %s", rec.Code, rec.Body)
+	}
+}
+
+// 配置要求 Redis 时，Redis 故障才判为未就绪；PostgreSQL 故障一律未就绪，且不向外暴露原因。
+func TestReadinessPolicy(t *testing.T) {
+	a, mr := apptest.NewWithRedis(t, func(c *config.Config) { c.RedisRequired = true })
+	h := newRouter(a)
+	if rec := get(t, h, http.MethodGet, "/readyz"); rec.Code != http.StatusOK ||
+		strings.TrimSpace(rec.Body.String()) != `{"postgres":"ok","redis":"ok","status":"ok"}` {
+		t.Fatalf("readyz：%d %s", rec.Code, rec.Body)
+	}
+	mr.Close()
+	for _, p := range []string{"/healthz", "/readyz"} {
+		if rec := get(t, h, http.MethodGet, p); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GOEPAY_REDIS_REQUIRED=true 时 Redis 故障 %s 应为 503：%d %s", p, rec.Code, rec.Body)
+		}
+	}
+
+	b := apptest.New(t)
+	hb := newRouter(b)
+	b.Pool.Close()
+	rec := get(t, hb, http.MethodGet, "/healthz")
 	if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != `{"status":"unavailable"}` {
-		t.Fatalf("Redis 故障时 healthz：%d %s", rec.Code, rec.Body)
+		t.Fatalf("PostgreSQL 故障时 healthz：%d %s", rec.Code, rec.Body)
+	}
+	if rec = get(t, hb, http.MethodGet, "/readyz"); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"postgres":"down"`) {
+		t.Fatalf("PostgreSQL 故障时 readyz：%d %s", rec.Code, rec.Body)
+	}
+	if rec = get(t, hb, http.MethodGet, "/livez"); rec.Code != http.StatusOK {
+		t.Fatalf("livez 不应依赖数据库：%d", rec.Code)
+	}
+	if rec = get(t, hb, http.MethodGet, "/livez?pg=1"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("livez?pg=1 应检查数据库：%d", rec.Code)
 	}
 }
 

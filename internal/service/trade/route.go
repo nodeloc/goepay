@@ -67,8 +67,9 @@ func (rt *routing) findPayType(name, device string) *model.PayType {
 	return best
 }
 
-// usable 判断通道此刻能否承接一笔金额为 amount 的订单。
-func (s *Service) usable(ctx context.Context, c *model.Channel, payTypeID int, bizType int16, amount money.Amount, now time.Time) bool {
+// usable 判断通道此刻能否承接一笔金额为 amount 的订单。usage 是预读的日计数（见 dayUsageOf），
+// 为 nil 时按需读取这一条通道的计数。
+func (s *Service) usable(ctx context.Context, c *model.Channel, payTypeID int, bizType int16, amount money.Amount, now time.Time, usage dayUsage) bool {
 	if c == nil || c.Status != model.StatusOn || c.PayTypeID != payTypeID {
 		return false
 	}
@@ -91,26 +92,62 @@ func (s *Service) usable(ctx context.Context, c *model.Channel, payTypeID int, b
 	if !inTimeWindow(c.TimeStart, c.TimeStop, now.In(model.Location).Hour()) {
 		return false
 	}
-	if (c.DayLimit > 0 || c.DayMaxOrders > 0) && s.d.Cache != nil {
-		day := model.DateOf(now)
-		if c.DayLimit > 0 {
-			used, err := s.d.Cache.Count(ctx, dayKey("amt", c.ID, day))
-			if err != nil {
-				s.d.Logger.Warn("trade: 读取通道日限额计数失败，按未达上限处理", "channel_id", c.ID, "err", err)
-			} else if money.Amount(used) >= c.DayLimit {
+	if c.DayLimit > 0 || c.DayMaxOrders > 0 {
+		u, ok := usage[c.ID]
+		if !ok && usage == nil {
+			u, ok = s.dayUsageOf(ctx, now, c)[c.ID]
+		}
+		if ok { // 读不到计数（Redis 故障）时按未达上限处理
+			if c.DayLimit > 0 && money.Amount(u.amount) >= c.DayLimit {
 				return false
 			}
-		}
-		if c.DayMaxOrders > 0 {
-			n, err := s.d.Cache.Count(ctx, dayKey("cnt", c.ID, day))
-			if err != nil {
-				s.d.Logger.Warn("trade: 读取通道日笔数计数失败，按未达上限处理", "channel_id", c.ID, "err", err)
-			} else if n >= int64(c.DayMaxOrders) {
+			if c.DayMaxOrders > 0 && u.count >= int64(c.DayMaxOrders) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// dayUse 是通道当日已累计的金额（分）与笔数。
+type dayUse struct{ amount, count int64 }
+
+// dayUsage 是一次选路内预先读好的通道日计数，按通道 ID；nil 表示未预读（usable 自行读取）。
+type dayUsage map[int64]dayUse
+
+// dayUsageOf 用一次 MGET 读出这些通道中设置了日限额 / 日笔数的通道的当日计数。
+// Redis 不可用时返回空 map（调用方按未达上限处理），并记日志。
+func (s *Service) dayUsageOf(ctx context.Context, now time.Time, chs ...*model.Channel) dayUsage {
+	out := dayUsage{}
+	if s.d.Cache == nil {
+		return out
+	}
+	day := model.DateOf(now)
+	var (
+		ids  []int64
+		keys []string
+		seen = map[int64]bool{}
+	)
+	for _, c := range chs {
+		if c == nil || seen[c.ID] || (c.DayLimit <= 0 && c.DayMaxOrders <= 0) {
+			continue
+		}
+		seen[c.ID] = true
+		ids = append(ids, c.ID)
+		keys = append(keys, dayKey("amt", c.ID, day), dayKey("cnt", c.ID, day))
+	}
+	if len(keys) == 0 {
+		return out
+	}
+	vals, err := s.d.Cache.Counts(ctx, keys...)
+	if err != nil {
+		s.d.Logger.WarnContext(ctx, "trade: 读取通道日限额计数失败，按未达上限处理", "channels", len(ids), "err", err)
+		return out
+	}
+	for i, id := range ids {
+		out[id] = dayUse{amount: vals[2*i], count: vals[2*i+1]}
+	}
+	return out
 }
 
 // inTimeWindow 判断 hour 是否在通道的可用时段内。start/stop 为小时（0–23）；
@@ -170,7 +207,7 @@ func (s *Service) route(ctx context.Context, rt *routing, m *model.Merchant, pay
 		return nil, model.ErrNoChannel.WithMsg("当前商户未开通该支付方式")
 	case model.RuleChannel:
 		if rule.ChannelID != nil {
-			if c := rt.channels[*rule.ChannelID]; s.usable(ctx, c, pt.ID, bizType, amount, now) {
+			if c := rt.channels[*rule.ChannelID]; s.usable(ctx, c, pt.ID, bizType, amount, now, nil) {
 				picked = c
 			}
 		}
@@ -180,8 +217,9 @@ func (s *Service) route(ctx context.Context, rt *routing, m *model.Merchant, pay
 		}
 	default:
 		var avail []*model.Channel
+		usage := s.dayUsageOf(ctx, now, rt.byType[pt.ID]...) // 候选通道的日计数一次读完
 		for _, c := range rt.byType[pt.ID] {
-			if s.usable(ctx, c, pt.ID, bizType, amount, now) && !rt.subMissing(m, c, bizType, amount) {
+			if s.usable(ctx, c, pt.ID, bizType, amount, now, usage) && !rt.subMissing(m, c, bizType, amount) {
 				avail = append(avail, c)
 			}
 		}
@@ -216,6 +254,11 @@ func (s *Service) pickFromRoll(ctx context.Context, rt *routing, roll *model.Cha
 		return nil
 	}
 	n := len(roll.Items)
+	members := make([]*model.Channel, 0, n)
+	for _, it := range roll.Items {
+		members = append(members, rt.channels[it.ChannelID])
+	}
+	usage := s.dayUsageOf(ctx, now, members...) // 成员通道的日计数一次读完
 	if roll.Kind == model.RollWeighted {
 		type cand struct {
 			c *model.Channel
@@ -229,7 +272,7 @@ func (s *Service) pickFromRoll(ctx context.Context, rt *routing, roll *model.Cha
 			if it.Weight <= 0 {
 				continue
 			}
-			if c := rt.channels[it.ChannelID]; s.usable(ctx, c, payTypeID, bizType, amount, now) {
+			if c := rt.channels[it.ChannelID]; s.usable(ctx, c, payTypeID, bizType, amount, now, usage) {
 				cands = append(cands, cand{c, it.Weight})
 				total += it.Weight
 			}
@@ -253,7 +296,7 @@ func (s *Service) pickFromRoll(ctx context.Context, rt *routing, roll *model.Cha
 	}
 	for i := 0; i < n; i++ {
 		it := roll.Items[(start+i)%n]
-		if c := rt.channels[it.ChannelID]; s.usable(ctx, c, payTypeID, bizType, amount, now) {
+		if c := rt.channels[it.ChannelID]; s.usable(ctx, c, payTypeID, bizType, amount, now, usage) {
 			return c
 		}
 	}
@@ -267,7 +310,7 @@ func (s *Service) nextRollIndex(ctx context.Context, rollID int64) int64 {
 		if err == nil {
 			return v - 1
 		}
-		s.d.Logger.Warn("trade: 轮询游标计数失败，改用进程内计数", "roll_id", rollID, "err", err)
+		s.d.Logger.WarnContext(ctx, "trade: 轮询游标计数失败，改用进程内计数", "roll_id", rollID, "err", err)
 	}
 	v, _ := s.rollSeq.LoadOrStore(rollID, new(atomic.Int64))
 	return v.(*atomic.Int64).Add(1) - 1
@@ -318,10 +361,10 @@ func (s *Service) addDayCounters(ctx context.Context, channelID int64, amount mo
 	}
 	day := model.DateOf(at)
 	if _, err := s.d.Cache.Incr(ctx, dayKey("amt", channelID, day), int64(amount), dayCounterTTL); err != nil {
-		s.d.Logger.Warn("trade: 累加通道日限额计数失败", "channel_id", channelID, "err", err)
+		s.d.Logger.WarnContext(ctx, "trade: 累加通道日限额计数失败", "channel_id", channelID, "err", err)
 	}
 	if _, err := s.d.Cache.Incr(ctx, dayKey("cnt", channelID, day), 1, dayCounterTTL); err != nil {
-		s.d.Logger.Warn("trade: 累加通道日笔数计数失败", "channel_id", channelID, "err", err)
+		s.d.Logger.WarnContext(ctx, "trade: 累加通道日笔数计数失败", "channel_id", channelID, "err", err)
 	}
 }
 
@@ -331,13 +374,9 @@ func (s *Service) ChannelDayUsage(ctx context.Context, channelID int64) (amount 
 		return 0, 0, nil
 	}
 	day := model.DateOf(s.now())
-	a, err := s.d.Cache.Count(ctx, dayKey("amt", channelID, day))
+	v, err := s.d.Cache.Counts(ctx, dayKey("amt", channelID, day), dayKey("cnt", channelID, day))
 	if err != nil {
 		return 0, 0, err
 	}
-	n, err := s.d.Cache.Count(ctx, dayKey("cnt", channelID, day))
-	if err != nil {
-		return 0, 0, err
-	}
-	return money.Amount(a), n, nil
+	return money.Amount(v[0]), v[1], nil
 }

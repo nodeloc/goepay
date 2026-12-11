@@ -104,7 +104,7 @@ func (s *Service) PhoneVerified(ctx context.Context, m *model.Merchant) bool {
 	}
 	ok, err := store.IdentityPhoneVerified(ctx, s.d.Pool, m.ID, *m.Phone)
 	if err != nil {
-		s.d.Logger.Warn("account: 查询手机号验证状态失败", "merchant_id", m.ID, "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 查询手机号验证状态失败", "merchant_id", m.ID, "err", err)
 		return false
 	}
 	return ok
@@ -218,7 +218,7 @@ func (s *Service) sendPhoneCode(ctx context.Context, in SendCodeInput) (int, err
 			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if err := sender.SendCode(sctx, msg); err != nil {
-				s.d.Logger.Warn("account: 验证码短信发送失败", "scene", in.Scene, "err", err)
+				s.d.Logger.WarnContext(ctx, "account: 验证码短信发送失败", "scene", in.Scene, "err", err)
 			}
 		}()
 		return ttl, nil
@@ -229,7 +229,7 @@ func (s *Service) sendPhoneCode(ctx context.Context, in SendCodeInput) (int, err
 		if _, ok := model.AsBizError(err); ok {
 			return 0, err
 		}
-		s.d.Logger.Warn("account: 验证码短信发送失败", "scene", in.Scene, "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 验证码短信发送失败", "scene", in.Scene, "err", err)
 		return 0, model.NewBizError(502, 502, "短信发送失败，请稍后再试")
 	}
 	return ttl, nil

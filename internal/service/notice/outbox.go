@@ -4,27 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/store"
 )
 
 // 事件登记（outbox）。
 
-// subSnapshot 是「哪些主体订阅了哪些事件」的进程内快照，供入账事务内的钩子判断是否需要登记事件，
-// 避免在支付热路径上为没有订阅的商户写表。最多 30 秒刷新一次；本进程修改订阅后立即失效。
-// 其它进程（如 worker）修改订阅后，最长 30 秒生效。
-type subSnapshot struct {
-	mu     sync.Mutex
-	at     time.Time
-	byKey  map[subKey]map[string]string // 已启用且选了接收地址的订阅 → 参数
-	loadMu sync.Mutex
-}
+// subs 是「哪些主体订阅了哪些事件」的进程内快照，供入账事务内的钩子判断是否需要登记事件，
+// 避免在支付热路径上为没有订阅的商户写表。过期（30 秒）后在后台刷新，刷新完成前继续用旧值——
+// 读取从不在入账事务内另取数据库连接（见 localcache）；server / worker 启动时由 Warm 预热。
+// 本进程修改订阅后立即重新加载；其它进程（如 worker）修改订阅后，最长 30 秒生效。
+type subMap = map[subKey]map[string]string // 已启用且选了接收地址的订阅 → 参数
 
 type subKey struct {
 	merchantID int64
@@ -33,55 +29,36 @@ type subKey struct {
 
 const subTTL = 30 * time.Second
 
-func (s *Service) invalidateSubs() {
-	s.sub.mu.Lock()
-	s.sub.at = time.Time{}
-	s.sub.mu.Unlock()
+func (s *Service) newSubSnapshot() *localcache.Snapshot[subMap] {
+	return localcache.New(localcache.Options{Name: "notice_subs", TTL: subTTL, Logger: s.d.Logger}, s.loadSubs)
 }
 
-// subscribed 返回主体对事件的有效订阅参数；没有订阅返回 nil。读快照失败时返回 nil（只影响通知，不影响业务）。
+// Warm 同步加载订阅快照（server / worker 启动时调用）。
+func (s *Service) Warm(ctx context.Context) error { return s.subs.Reload(ctx) }
+
+// invalidateSubs 本进程改了订阅：立即重新加载（失败时快照标记为失效，后续读取在后台重试）。
+func (s *Service) invalidateSubs(ctx context.Context) { _ = s.subs.Reload(ctx) }
+
+// subscribed 返回主体对事件的有效订阅参数；没有订阅返回 nil。快照不可用时返回 nil（只影响通知，不影响业务）。
 func (s *Service) subscribed(ctx context.Context, merchantID int64, event string) map[string]string {
-	s.sub.mu.Lock()
-	fresh := !s.sub.at.IsZero() && time.Since(s.sub.at) < subTTL
-	m := s.sub.byKey
-	s.sub.mu.Unlock()
-	if !fresh {
-		m = s.reloadSubs(ctx)
-	}
+	m, _ := s.subs.Get(ctx)
 	return m[subKey{merchantID, event}]
 }
 
-func (s *Service) reloadSubs(ctx context.Context) map[subKey]map[string]string {
-	s.sub.loadMu.Lock()
-	defer s.sub.loadMu.Unlock()
-	s.sub.mu.Lock()
-	if !s.sub.at.IsZero() && time.Since(s.sub.at) < subTTL {
-		m := s.sub.byKey
-		s.sub.mu.Unlock()
-		return m
-	}
-	old := s.sub.byKey
-	s.sub.mu.Unlock()
-
+func (s *Service) loadSubs(ctx context.Context) (subMap, error) {
 	all := make([]string, 0, len(events))
 	for _, e := range events {
 		all = append(all, e.Key)
 	}
-	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	list, err := store.NoticeSubscriptionsActive(lctx, s.d.Pool, all...)
+	list, err := store.NoticeSubscriptionsActive(ctx, s.d.Pool, all...)
 	if err != nil {
-		s.d.Logger.Warn("notice: 读取订阅失败，沿用旧快照", "err", err)
-		return old
+		return nil, err
 	}
-	m := make(map[subKey]map[string]string, len(list))
+	m := make(subMap, len(list))
 	for _, sub := range list {
 		m[subKey{sub.MerchantID, sub.Event}] = parseParams(sub.Params)
 	}
-	s.sub.mu.Lock()
-	s.sub.byKey, s.sub.at = m, time.Now()
-	s.sub.mu.Unlock()
-	return m
+	return m, nil
 }
 
 // emit 登记一个事件（幂等）。payload 为模板变量。
@@ -109,7 +86,7 @@ func (s *Service) Emit(ctx context.Context, event string, merchantID int64, dedu
 // 在同一事务内登记事件，保证「入账成功 ⇔ 事件存在」。
 //
 // 绝不影响入账：插入放在 SAVEPOINT 里，失败只回滚这一步并记日志，钩子总是返回 nil。
-// 是否订阅读进程内快照（见 subSnapshot），不在事务内额外查询。
+// 是否订阅读进程内快照（见 subs），不在事务内额外查询。
 func (s *Service) PaidTx(ctx context.Context, tx pgx.Tx, o *model.Order) error {
 	if o == nil || !s.Open(ctx) {
 		return nil
@@ -142,18 +119,18 @@ func (s *Service) PaidTx(ctx context.Context, tx pgx.Tx, o *model.Order) error {
 	}
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		s.d.Logger.Warn("notice: 创建保存点失败，跳过支付通知", "trade_no", o.TradeNo, "err", err)
+		s.d.Logger.WarnContext(ctx, "notice: 创建保存点失败，跳过支付通知", "trade_no", o.TradeNo, "err", err)
 		return nil
 	}
 	for _, e := range list {
 		if _, err := emit(ctx, sp, e.event, e.mid, e.key, payload); err != nil {
 			_ = sp.Rollback(ctx)
-			s.d.Logger.Warn("notice: 登记支付通知失败（不影响入账）", "trade_no", o.TradeNo, "err", err)
+			s.d.Logger.WarnContext(ctx, "notice: 登记支付通知失败（不影响入账）", "trade_no", o.TradeNo, "err", err)
 			return nil
 		}
 	}
 	if err := sp.Commit(ctx); err != nil {
-		s.d.Logger.Warn("notice: 提交保存点失败（不影响入账）", "trade_no", o.TradeNo, "err", err)
+		s.d.Logger.WarnContext(ctx, "notice: 提交保存点失败（不影响入账）", "trade_no", o.TradeNo, "err", err)
 	}
 	return nil
 }

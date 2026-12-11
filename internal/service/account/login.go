@@ -81,7 +81,7 @@ func (s *Service) login(ctx context.Context, in LoginInput) (*LoginResult, error
 func (s *Service) loginFailed(ctx context.Context, merchantID int64, acct, ip, reason string, fallback error) error {
 	res, err := s.d.Auth.LoginFailed(ctx, auth.KindMerchant, acct, ip)
 	if err != nil {
-		s.d.Logger.Error("account: 登记登录失败出错", "err", err)
+		s.d.Logger.ErrorContext(ctx, "account: 登记登录失败出错", "err", err)
 	}
 	s.audit(ctx, merchantID, ip, auth.ActionLoginFail, acct, map[string]any{"reason": reason, "fails": res.Fails})
 	if res.LockedFor > 0 {
@@ -139,9 +139,9 @@ func (s *Service) loginByPassword(ctx context.Context, in LoginInput) (*LoginRes
 	if rehash {
 		// 导入的旧口令哈希（或参数过时的 argon2）在登录成功后透明升级
 		if h, herr := auth.HashPassword(in.Password); herr != nil {
-			s.d.Logger.Warn("account: 生成新口令哈希失败", "merchant_id", m.ID, "err", herr)
+			s.d.Logger.WarnContext(ctx, "account: 生成新口令哈希失败", "merchant_id", m.ID, "err", herr)
 		} else if _, uerr := store.MerchantUpdate(ctx, s.d.Pool, m.ID, store.Fields{"password_hash": h}); uerr != nil {
-			s.d.Logger.Warn("account: 升级商户口令哈希失败", "merchant_id", m.ID, "err", uerr)
+			s.d.Logger.WarnContext(ctx, "account: 升级商户口令哈希失败", "merchant_id", m.ID, "err", uerr)
 		}
 	}
 	return res, nil
@@ -166,7 +166,7 @@ func (s *Service) loginByKey(ctx context.Context, in LoginInput) (*LoginResult, 
 	if m != nil {
 		plain, oerr := s.d.Secret.Open(m.APIKey)
 		if oerr != nil {
-			s.d.Logger.Error("account: 商户密钥解密失败", "merchant_id", m.ID)
+			s.d.Logger.ErrorContext(ctx, "account: 商户密钥解密失败", "merchant_id", m.ID)
 			m = nil
 		} else if plain != "" {
 			want = plain
@@ -215,7 +215,7 @@ func (s *Service) finishLogin(ctx context.Context, m *model.Merchant, acct strin
 		}
 	}
 	if err := s.d.Auth.LoginSucceededFrom(ctx, auth.KindMerchant, acct, in.IP); err != nil {
-		s.d.Logger.Warn("account: 清除登录失败计数出错", "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 清除登录失败计数出错", "err", err)
 	}
 	token, sess, err := s.d.Auth.CreateSession(ctx, auth.Session{
 		Kind: auth.KindMerchant, SubjectID: m.ID, Name: DisplayName(m), IP: in.IP, UA: in.UA,
@@ -225,7 +225,7 @@ func (s *Service) finishLogin(ctx context.Context, m *model.Merchant, acct strin
 	}
 	now := s.d.Now()
 	if err := store.MerchantTouchLogin(ctx, s.d.Pool, m.ID, now); err != nil {
-		s.d.Logger.Warn("account: 记录商户登录时间失败", "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 记录商户登录时间失败", "err", err)
 	} else {
 		m.LastLoginAt = &now
 	}
@@ -288,7 +288,7 @@ func (s *Service) reauth(ctx context.Context, merchantID int64, password, ip str
 	if !ok {
 		res, ferr := s.d.Auth.LoginFailed(ctx, auth.KindMerchant, acct, ip)
 		if ferr != nil {
-			s.d.Logger.Error("account: 登记二次验证失败出错", "err", ferr)
+			s.d.Logger.ErrorContext(ctx, "account: 登记二次验证失败出错", "err", ferr)
 		}
 		s.audit(ctx, merchantID, ip, ActionReauthFail, midStr(merchantID), map[string]any{"fails": res.Fails})
 		if res.LockedFor > 0 {
@@ -297,7 +297,7 @@ func (s *Service) reauth(ctx context.Context, merchantID int64, password, ip str
 		return nil, errBadPassword
 	}
 	if err := s.d.Auth.LoginSucceededFrom(ctx, auth.KindMerchant, acct, ip); err != nil {
-		s.d.Logger.Warn("account: 清除二次验证失败计数出错", "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 清除二次验证失败计数出错", "err", err)
 	}
 	return m, nil
 }

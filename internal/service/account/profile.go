@@ -221,7 +221,7 @@ func (s *Service) verifyKeyProof(ctx context.Context, m *model.Merchant, key, ip
 // revokeOthers 下线其它会话；失败只记日志（主操作已完成）。
 func (s *Service) revokeOthers(ctx context.Context, merchantID int64, keepToken string) {
 	if _, err := s.d.Auth.RevokeOthers(ctx, auth.KindMerchant, merchantID, keepToken); err != nil {
-		s.d.Logger.Error("account: 下线其它会话失败", "merchant_id", merchantID, "err", err)
+		s.d.Logger.ErrorContext(ctx, "account: 下线其它会话失败", "merchant_id", merchantID, "err", err)
 	}
 }
 

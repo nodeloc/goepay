@@ -126,7 +126,7 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 		}
 		if pay.tradeNo == "" {
 			// 同一个 PayPal 账户上其它系统产生的扣款不带平台订单号，与本平台无关。
-			p.deps.Logger.Info("paypal: 收到不带平台订单号的扣款通知，已忽略", "capture_id", cp.ID)
+			p.deps.Logger.InfoContext(ctx, "paypal: 收到不带平台订单号的扣款通知，已忽略", "capture_id", cp.ID)
 			return res, nil
 		}
 		res.TradeNo, res.Paid = pay.tradeNo, pay.info
@@ -143,7 +143,7 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 			var ae *apiError
 			if errors.As(err, &ae) {
 				// 上游明确拒绝扣款（付款方式被拒、订单已失效等），重试通知也无济于事：应答成功，订单保持未支付。
-				p.deps.Logger.Warn("paypal: 买家确认后扣款被拒绝", "trade_no", res.TradeNo, "order_id", o.ID, "err", ae.Error())
+				p.deps.Logger.WarnContext(ctx, "paypal: 买家确认后扣款被拒绝", "trade_no", res.TradeNo, "order_id", o.ID, "err", ae.Error())
 				return res, nil
 			}
 			return &channel.NotifyResult{TradeNo: res.TradeNo, Ack: jsonAck(http.StatusServiceUnavailable, "扣款结果未知")}, err

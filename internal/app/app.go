@@ -113,13 +113,23 @@ func NewWith(ctx context.Context, cfg *config.Config, o Options) (_ *App, err er
 		return nil, fmt.Errorf("app: 初始化主密钥失败：%w", err)
 	}
 	if a.Pool == nil {
-		if a.Pool, err = db.Open(ctx, cfg.DatabaseURL, db.Options{MaxConns: cfg.DBMaxConns}); err != nil {
+		if a.Pool, err = db.Open(ctx, cfg.DatabaseURL, db.Options{
+			MaxConns:         cfg.DBMaxConns,
+			StatementTimeout: cfg.DBStatementTimeout,
+			IdleTxTimeout:    cfg.DBIdleTxTimeout,
+		}); err != nil {
 			return nil, err
 		}
 		a.ownsPool = true
 	}
 	if a.Cache == nil {
-		if a.Cache, err = cache.New(cfg.RedisURL); err != nil {
+		threshold := cfg.RedisBreakerFails
+		if threshold == 0 {
+			threshold = -1 // 配置为 0 = 不熔断
+		}
+		if a.Cache, err = cache.NewWith(cfg.RedisURL, cache.Options{
+			OpTimeout: cfg.RedisOpTimeout, BreakerThreshold: threshold, BreakerCooldown: cfg.RedisBreakerCool, Logger: a.Logger,
+		}); err != nil {
 			return nil, err
 		}
 		a.ownsCache = true
@@ -127,7 +137,12 @@ func NewWith(ctx context.Context, cfg *config.Config, o Options) (_ *App, err er
 		err = a.Cache.Ping(pctx)
 		cancel()
 		if err != nil {
-			return nil, fmt.Errorf("app: 无法连接 Redis：%w", err)
+			// Redis 不是事实来源：默认降级启动（限流放行、锁改走数据库认领……），恢复后自动重连
+			if cfg.RedisRequired {
+				return nil, fmt.Errorf("app: 无法连接 Redis（GOEPAY_REDIS_REQUIRED=true）：%w", err)
+			}
+			a.Logger.WarnContext(ctx, "app: 无法连接 Redis，降级启动（登录会话、限流、跨进程缓存失效等功能受影响）", "err", err)
+			err = nil
 		}
 	}
 
@@ -183,30 +198,69 @@ func (a *App) build() {
 	a.buildSecurity() // 登录安全告警（需在消息通知之后，见 ext_security.go）
 }
 
-// Start 完成需要数据库已迁移的启动动作：生成平台 RSA 密钥对（如尚未存在）、订阅配置失效广播。
+// Start 完成需要数据库已迁移的启动动作：生成平台 RSA 密钥对（如尚未存在）、订阅配置失效广播、
+// 预热入账事务内会读取的进程内快照（系统配置、黑名单、通知订阅）——预热之后这些快照只在后台刷新，
+// 读取永远不在调用方路径上同步取数据库连接（见 internal/localcache）。
 // server 与 worker 在开始对外服务前调用一次；CLI 的一次性命令不需要。
 func (a *App) Start(ctx context.Context) error {
 	if err := a.Conf.EnsurePlatformKeys(ctx); err != nil {
 		return fmt.Errorf("app: 初始化平台密钥失败（是否已执行 goepay migrate？）：%w", err)
 	}
 	a.stops = append(a.stops, a.Conf.Start(ctx))
+	for name, warm := range map[string]func(context.Context) error{
+		"系统配置": a.Conf.Warm, "黑名单": a.Risk.Warm, "通知订阅": a.Notice.Warm,
+	} {
+		if err := warm(ctx); err != nil {
+			return fmt.Errorf("app: 预热%s缓存失败：%w", name, err)
+		}
+	}
 	return nil
 }
 
 // OnClose 登记一个在 Close 时调用的清理函数（后注册的先执行）。
 func (a *App) OnClose(fn func()) { a.stops = append(a.stops, fn) }
 
-// Health 检查 PostgreSQL 与 Redis 的连通性。
-func (a *App) Health(ctx context.Context) error {
+// Readiness 是就绪检查的结果。
+type Readiness struct {
+	Ready    bool   // 能否接收流量：PostgreSQL 必须可用；GOEPAY_REDIS_REQUIRED=true 时 Redis 也必须可用
+	Postgres string // ok / down
+	Redis    string // ok / down / degraded（熔断中）
+	PGErr    error  // 仅写日志，不返回给客户端
+	RedisErr error
+}
+
+// Ready 检查 PostgreSQL 与 Redis。Redis 不可用默认只降级、不判为未就绪：
+// 它不是事实来源，挂掉时下单与回调仍能工作，不能因为它让负载均衡把整站摘掉。
+func (a *App) Ready(ctx context.Context) Readiness {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	r := Readiness{Postgres: "ok", Redis: "ok"}
 	if err := a.Pool.Ping(ctx); err != nil {
-		return fmt.Errorf("postgres: %w", err)
+		r.Postgres, r.PGErr = "down", err
 	}
-	if err := a.Cache.Ping(ctx); err != nil {
-		return fmt.Errorf("redis: %w", err)
+	rctx, rcancel := context.WithTimeout(ctx, time.Second)
+	defer rcancel()
+	if err := a.Cache.Ping(rctx); err != nil {
+		r.Redis, r.RedisErr = "down", err
+		if errors.Is(err, cache.ErrUnavailable) {
+			r.Redis = "degraded"
+		}
 	}
-	return nil
+	r.Ready = r.PGErr == nil && (r.RedisErr == nil || !a.Cfg.RedisRequired)
+	return r
+}
+
+// Health 返回就绪检查的结论（兼容旧调用方）：未就绪时返回原因。
+func (a *App) Health(ctx context.Context) error {
+	r := a.Ready(ctx)
+	switch {
+	case r.Ready:
+		return nil
+	case r.PGErr != nil:
+		return fmt.Errorf("postgres: %w", r.PGErr)
+	default:
+		return fmt.Errorf("redis: %w", r.RedisErr)
+	}
 }
 
 // SiteURL 返回对外站点根地址（以 / 结尾）：优先系统设置 site_url，其次启动配置 GOEPAY_SITE_URL。

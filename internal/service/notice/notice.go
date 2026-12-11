@@ -24,6 +24,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/config"
+	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/secret"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
@@ -56,9 +57,9 @@ type Endpoints struct {
 type Service struct {
 	d Deps
 
-	mu  sync.RWMutex
-	ep  Endpoints
-	sub subSnapshot
+	mu   sync.RWMutex
+	ep   Endpoints
+	subs *localcache.Snapshot[subMap] // 订阅快照（见 outbox.go）
 }
 
 // New 创建消息通知服务。
@@ -72,7 +73,9 @@ func New(d Deps) *Service {
 	if d.HTTP == nil {
 		d.HTTP = &http.Client{Timeout: 10 * time.Second}
 	}
-	return &Service{d: d}
+	s := &Service{d: d}
+	s.subs = s.newSubSnapshot()
+	return s
 }
 
 // SetEndpoints 覆盖机器人渠道的接口地址（仅测试使用）。

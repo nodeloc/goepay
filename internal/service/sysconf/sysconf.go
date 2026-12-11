@@ -1,7 +1,9 @@
 // Package sysconf 提供系统配置（sys_config 表）的类型化读取、保存与进程内缓存。
 //
 //   - 配置项先在注册表登记（Register），带类型、默认值与中文说明；后台「系统设置」页直接按注册表渲染；
-//   - 读取走进程内快照（TTL 30s），其它进程修改后经 Redis Pub/Sub 主动失效；Redis 不可用时靠 TTL 兜底；
+//   - 读取走进程内快照（TTL 30s，过期后后台刷新、刷新完成前继续用旧值，见 localcache），
+//     其它进程修改后经 Redis Pub/Sub 主动失效；Redis 不可用时靠 TTL 兜底。读取从不在调用方路径上同步取数据库连接
+//     （入账事务内也会读配置，见 localcache 包注释），server / worker 启动时由 Warm 预热；
 //   - Secret 项密文落库，读取时自动解密；Items 不回显密文项的值；
 //   - 数据库暂时不可用时使用旧快照，连旧快照都没有时返回默认值（并记录日志），读取方法因此不返回 error。
 //
@@ -23,6 +25,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/secret"
@@ -49,10 +52,7 @@ type Deps struct {
 type Service struct {
 	d Deps
 
-	mu       sync.RWMutex
-	snap     map[string]string // key -> 明文值（仅包含表中存在且非空的项）
-	loadedAt time.Time
-	loadMu   sync.Mutex // 串行化重新加载，避免缓存击穿
+	snap *localcache.Snapshot[map[string]string] // key -> 明文值（仅包含表中存在且非空的项）
 
 	keyMu      sync.Mutex
 	privSrc    string
@@ -67,8 +67,13 @@ func New(d Deps) *Service {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Service{d: d}
+	s := &Service{d: d}
+	s.snap = localcache.New(localcache.Options{Name: "sysconf", TTL: CacheTTL, Logger: d.Logger, Now: d.Now}, s.load)
+	return s
 }
+
+// Warm 同步加载配置快照（server / worker 启动时调用，之后的读取都不会同步访问数据库）。
+func (s *Service) Warm(ctx context.Context) error { return s.snap.Reload(ctx) }
 
 // Start 订阅失效广播，返回停止函数。server 与 worker 启动时各调用一次。
 func (s *Service) Start(ctx context.Context) (stop func()) {
@@ -82,45 +87,30 @@ func (s *Service) Start(ctx context.Context) (stop func()) {
 	})
 }
 
-func (s *Service) dropLocal() {
-	s.mu.Lock()
-	s.loadedAt = time.Time{}
-	s.mu.Unlock()
-}
+// dropLocal 收到其它进程的失效广播：后台刷新，刷新完成前继续用旧值。
+func (s *Service) dropLocal() { s.snap.Invalidate() }
 
-// Invalidate 使本进程快照失效，并广播给其它进程。
+// Invalidate 立即重新加载本进程快照（改完数据的一方要马上读到新值），并广播给其它进程。
 func (s *Service) Invalidate(ctx context.Context) {
-	s.dropLocal()
+	_ = s.snap.Reload(ctx) // 失败已记日志；快照标记为失效，后续读取会在后台重试
 	if s.d.Cache != nil {
 		if err := s.d.Cache.Publish(ctx, cache.ChanInvalidate, invalidateTopic); err != nil {
-			s.d.Logger.Warn("sysconf: 广播配置失效失败，其它进程将在 TTL 后生效", "err", err)
+			s.d.Logger.WarnContext(ctx, "sysconf: 广播配置失效失败，其它进程将在 TTL 后生效", "err", err)
 		}
 	}
 }
 
-// snapshot 返回当前快照，必要时重新加载。
+// snapshot 返回当前快照（可能为 nil：从未加载成功，调用方回落默认值）。
 func (s *Service) snapshot(ctx context.Context) map[string]string {
-	s.mu.RLock()
-	snap, fresh := s.snap, !s.loadedAt.IsZero() && s.d.Now().Sub(s.loadedAt) < CacheTTL
-	s.mu.RUnlock()
-	if fresh {
-		return snap
-	}
+	m, _ := s.snap.Get(ctx)
+	return m
+}
 
-	s.loadMu.Lock()
-	defer s.loadMu.Unlock()
-	// 等锁期间可能已被别的 goroutine 加载
-	s.mu.RLock()
-	snap, fresh = s.snap, !s.loadedAt.IsZero() && s.d.Now().Sub(s.loadedAt) < CacheTTL
-	s.mu.RUnlock()
-	if fresh {
-		return snap
-	}
-
+// load 从数据库读取全部配置并解密。
+func (s *Service) load(ctx context.Context) (map[string]string, error) {
 	rows, err := store.SysConfigAll(ctx, s.d.Pool)
 	if err != nil {
-		s.d.Logger.Error("sysconf: 加载配置失败，继续使用旧值/默认值", "err", err)
-		return snap // 可能为 nil：调用方回落默认值
+		return nil, err
 	}
 	next := make(map[string]string, len(rows))
 	for _, r := range rows {
@@ -128,7 +118,7 @@ func (s *Service) snapshot(ctx context.Context) map[string]string {
 		if r.IsSecret || secret.IsSealed(v) {
 			plain, err := s.d.Secret.Open(v)
 			if err != nil {
-				s.d.Logger.Error("sysconf: 配置项解密失败（主密钥是否更换过？）", "key", r.K)
+				s.d.Logger.ErrorContext(ctx, "sysconf: 配置项解密失败（主密钥是否更换过？）", "key", r.K)
 				continue
 			}
 			v = plain
@@ -137,10 +127,7 @@ func (s *Service) snapshot(ctx context.Context) map[string]string {
 			next[r.K] = v
 		}
 	}
-	s.mu.Lock()
-	s.snap, s.loadedAt = next, s.d.Now()
-	s.mu.Unlock()
-	return next
+	return next, nil
 }
 
 // ---------------------------------------------------------------- 读取

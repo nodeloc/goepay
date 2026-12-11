@@ -234,10 +234,12 @@ func TestCacheTTLAndInvalidation(t *testing.T) {
 	if s.GetString(ctx, sysconf.KeySiteName) != "GoePay" {
 		t.Fatal("TTL 内应命中缓存")
 	}
+	// TTL 过后：读取立即返回旧值（不在调用方路径上访问数据库），后台刷新完成后读到新值
 	clock.Advance(sysconf.CacheTTL + time.Second)
-	if s.GetString(ctx, sysconf.KeySiteName) != "直接改库" {
-		t.Fatal("TTL 过后应重新加载")
+	if v := s.GetString(ctx, sysconf.KeySiteName); v != "GoePay" && v != "直接改库" {
+		t.Fatalf("TTL 过后应返回旧值或新值：%q", v)
 	}
+	waitFor(t, func() bool { return s.GetString(ctx, sysconf.KeySiteName) == "直接改库" }, "TTL 过后应在后台重新加载")
 
 	// 另一个进程（共享 Redis 与库）修改后，经 Pub/Sub 立即失效
 	other := sysconf.New(sysconf.Deps{Pool: d.Pool, Cache: d.Cache, Secret: d.Secret, Now: clock.Now})
@@ -246,13 +248,7 @@ func TestCacheTTLAndInvalidation(t *testing.T) {
 	if err := other.Set(ctx, sysconf.KeySiteName, "广播更新"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for s.GetString(ctx, sysconf.KeySiteName) != "广播更新" {
-		if time.Now().After(deadline) {
-			t.Fatal("未收到失效广播")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, func() bool { return s.GetString(ctx, sysconf.KeySiteName) == "广播更新" }, "未收到失效广播")
 
 	// 数据库不可用：继续用旧快照；全新进程则回落默认值
 	clock.Advance(sysconf.CacheTTL + time.Second)
@@ -337,5 +333,16 @@ func TestPlatformKeys(t *testing.T) {
 	newPub, _ := sign.ParsePublicKey(pub1)
 	if sign.RSAVerify("a=1", sig, newPub) != nil {
 		t.Fatal("新密钥对签名验签失败")
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal(msg)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

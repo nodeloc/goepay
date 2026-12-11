@@ -14,6 +14,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/sign"
 	"github.com/nodeloc/goepay/internal/store"
@@ -21,10 +22,12 @@ import (
 
 // 下单热路径上的只读数据走进程内缓存：
 //
-//   - 商户：按 ID 缓存（含解密后的 API 密钥与解析好的 RSA 公钥），TTL 30s；
-//   - 路由快照：通道、商户组支付规则、支付方式、轮询组、公众号/小程序一次性载入，TTL 30s。
+//   - 商户：按 ID 缓存（含解密后的 API 密钥与解析好的 RSA 公钥），TTL 30s；超过上限时随机淘汰一批（不整表清空）；
+//   - 路由快照：通道、商户组支付规则、支付方式、轮询组、公众号/小程序一次性载入，TTL 30s；
+//     过期后在后台刷新、刷新完成前继续用旧快照（见 localcache）。
 //
-// 后台改动后调用对应的 InvalidateXxx：清掉本进程缓存，并经 cache.ChanInvalidate 广播给其它进程。
+// 后台改动后调用对应的 InvalidateXxx：本进程立即丢弃（路由快照立即重新加载），并经 cache.ChanInvalidate 广播给其它进程。
+// 加载与失效并发时用版本号防止把旧数据写回：加载开始时记下版本，写入时版本变了就丢弃（只用于本次请求）。
 // 广播的 payload：merchant:<id> / channels / group_rules / pay_types / rolls / wx_accounts / routing。
 // Pub/Sub 断线期间的消息会丢，TTL 是兜底：最坏情况下改动在 30 秒后生效。
 //
@@ -70,7 +73,6 @@ type ruleKey struct {
 
 // routing 是一次性载入的路由快照（只读）。
 type routing struct {
-	at       time.Time
 	channels map[int64]*model.Channel
 	byType   map[int][]*model.Channel // 已启用的通道，按 id 升序
 	rules    map[ruleKey]*model.GroupPayRule
@@ -118,14 +120,20 @@ func (s *Service) onInvalidate(payload string) {
 
 func (s *Service) dropMerchant(id int64) {
 	s.mu.Lock()
+	s.merchantGen++
 	delete(s.merchants, id)
 	s.mu.Unlock()
 }
 
-func (s *Service) dropRouting() {
-	s.mu.Lock()
-	s.routing = nil
-	s.mu.Unlock()
+// dropRouting 收到其它进程的失效广播：路由快照在后台刷新。
+func (s *Service) dropRouting() { s.routes().Invalidate() }
+
+// routes 返回路由快照（首次使用时创建）。
+func (s *Service) routes() *localcache.Snapshot[*routing] {
+	s.routesOnce.Do(func() {
+		s.routing = localcache.New(localcache.Options{Name: "trade_routing", TTL: CacheTTL, Logger: s.d.Logger}, s.loadRouting)
+	})
+	return s.routing
 }
 
 func (s *Service) broadcast(ctx context.Context, payload string) {
@@ -133,7 +141,7 @@ func (s *Service) broadcast(ctx context.Context, payload string) {
 		return
 	}
 	if err := s.d.Cache.Publish(ctx, cache.ChanInvalidate, payload); err != nil {
-		s.d.Logger.Warn("trade: 广播缓存失效失败", "payload", payload, "err", err)
+		s.d.Logger.WarnContext(ctx, "trade: 广播缓存失效失败", "payload", payload, "err", err)
 	}
 }
 
@@ -162,7 +170,7 @@ func (s *Service) InvalidateWxAccounts(ctx context.Context) { s.invalidateRoutin
 func (s *Service) InvalidateRouting(ctx context.Context) { s.invalidateRouting(ctx, invRouting) }
 
 func (s *Service) invalidateRouting(ctx context.Context, payload string) {
-	s.dropRouting()
+	_ = s.routes().Reload(ctx) // 失败已记日志；快照标记为失效，后续读取在后台重试
 	s.broadcast(ctx, payload)
 }
 
@@ -175,7 +183,7 @@ func (s *Service) MerchantCred(ctx context.Context, merchantID int64) (*Merchant
 	}
 	s.ensureSubscribed()
 	s.mu.RLock()
-	e := s.merchants[merchantID]
+	e, gen := s.merchants[merchantID], s.merchantGen
 	s.mu.RUnlock()
 	if e != nil {
 		ttl := CacheTTL
@@ -191,14 +199,17 @@ func (s *Service) MerchantCred(ctx context.Context, merchantID int64) (*Merchant
 	}
 
 	m, err := store.MerchantGet(ctx, s.d.Pool, merchantID)
+	if s.testHookMerchantLoaded != nil {
+		s.testHookMerchantLoaded()
+	}
 	if errors.Is(err, store.ErrNotFound) {
-		s.putMerchant(merchantID, &merchantEntry{at: time.Now(), missing: true})
+		s.putMerchant(merchantID, &merchantEntry{at: time.Now(), missing: true}, gen)
 		return nil, errMerchantNotFound
 	}
 	if err != nil {
 		if e != nil && !e.missing {
 			// 数据库暂时不可用：沿用过期的缓存，好过直接失败
-			s.d.Logger.Warn("trade: 读取商户失败，沿用缓存", "merchant_id", merchantID, "err", err)
+			s.d.Logger.WarnContext(ctx, "trade: 读取商户失败，沿用缓存", "merchant_id", merchantID, "err", err)
 			return e.cred, nil
 		}
 		return nil, err
@@ -216,19 +227,47 @@ func (s *Service) MerchantCred(ctx context.Context, merchantID int64) (*Merchant
 			cred.PublicKey = pub
 		}
 	}
-	s.putMerchant(merchantID, &merchantEntry{at: time.Now(), cred: cred})
+	s.putMerchant(merchantID, &merchantEntry{at: time.Now(), cred: cred}, gen)
 	return cred, nil
 }
 
 var errMerchantNotFound = model.NotFound("商户不存在！")
 
-func (s *Service) putMerchant(id int64, e *merchantEntry) {
+// putMerchant 写入缓存；gen 是加载开始前读到的失效代数，期间发生过商户失效则不写（结果只用于本次请求），
+// 避免「加载读到旧行 → 后台改密钥并失效 → 加载把旧行写回」让旧密钥再存活一个 TTL。
+func (s *Service) putMerchant(id int64, e *merchantEntry, gen uint64) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.merchantGen != gen {
+		return
+	}
 	if len(s.merchants) >= maxCachedMerchants {
-		s.merchants = map[int64]*merchantEntry{}
+		s.evictMerchantsLocked()
 	}
 	s.merchants[id] = e
-	s.mu.Unlock()
+}
+
+// evictMerchantsLocked 淘汰约 1/8 的条目：先淘汰已过期的，不够再随机淘汰（map 遍历顺序是随机的）。
+// 不整表清空，避免缓存满时所有商户同时回源打库。
+func (s *Service) evictMerchantsLocked() {
+	want := len(s.merchants) / 8
+	if want < 1 {
+		want = 1
+	}
+	n := 0
+	for id, e := range s.merchants {
+		if time.Since(e.at) >= CacheTTL {
+			delete(s.merchants, id)
+			n++
+		}
+	}
+	for id := range s.merchants {
+		if n >= want {
+			break
+		}
+		delete(s.merchants, id)
+		n++
+	}
 }
 
 func (s *Service) merchant(ctx context.Context, merchantID int64) (*model.Merchant, error) {
@@ -243,33 +282,11 @@ func (s *Service) merchant(ctx context.Context, merchantID int64) (*model.Mercha
 
 func (s *Service) snapshot(ctx context.Context) (*routing, error) {
 	s.ensureSubscribed()
-	s.mu.RLock()
-	cur := s.routing
-	s.mu.RUnlock()
-	if cur != nil && time.Since(cur.at) < CacheTTL {
-		return cur, nil
+	rt, ok := s.routes().Get(ctx)
+	if !ok || rt == nil {
+		return nil, errors.New("trade: 载入路由数据失败")
 	}
-
-	s.loadMu.Lock()
-	defer s.loadMu.Unlock()
-	s.mu.RLock()
-	cur2 := s.routing
-	s.mu.RUnlock()
-	if cur2 != nil && time.Since(cur2.at) < CacheTTL {
-		return cur2, nil
-	}
-	next, err := s.loadRouting(ctx)
-	if err != nil {
-		if cur != nil {
-			s.d.Logger.Warn("trade: 载入路由数据失败，沿用缓存", "err", err)
-			return cur, nil
-		}
-		return nil, fmt.Errorf("trade: 载入路由数据失败：%w", err)
-	}
-	s.mu.Lock()
-	s.routing = next
-	s.mu.Unlock()
-	return next, nil
+	return rt, nil
 }
 
 func (s *Service) loadRouting(ctx context.Context) (*routing, error) {
@@ -296,7 +313,6 @@ func (s *Service) loadRouting(ctx context.Context) (*routing, error) {
 	}
 
 	rt := &routing{
-		at:       time.Now(),
 		channels: make(map[int64]*model.Channel, len(chs)),
 		byType:   map[int][]*model.Channel{},
 		rules:    make(map[ruleKey]*model.GroupPayRule, len(rules)),

@@ -47,7 +47,10 @@ func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.Pai
 	// 已支付的订单（重复通知）不排队，直接走幂等路径。
 	unlock := func() {}
 	if cur, err := store.OrderGet(ctx, s.d.Pool, tradeNo); err == nil && cur.Status == model.OrderUnpaid {
-		unlock = s.payLock.lock(cur.MerchantID)
+		var lerr error
+		if unlock, lerr = s.payLock.lock(ctx, cur.MerchantID); lerr != nil {
+			return nil, lerr // 请求已取消或排队已满（503，上游稍后重发）
+		}
 	}
 	paidAt := s.now()
 	err := db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {

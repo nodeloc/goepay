@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nodeloc/goepay/internal/logctx"
 )
 
 // 运行环境取值。
@@ -52,6 +54,19 @@ type Config struct {
 	DBMaxConns      int           // 连接池上限
 	NotifyWorkers   int           // 商户回调并发投递数
 	ShutdownTimeout time.Duration // 优雅退出等待时长
+
+	// 运行时韧性（见 docs/deployment.md「超时与降级」）
+	DBStatementTimeout time.Duration // 会话默认 statement_timeout，0 = 不限；后台任务按自己的超时放宽
+	DBIdleTxTimeout    time.Duration // 会话默认 idle_in_transaction_session_timeout，0 = 不限
+	RequestTimeout     time.Duration // HTTP 请求的处理截止时间（写入请求 ctx），0 = 不限
+	RedisOpTimeout     time.Duration // 单次 Redis 命令的读写超时
+	RedisBreakerFails  int           // Redis 连续失败多少次后熔断，0 = 不熔断
+	RedisBreakerCool   time.Duration // 熔断后多久放一个探测请求
+	RedisRequired      bool          // true：Redis 不可用时拒绝启动、/readyz 返回 503；默认 false（降级运行）
+
+	// MetricsAddr 是 /metrics 与本机健康检查（/livez、/readyz）的独立监听地址，空 = 不开启。
+	// 只应监听本机或内网地址，不要暴露到公网。
+	MetricsAddr string
 }
 
 // IsProd 是否生产环境。
@@ -183,6 +198,21 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 	c.DBMaxConns = parseInt("GOEPAY_DB_MAX_CONNS", 20, 1, 1000)
 	c.NotifyWorkers = parseInt("GOEPAY_NOTIFY_WORKERS", 16, 1, 256)
 	c.ShutdownTimeout = time.Duration(parseInt("GOEPAY_SHUTDOWN_TIMEOUT_SECONDS", 20, 1, 600)) * time.Second
+	c.DBStatementTimeout = time.Duration(parseInt("GOEPAY_DB_STATEMENT_TIMEOUT_SECONDS", 30, 0, 3600)) * time.Second
+	c.DBIdleTxTimeout = time.Duration(parseInt("GOEPAY_DB_IDLE_TX_TIMEOUT_SECONDS", 60, 0, 3600)) * time.Second
+	c.RequestTimeout = time.Duration(parseInt("GOEPAY_HTTP_REQUEST_TIMEOUT_SECONDS", 30, 0, 600)) * time.Second
+	c.RedisOpTimeout = time.Duration(parseInt("GOEPAY_REDIS_OP_TIMEOUT_MS", 200, 10, 10000)) * time.Millisecond
+	c.RedisBreakerFails = parseInt("GOEPAY_REDIS_BREAKER_THRESHOLD", 5, 0, 1000)
+	c.RedisBreakerCool = time.Duration(parseInt("GOEPAY_REDIS_BREAKER_COOLDOWN_SECONDS", 10, 1, 600)) * time.Second
+	c.RedisRequired = parseBool("GOEPAY_REDIS_REQUIRED", false)
+	c.MetricsAddr = get("GOEPAY_METRICS_ADDR", "")
+	if c.MetricsAddr != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsAddr); err != nil {
+			fail("GOEPAY_METRICS_ADDR 格式不正确：%v", err)
+		} else if c.MetricsAddr == c.HTTPAddr {
+			fail("GOEPAY_METRICS_ADDR 不能与 GOEPAY_HTTP_ADDR 相同：指标端口应单独监听本机地址")
+		}
+	}
 
 	switch strings.ToLower(get("GOEPAY_LOG_LEVEL", "info")) {
 	case "debug":
@@ -267,10 +297,14 @@ func ParsePrefixes(s string) ([]netip.Prefix, error) {
 }
 
 // NewLogger 按配置构建 slog.Logger（输出到 stderr）。
+// 外面包一层 logctx.Handler：用 XxxContext(ctx, …) 记日志时自动带上 ctx 里的 request_id / trade_no / merchant_id。
 func (c *Config) NewLogger() *slog.Logger {
 	opts := &slog.HandlerOptions{Level: c.LogLevel}
+	var h slog.Handler
 	if c.LogFormat == "text" {
-		return slog.New(slog.NewTextHandler(os.Stderr, opts))
+		h = slog.NewTextHandler(os.Stderr, opts)
+	} else {
+		h = slog.NewJSONHandler(os.Stderr, opts)
 	}
-	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
+	return slog.New(logctx.NewHandler(h))
 }

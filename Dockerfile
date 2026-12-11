@@ -56,8 +56,10 @@ ENV GOEPAY_ENV=prod \
     GOEPAY_HTTP_ADDR=0.0.0.0:8190 \
     TZ=Asia/Shanghai
 EXPOSE 8190
-# 仅对 HTTP 服务有意义；以 worker 方式运行时请在编排里关闭健康检查
+# 存活检查（/livez 只看进程能否响应，不因 PostgreSQL / Redis 故障判为不健康，避免依赖故障时反复重启）。
+# 仅对 HTTP 服务有意义；以 worker 方式运行时请设置 GOEPAY_METRICS_ADDR 并在编排里改为检查该地址的 /livez
+# （见 deploy/docker-compose.yml）。
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
-    CMD wget -q -T 2 -O /dev/null http://127.0.0.1:8190/healthz || exit 1
+    CMD wget -q -T 2 -O /dev/null http://127.0.0.1:8190/livez || exit 1
 ENTRYPOINT ["/usr/local/bin/goepay"]
 CMD ["server"]

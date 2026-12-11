@@ -587,7 +587,7 @@ func (h *handler) unlockMerchant(r *http.Request, m *model.Merchant) {
 	}
 	for _, acct := range accounts {
 		if err := h.a.Auth.Unlock(r.Context(), auth.KindMerchant, acct); err != nil {
-			h.a.Logger.Warn("admin: 解除商户登录锁定失败", "merchant_id", m.ID, "err", err)
+			h.a.Logger.WarnContext(r.Context(), "admin: 解除商户登录锁定失败", "merchant_id", m.ID, "err", err)
 		}
 	}
 }
@@ -744,7 +744,7 @@ func (h *handler) merchantResetKey(w http.ResponseWriter, r *http.Request) {
 	// 但在审计与响应里标明，提示操作者再「强制下线」一次
 	revokeFailed := false
 	if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, m.ID); err != nil {
-		h.a.Logger.Error("admin: 重置密钥后吊销会话失败", "merchant_id", m.ID, "err", err)
+		h.a.Logger.ErrorContext(r.Context(), "admin: 重置密钥后吊销会话失败", "merchant_id", m.ID, "err", err)
 		revokeFailed = true
 	}
 	h.audit(r, actMerchantKeyReset, idStr(m.ID), map[string]any{"revoke_failed": revokeFailed})

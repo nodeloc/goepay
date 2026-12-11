@@ -246,7 +246,7 @@ func (s *Service) alipayIdentity(ctx context.Context, ac *alipayConf, code strin
 			info, ierr := s.alipayCall(ctx, ac, "alipay.user.info.share", map[string]string{"auth_token": token})
 			if ierr != nil {
 				// 昵称只是展示用：取不到不影响登录
-				s.d.Logger.Warn("oauthlogin: 获取支付宝昵称失败", "err", ierr)
+				s.d.Logger.WarnContext(ctx, "oauthlogin: 获取支付宝昵称失败", "err", ierr)
 			} else {
 				nickname = nodeStr(info, "nick_name")
 			}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/nodeloc/goepay/internal/httpx"
+	"github.com/nodeloc/goepay/internal/logctx"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/store"
 )
@@ -13,7 +14,11 @@ import (
 type ctxKey struct{}
 
 // WithSession 把会话放进 context（中间件使用；测试里也可直接构造已登录的请求上下文）。
+// 商户会话同时把 merchant_id 写入 logctx，之后用 XxxContext(ctx, …) 记的日志自动带上。
 func WithSession(ctx context.Context, sess *Session) context.Context {
+	if sess != nil && sess.Kind == KindMerchant {
+		ctx = logctx.WithMerchantID(ctx, sess.SubjectID)
+	}
 	return context.WithValue(ctx, ctxKey{}, sess)
 }
 
@@ -62,7 +67,7 @@ func (s *Service) authenticate(r *http.Request, kind Kind) (*Session, error) {
 		if errors.Is(err, ErrNoSession) {
 			return nil, model.Unauthorized("登录已过期，请重新登录")
 		}
-		s.d.Logger.Error("auth: 读取会话失败", "err", err, "request_id", httpx.GetRequestID(r.Context()))
+		s.d.Logger.ErrorContext(r.Context(), "auth: 读取会话失败", "err", err, "request_id", httpx.GetRequestID(r.Context()))
 		return nil, model.NewBizError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "服务暂时不可用，请稍后再试")
 	}
 	if !safeMethod(r.Method) && !CheckCSRF(r, sess) {
@@ -163,7 +168,7 @@ func (s *Service) RequireMerchant(next http.Handler) http.Handler {
 func (s *Service) Logout(w http.ResponseWriter, r *http.Request, kind Kind) {
 	if token := TokenFromRequest(r, kind); token != "" {
 		if err := s.DestroySession(r.Context(), kind, token); err != nil {
-			s.d.Logger.Warn("auth: 注销会话失败", "err", err)
+			s.d.Logger.WarnContext(r.Context(), "auth: 注销会话失败", "err", err)
 		}
 	}
 	s.ClearCookie(w, kind)

@@ -320,7 +320,7 @@ func (h *handler) settlementExport(w http.ResponseWriter, r *http.Request) {
 	for page := 1; c.rows < maxExportRows; page++ {
 		list, _, err := store.SettlementList(r.Context(), h.a.Pool, f, store.Page{Page: page, Size: 100})
 		if err != nil {
-			h.a.Logger.Error("admin: 导出结算记录中断", "err", err)
+			h.a.Logger.ErrorContext(r.Context(), "admin: 导出结算记录中断", "err", err)
 			return
 		}
 		for i := range list {
