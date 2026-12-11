@@ -104,6 +104,8 @@ func Mount(r chi.Router, a *app.App) {
 		r.Use(h.limitIP("notify", sysconf.KeyNotifyLimitIPPerMinute, notifyLimited))
 		r.HandleFunc("/pay/notify/{trade_no}", h.upstreamNotify)
 		r.HandleFunc("/pay/notify/{trade_no}/", h.upstreamNotify)
+		r.HandleFunc("/pay/notify/ch/{channel_id}", h.channelNotify) // 按通道登记的 Webhook（Stripe / PayPal 等）
+		r.HandleFunc("/pay/notify/ch/{channel_id}/", h.channelNotify)
 		r.HandleFunc("/applyment/notify/{id}", h.applymentNotify) // 进件回调（见 applyment.go）
 	})
 }

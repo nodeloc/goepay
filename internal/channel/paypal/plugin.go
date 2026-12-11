@@ -24,7 +24,12 @@
 // 网关需保存它并在 Query 时经 Order.APITradeNo 传回；支付成功后的上游单号是扣款单号（capture id），退款按它发起。
 //
 // 外币：平台订单金额是人民币，通道以配置的货币收款。外币金额 = 人民币金额 ÷ 汇率，
-// 对最小货币单位四舍五入（见 chutil.Rate）；汇率留空按 1:1 处理。
+// 对最小货币单位四舍五入（见 chutil.Rate）；汇率留空按 1:1 处理。下单时经 PayResult.FX 报告外币报价，
+// 网关存进订单；扣款结果经 PaidInfo.Currency / ForeignAmount 回报，网关按下单时的外币金额严格核对；
+// 部分退款使用网关按下单时报价折算好的 RefundRequest.ForeignAmount。
+//
+// Webhook：PayPal 应用只能登记固定的 Webhook 地址，插件声明 Info.WebhookByChannel，网关为每条通道提供
+// /pay/notify/ch/{channel_id}，订单号取自 custom_id（下单时写入的平台订单号）。
 //
 // 退款的返回约定（各通道插件一致）：
 //   - (Result{Status: Success|Processing|Failed}, nil)：上游给出了明确结论；
@@ -128,10 +133,12 @@ func (p *Plugin) Info() channel.Info {
 			{Key: "exchange_rate", Label: "汇率", Type: channel.InputText,
 				Note: "1 单位外币 = 多少元人民币，如美元填 7.2、日元填 0.047。外币金额 = 人民币金额 ÷ 汇率，四舍五入到该货币的最小单位；留空按 1:1 处理"},
 			{Key: "webhook_id", Label: "Webhook ID", Type: channel.InputText,
-				Note: "在 PayPal 应用里添加 Webhook（地址为本通道的异步通知地址，至少订阅 PAYMENT.CAPTURE.COMPLETED 与 CHECKOUT.ORDER.APPROVED）后得到的 ID；不填则无法验证 Webhook，只能依赖买家回跳完成支付"},
+				Note: "在 PayPal 应用里添加 Webhook（地址为本通道的 Webhook 地址 {站点}/pay/notify/ch/{通道ID}，保存通道后在编辑页可以复制；至少订阅 PAYMENT.CAPTURE.COMPLETED 与 CHECKOUT.ORDER.APPROVED）后得到的 ID；不填则无法验证 Webhook，只能依赖买家回跳完成支付"},
 			{Key: "api_base", Label: "接口地址", Type: channel.InputText,
 				Note: "可留空，默认按运行环境取 " + liveAPIBase + " 或 " + sandboxAPIBase},
 		},
-		Note: "买家在 PayPal 页面确认付款后跳回本站完成扣款；建议同时配置 Webhook，避免买家付款后未跳回导致掉单。订单金额按上方汇率从人民币换算为收款货币。",
+		Note:             "买家在 PayPal 页面确认付款后跳回本站完成扣款；建议同时配置 Webhook（地址为 /pay/notify/ch/{通道ID}），避免买家付款后未跳回导致掉单。订单金额按上方汇率从人民币换算为收款货币。",
+		ReportsAmount:    true,
+		WebhookByChannel: true,
 	}
 }

@@ -44,6 +44,7 @@ type config struct {
 	unitMult      int64       // 整数单位货币为 100（换算出整数单位后再乘回两位小数表示），其余为 1
 	methodTypes   []string    // 通道参数 payment_method_types，仅对支付方式 stripe 生效
 	rate          chutil.Rate // 0 表示不换汇
+	rateText      string      // 通道参数 exchange_rate 原文（写进外币报价，仅供展示）
 	apiBase       string
 }
 
@@ -78,7 +79,7 @@ func loadConfig(ch *channel.Channel, needKey bool) (*config, error) {
 	if err != nil {
 		return nil, channel.NewError("", err.Error())
 	}
-	c.rate = rate
+	c.rate, c.rateText = rate, strings.TrimSpace(chutil.Cfg(ch, "exchange_rate"))
 	for _, m := range strings.Split(chutil.Cfg(ch, "payment_method_types"), ",") {
 		if m = strings.TrimSpace(m); m == "" {
 			continue
@@ -133,10 +134,19 @@ func (c *config) toMinor(a money.Amount) (int64, error) {
 	return n * c.unitMult, nil
 }
 
+// quote 生成下单时的外币报价（PayResult.FX）：Minor 是上游接口使用的整数金额（与 amount_total 同一表示）。
+func (c *config) quote(a money.Amount) (*channel.FX, error) {
+	minor, err := c.toMinor(a)
+	if err != nil {
+		return nil, err
+	}
+	return &channel.FX{Currency: c.currency, Minor: minor, Rate: c.rateText}, nil
+}
+
 // toCNY 把上游金额还原为人民币金额，用于让网关核对实付金额。
 //
 // 只有未设置汇率（数值 1:1）时才能精确还原；设置了汇率后换算存在舍入、不可逆，返回 ok=false，
-// 调用方不回传金额。此时金额的可信度来自：Checkout Session 的金额在创建时由服务端写死，买家无法改动。
+// 不回传人民币金额。此时由外币金额（PaidInfo.ForeignAmount）与下单时记录的外币报价核对。
 func (c *config) toCNY(minor int64) (money.Amount, bool) {
 	if c.unitMult > 1 {
 		if minor%c.unitMult != 0 {
@@ -349,7 +359,11 @@ func paidFromSession(c *config, s *session) (*channel.PaidInfo, error) {
 	if err := c.checkCurrency(s.Currency); err != nil {
 		return nil, err
 	}
-	info := &channel.PaidInfo{APITradeNo: chutil.FirstNonEmpty(string(s.PaymentIntent), s.ID)}
+	info := &channel.PaidInfo{
+		APITradeNo:    chutil.FirstNonEmpty(string(s.PaymentIntent), s.ID),
+		Currency:      strings.ToLower(s.Currency),
+		ForeignAmount: s.AmountTotal,
+	}
 	if s.CustomerDetails != nil {
 		info.Buyer = s.CustomerDetails.Email
 	}

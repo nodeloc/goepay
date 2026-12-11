@@ -27,6 +27,7 @@ type config struct {
 	currency  string
 	decimals  int
 	rate      chutil.Rate
+	rateText  string // 通道参数 exchange_rate 原文（写进外币报价，仅供展示）
 	webhookID string
 }
 
@@ -66,6 +67,7 @@ func loadConfig(ch *channel.Channel) (*config, error) {
 	if c.rate, err = chutil.ParseRate(chutil.Cfg(ch, "exchange_rate")); err != nil {
 		return nil, channel.NewError("", err.Error())
 	}
+	c.rateText = strings.TrimSpace(chutil.Cfg(ch, "exchange_rate"))
 	return c, nil
 }
 
@@ -104,6 +106,32 @@ func (c *config) amountOf(a money.Amount) (*amountJSON, error) {
 		return nil, err
 	}
 	return &amountJSON{CurrencyCode: c.currency, Value: chutil.FormatMinor(minor, c.decimals)}, nil
+}
+
+// quote 生成下单时的外币报价（PayResult.FX）。
+func (c *config) quote(a money.Amount) (*channel.FX, error) {
+	minor, err := c.foreign(a)
+	if err != nil {
+		return nil, err
+	}
+	return &channel.FX{Currency: strings.ToLower(c.currency), Minor: minor, Rate: c.rateText}, nil
+}
+
+// refundAmount 生成部分退款的金额对象：优先使用网关按下单时的报价折算好的外币金额；
+// 订单的外币报价与通道当前的收款货币不一致（下单后改过货币）时拒绝。
+func (c *config) refundAmount(req *channel.RefundRequest) (*amountJSON, error) {
+	if fx := req.Order.FX; fx != nil {
+		if !strings.EqualFold(fx.Currency, c.currency) {
+			return nil, channel.NewError("", "订单下单时的收款货币（"+strings.ToUpper(fx.Currency)+"）与通道当前配置不一致，无法自动退款")
+		}
+		if req.ForeignAmount > 0 {
+			if req.ForeignAmount > fx.Minor {
+				return nil, channel.NewError("", "退款的外币金额超过订单实收")
+			}
+			return &amountJSON{CurrencyCode: c.currency, Value: chutil.FormatMinor(req.ForeignAmount, c.decimals)}, nil
+		}
+	}
+	return c.amountOf(req.Amount)
 }
 
 // cny 把上游实收的外币金额还原为人民币，供网关与订单金额核对；无法精确还原时返回 0（表示未提供）。
@@ -485,6 +513,9 @@ func (c *config) paidFromCapture(cp *captureJSON, buyer string) (*payment, error
 			Buyer:      buyer,
 			Amount:     c.cny(minor),
 			PaidAt:     parseTime(chutil.FirstNonEmpty(cp.UpdateTime, cp.CreateTime)),
+
+			Currency:      strings.ToLower(cp.Amount.CurrencyCode),
+			ForeignAmount: minor,
 		},
 	}, nil
 }

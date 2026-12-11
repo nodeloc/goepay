@@ -105,15 +105,40 @@ type OrderRoute struct {
 	ExtPatch     json.RawMessage // 需要并入 orders.ext 的键值（JSON 对象），可空
 }
 
-// OrderSetChannel 写入选路与计费结果（收银台选定支付方式后、或重新选路时）。仅 status=0 时命中。
+// RouteExpect 是 OrderSetChannel 的乐观并发条件：调用方读到的订单支付方式与通道（未选定时均为 0）。
+type RouteExpect struct {
+	PayTypeID int
+	ChannelID int64
+}
+
+// OrderSetChannel 写入选路与计费结果（收银台选定支付方式后、或重新选路时）。
+//
+// 仅当 status=0 且订单当前的 pay_type_id / channel_id 仍等于 expect 时命中（乐观并发）：
+// 收银台上并发选择支付方式时只有一个请求能写入，其余请求应重新读取订单、沿用已选定的通道，
+// 不能覆盖——否则先发出的上游下单与订单记录的通道不一致，买家付款后通知无法验签入账。
 // r.ExtPatch 非空时并入 ext（同名键覆盖）。
-func OrderSetChannel(ctx context.Context, q db.Querier, tradeNo string, r OrderRoute) (bool, error) {
+func OrderSetChannel(ctx context.Context, q db.Querier, tradeNo string, expect RouteExpect, r OrderRoute) (bool, error) {
 	return hit(ctx, q, `
 		UPDATE orders SET pay_type_id = $2, channel_id = $3, pay_amount = $4, merchant_amount = $5,
 			profit = $6, rate_bp = $7, channel_mode = $8, sub_channel_id = $9, ext = ext || $10::jsonb
-		WHERE trade_no = $1 AND status = 0`,
+		WHERE trade_no = $1 AND status = 0 AND pay_type_id = $11 AND channel_id = $12`,
 		tradeNo, r.PayTypeID, r.ChannelID, r.PayAmount, r.MerchantAmount, r.Profit, r.RateBP, r.ChannelMode,
-		r.SubChannelID, jsonOr(r.ExtPatch, "{}"))
+		r.SubChannelID, jsonOr(r.ExtPatch, "{}"), expect.PayTypeID, expect.ChannelID)
+}
+
+// OrderMergeExt 把 patch（JSON 对象）并入订单的 ext（顶层同名键覆盖），不影响其它键。仅未支付订单命中。
+func OrderMergeExt(ctx context.Context, q db.Querier, tradeNo string, patch json.RawMessage) (bool, error) {
+	return hit(ctx, q, `UPDATE orders SET ext = ext || $2::jsonb WHERE trade_no = $1 AND status = 0`,
+		tradeNo, jsonOr(patch, "{}"))
+}
+
+// OrderSetFXRefund 在订单 ext.fx_refunds 里记下一笔退款折算的外币金额（键为平台退款单号）。
+func OrderSetFXRefund(ctx context.Context, q db.Querier, tradeNo, refundNo string, minor int64) error {
+	_, err := q.Exec(ctx, `
+		UPDATE orders SET ext = ext || jsonb_build_object('fx_refunds',
+			COALESCE(ext->'fx_refunds', '{}'::jsonb) || jsonb_build_object($2::text, $3::bigint))
+		WHERE trade_no = $1`, tradeNo, refundNo, minor)
+	return err
 }
 
 // OrderAddRefunded 累加已退款金额并把状态置为 newStatus。

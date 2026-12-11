@@ -898,6 +898,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 - `config`：各参数的当前值，**密钥字段恒为空串**；`config_masked`：已设置的密钥字段的掩码；`config_set`：各字段是否已设置。
 - 参数无法解密时仍返回通道本身，`config*` 为空对象并带 `config_error` 文案，便于重新填写。
+- 插件声明了 `plugin.webhook_by_channel`（Stripe、PayPal 这类只能登记固定 Webhook 地址的上游）时，另返回 `webhook_url`：本通道的按通道回调入口 `{站点}/pay/notify/ch/{id}`，需登记到上游后台。插件描述里还可能带 `reports_amount`（插件总会给出实付金额，金额为 0 视为不一致）。
 - `in_use` 为真时不能删除（已有订单 / 代付记录、被商户组规则指定、在轮询组中）。
 - 插件未注册时没有 `plugin` 与 `config*` 字段。
 

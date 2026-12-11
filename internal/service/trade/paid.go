@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +14,6 @@ import (
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/model"
-	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/service/ledger"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/store"
@@ -28,8 +28,8 @@ var errAmountMismatch = errors.New("trade: paid amount mismatch")
 // 提交后：累加通道日计数、唤醒回调投递循环。
 //
 // 特殊情况：
-//   - 上游提供了实付金额（Amount > 0）且与订单应付金额不一致：整个事务回滚，记风控事件，返回 422；
-//     上游未提供金额（如配了汇率的境外通道）时不核对；
+//   - 上游实付金额与订单不一致（见 checkPaidAmount：人民币金额、下单时记录的外币金额，以及声明了
+//     Info.ReportsAmount 的插件没有给出金额）：整个事务回滚，记风控事件，返回 422；
 //   - 已关闭的订单被上游确认支付：钱已经收到，照常入账并清除关闭标记，同时记一条风控事件供人工关注；
 //   - 买家在黑名单内且开启了「黑名单买家自动退款」：不登记商户回调，提交后原路全额退款。
 func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.PaidInfo) (*model.Order, error) {
@@ -41,7 +41,7 @@ func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.Pai
 		fresh      bool // 本次调用完成了「未支付 → 已支付」的迁移
 		wasClosed  bool
 		autoRefund bool
-		expect     money.Amount
+		mismatch   string // 实付金额核对不通过时的说明
 	)
 	// 同一商户的入账在进程内排队，避免大量事务同时占着连接等同一行锁（见 keylock.go）。
 	// 已支付的订单（重复通知）不排队，直接走幂等路径。
@@ -62,8 +62,7 @@ func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.Pai
 		if o.ChannelID == 0 || o.PayAmount <= 0 {
 			return model.Rejected("订单尚未选择支付通道，无法入账")
 		}
-		if paid.Amount > 0 && paid.Amount != o.PayAmount {
-			expect = o.PayAmount
+		if mismatch = s.checkPaidAmount(ctx, o, paid); mismatch != "" {
 			return errAmountMismatch
 		}
 		if o.ClosedAt != nil {
@@ -124,11 +123,9 @@ func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.Pai
 	})
 	unlock()
 	if errors.Is(err, errAmountMismatch) {
-		s.d.Logger.WarnContext(ctx, "trade: 上游实付金额与订单不一致，已拒绝入账",
-			"trade_no", tradeNo, "expect", expect.String(), "got", paid.Amount.String())
+		s.d.Logger.WarnContext(ctx, "trade: 上游实付金额与订单不一致，已拒绝入账", "trade_no", tradeNo, "detail", mismatch)
 		if s.d.Risk != nil && o != nil {
-			s.d.Risk.Record(ctx, o.MerchantID, model.RiskAmountMismatch,
-				"订单 "+tradeNo+" 应付 "+expect.String()+" 元，上游通知实付 "+paid.Amount.String()+" 元", "")
+			s.d.Risk.Record(ctx, o.MerchantID, model.RiskAmountMismatch, mismatch, "")
 		}
 		return nil, model.Rejected("支付金额与订单金额不一致")
 	}
@@ -272,18 +269,91 @@ func (s *Service) HandleUpstreamNotify(ctx context.Context, in UpstreamNotify) c
 		}
 		return ackFail
 	}
+	return s.applyNotify(ctx, in.TradeNo, res)
+}
+
+// applyNotify 处理验签通过的通知结果：交易未成功只应答；成功则 MarkPaid。
+func (s *Service) applyNotify(ctx context.Context, tradeNo string, res *channel.NotifyResult) channel.Ack {
 	if res.Paid == nil {
 		// 验签通过但交易尚未成功（如等待付款）：按插件的应答确认收到
 		return pickAck(res, ackOK)
 	}
-	if _, err := s.MarkPaid(ctx, in.TradeNo, *res.Paid); err != nil {
+	if _, err := s.MarkPaid(ctx, tradeNo, *res.Paid); err != nil {
 		if _, ok := model.AsBizError(err); ok {
 			return ackFail
 		}
-		s.d.Logger.ErrorContext(ctx, "trade: 上游通知入账失败", "trade_no", in.TradeNo, "err", err)
+		s.d.Logger.ErrorContext(ctx, "trade: 上游通知入账失败", "trade_no", tradeNo, "err", err)
 		return ackRetry
 	}
 	return pickAck(res, ackOK)
+}
+
+// HandleChannelNotify 处理按通道登记的上游 Webhook（ANY /pay/notify/ch/{channel_id}）。
+//
+// Stripe、PayPal 等上游只允许为一个账户登记固定的 Webhook 地址，无法使用带订单号的 /pay/notify/{trade_no}。
+// 流程：按通道配置验签 → 从通知报文取平台订单号（Stripe 为 metadata.trade_no，PayPal 为 custom_id）→
+// 确认订单确实属于该通道 → 入账。只对声明了 Info.WebhookByChannel 的插件开放。
+//
+//   - 通道不存在 / 插件不支持：404；验签失败：插件给出的失败应答（记日志，不写风控事件——还不知道属于哪个商户）；
+//   - 验签通过但不是本平台关心的事件（没有订单号）、订单不存在、或订单属于其它通道（同一上游账户登记了多个端点）：
+//     应答 2xx，避免上游无意义地重试；
+//   - 订单使用了子通道时，再按订单实际生效的参数（叠加子通道后）走一遍 HandleUpstreamNotify 的校验。
+func (s *Service) HandleChannelNotify(ctx context.Context, channelID int64, in UpstreamNotify) channel.Ack {
+	if channelID <= 0 {
+		return ackNotFound
+	}
+	_, plugin, ch, err := s.channelWithSub(ctx, channelID, 0)
+	if err != nil {
+		if _, ok := model.AsBizError(err); ok {
+			s.notifyNotFound.Add(1)
+			return ackNotFound
+		}
+		s.d.Logger.ErrorContext(ctx, "trade: 处理通道 Webhook 时载入通道失败", "channel_id", channelID, "err", err)
+		return ackRetry
+	}
+	if !plugin.Info().WebhookByChannel {
+		s.notifyNotFound.Add(1)
+		return ackNotFound
+	}
+	res, err := plugin.Notify(ctx, &channel.NotifyRequest{
+		Channel: ch, Method: in.Method, Header: in.Header, Query: in.Query, Form: in.Form, Body: in.Body,
+	})
+	if err != nil {
+		s.d.Logger.WarnContext(ctx, "trade: 通道 Webhook 验签失败", "channel_id", channelID, "ip", in.ClientIP, "err", err)
+		return pickAck(res, ackFail)
+	}
+	if res == nil {
+		return ackFail
+	}
+	// MarkVerified：到这里通道 Webhook 已验签通过（合并时在此调用 channel.MarkVerified(ctx)，与旧入口一致）
+	if res.TradeNo == "" {
+		return pickAck(res, ackOK) // 与订单无关的事件：确认收到即可
+	}
+	o, err := store.OrderGet(ctx, s.d.Pool, res.TradeNo)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.d.Logger.InfoContext(ctx, "trade: 通道 Webhook 的订单不存在，已忽略", "channel_id", channelID, "trade_no", truncateLog(res.TradeNo))
+			return pickAck(&channel.NotifyResult{Ack: res.Ack}, ackOK)
+		}
+		s.d.Logger.ErrorContext(ctx, "trade: 处理通道 Webhook 时读取订单失败", "trade_no", res.TradeNo, "err", err)
+		return ackRetry
+	}
+	if o.ChannelID != channelID {
+		// 同一上游账户下的多个通道各自登记了端点时，每个端点都会收到全部事件：只处理属于本通道的订单
+		s.d.Logger.InfoContext(ctx, "trade: 通道 Webhook 的订单不属于该通道，已忽略",
+			"channel_id", channelID, "order_channel_id", o.ChannelID, "trade_no", o.TradeNo)
+		return pickAck(&channel.NotifyResult{Ack: res.Ack}, ackOK)
+	}
+	if o.SubChannelID != 0 {
+		in.TradeNo = o.TradeNo
+		return s.HandleUpstreamNotify(ctx, in)
+	}
+	return s.applyNotify(ctx, o.TradeNo, res)
+}
+
+// ChannelNotifyURL 是按通道登记给上游的 Webhook 地址（Info.WebhookByChannel 的插件使用）。
+func (s *Service) ChannelNotifyURL(ctx context.Context, channelID int64) string {
+	return s.siteURL(ctx) + "pay/notify/ch/" + strconv.FormatInt(channelID, 10)
 }
 
 // NotifyNotFoundCount 返回本进程启动以来收到的「订单不存在」的上游通知数（排查伪造请求用）。

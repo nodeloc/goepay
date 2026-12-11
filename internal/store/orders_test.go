@@ -219,7 +219,7 @@ func TestOrderSetChannelCloseAndUpdate(t *testing.T) {
 
 	o := testutil.NewOrder(t, pool, m.ID, func(o *model.Order) { o.PayTypeID = 0 })
 	route := store.OrderRoute{PayTypeID: testutil.PayTypeWxpay, ChannelID: ch.ID, PayAmount: 1006, MerchantAmount: 1000, Profit: 2, RateBP: 9940, ChannelMode: model.ChannelModeDirect}
-	if hit, err := store.OrderSetChannel(ctx, pool, o.TradeNo, route); err != nil || !hit {
+	if hit, err := store.OrderSetChannel(ctx, pool, o.TradeNo, store.RouteExpect{PayTypeID: 0, ChannelID: o.ChannelID}, route); err != nil || !hit {
 		t.Fatalf("hit=%v err=%v", hit, err)
 	}
 	got, _ := store.OrderGet(ctx, pool, o.TradeNo)
@@ -259,7 +259,7 @@ func TestOrderSetChannelCloseAndUpdate(t *testing.T) {
 	if hit, _ := store.OrderClose(ctx, pool, paid.TradeNo, at); hit {
 		t.Fatal("已支付订单不可关闭")
 	}
-	if hit, _ := store.OrderSetChannel(ctx, pool, paid.TradeNo, route); hit {
+	if hit, _ := store.OrderSetChannel(ctx, pool, paid.TradeNo, store.RouteExpect{PayTypeID: paid.PayTypeID, ChannelID: paid.ChannelID}, route); hit {
 		t.Fatal("已支付订单不可改路由")
 	}
 }

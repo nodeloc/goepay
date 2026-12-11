@@ -308,14 +308,40 @@ func (s *Service) assignRoute(ctx context.Context, rt *routing, m *model.Merchan
 			return nil, err
 		}
 	}
-	hit, err := store.OrderSetChannel(ctx, s.d.Pool, o.TradeNo, r)
+	hit, err := store.OrderSetChannel(ctx, s.d.Pool, o.TradeNo, store.RouteExpect{PayTypeID: o.PayTypeID, ChannelID: o.ChannelID}, r)
 	if err != nil {
 		return nil, err
 	}
 	if !hit {
-		return nil, model.ErrOrderPaid
+		return s.routeTaken(ctx, rt, o.TradeNo, payType)
 	}
 	return &cp, nil
+}
+
+// routeTaken 处理选路写入未命中：订单已支付 / 关闭，或者并发的另一个请求（买家在收银台连点、
+// 两个设备同时打开）已经先选定了通道。后者不能覆盖——先发出的上游下单可能已经被买家付款，
+// 换掉通道会让它的通知无法验签。同一支付方式时沿用已选定的通道（上游以平台订单号幂等，
+// 再次下单拿回同一笔交易或其调起参数）；不同支付方式时明确报错，让收银台刷新。
+func (s *Service) routeTaken(ctx context.Context, rt *routing, tradeNo, payType string) (*model.Order, error) {
+	cur, err := store.OrderGet(ctx, s.d.Pool, tradeNo)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, model.NotFound("订单不存在")
+		}
+		return nil, err
+	}
+	switch {
+	case cur.Status != model.OrderUnpaid:
+		return nil, model.ErrOrderPaid
+	case cur.ClosedAt != nil:
+		return nil, model.ErrOrderClosed
+	case cur.PayTypeID == 0 || cur.ChannelID == 0:
+		// 不应出现（选定后不会再清空）：保守地让调用方重试
+		return nil, model.Conflict("订单状态已变化，请刷新页面后重试")
+	case payType != "" && rt.payTypeName(cur.PayTypeID) != payType:
+		return nil, model.Conflict("该订单已选择其它支付方式，请刷新页面")
+	}
+	return cur, nil
 }
 
 func extInt(raw json.RawMessage, key string) (int64, bool) {

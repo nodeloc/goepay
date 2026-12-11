@@ -240,6 +240,7 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 	defer cancel()
 	res, uerr := refunder.Refund(uctx, &channel.RefundRequest{
 		Channel: ch, Order: channelOrder(o), RefundNo: rf.RefundNo, Amount: rf.Amount, Reason: in.Reason,
+		ForeignAmount: s.refundForeign(uctx, o, rf.RefundNo, rf.Amount),
 	})
 	return s.settleRefund(uctx, rf.RefundNo, res, uerr, false)
 }
@@ -505,7 +506,8 @@ func (s *Service) RefundSync(ctx context.Context, refundNo string) (*model.Refun
 	if err != nil {
 		return rf, err
 	}
-	req := &channel.RefundRequest{Channel: ch, Order: channelOrder(o), RefundNo: rf.RefundNo, Amount: rf.Amount}
+	req := &channel.RefundRequest{Channel: ch, Order: channelOrder(o), RefundNo: rf.RefundNo, Amount: rf.Amount,
+		ForeignAmount: s.refundForeign(ctx, o, rf.RefundNo, rf.Amount)}
 	uctx, cancel := detach(ctx, upstreamRefundTimeout)
 	defer cancel()
 	var (

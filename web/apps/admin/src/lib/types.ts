@@ -354,6 +354,10 @@ export interface Plugin {
   note?: string;
   need_wx_mp?: boolean;
   need_wx_mini?: boolean;
+  /** 插件总能给出上游实付金额（金额为 0 视为不一致） */
+  reports_amount?: boolean;
+  /** 上游只能登记固定的 Webhook 地址：通道使用按通道入口 /pay/notify/ch/{id} */
+  webhook_by_channel?: boolean;
   capabilities: Capabilities;
 }
 
@@ -401,6 +405,8 @@ export interface ChannelDetail {
   config_masked?: Record<string, string>;
   config_set?: Record<string, boolean>;
   config_error?: string;
+  /** 插件 webhook_by_channel 时：本通道的 Webhook 地址，需要登记到上游后台 */
+  webhook_url?: string;
   refs?: Record<string, number>;
   in_use: boolean;
 }

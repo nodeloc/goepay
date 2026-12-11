@@ -211,6 +211,10 @@ func (h *handler) writeChannel(w http.ResponseWriter, r *http.Request, c *model.
 	out := map[string]any{"channel": h.toChannelItem(ctx, c, rf, nil, nil)}
 	if p, ok := pluginInfo(c.Plugin); ok {
 		out["plugin"] = p
+		if p.Info.WebhookByChannel {
+			// 只能登记固定 Webhook 地址的上游（Stripe、PayPal）：给出本通道的按通道入口，供复制到上游后台
+			out["webhook_url"] = h.a.Trade.ChannelNotifyURL(ctx, c.ID)
+		}
 		cfg, err := h.openConfig(c)
 		if err != nil {
 			// 参数读不出来时仍返回通道本身，便于重新填写

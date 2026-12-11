@@ -18,6 +18,11 @@
 //
 // 外币收款：通道货币不是人民币时，按通道参数 exchange_rate 把订单金额换算成外币
 // （外币金额 = 人民币金额 ÷ 汇率，四舍五入到最小货币单位，全程定点运算，见 chutil.Rate）。
+// 下单时经 PayResult.FX 报告币种与外币金额，由网关存进订单；通知 / 查单经 PaidInfo.Currency / ForeignAmount
+// 回报上游实收，网关按下单时的外币金额严格核对；退款按网关给出的 RefundRequest.ForeignAmount（下单时的比例）发起。
+//
+// Webhook：Stripe 的 Webhook 端点是固定地址，插件声明 Info.WebhookByChannel，网关为每条通道提供
+// /pay/notify/ch/{channel_id}，订单号取自会话的 metadata.trade_no。
 //
 // 退款的返回约定（各通道插件一致）：
 //   - (Result{Status: Success|Processing|Failed}, nil)：上游给出了明确结论；
@@ -59,7 +64,7 @@ func (p *Plugin) Info() channel.Info {
 			{Key: "secret_key", Label: "API 密钥（Secret key）", Type: channel.InputText, Required: true, Secret: true,
 				Note: "sk_live_ 或 sk_test_ 开头；也可以使用只开放 Checkout、PaymentIntent、Refund 权限的受限密钥"},
 			{Key: "webhook_secret", Label: "Webhook 签名密钥", Type: channel.InputText, Secret: true,
-				Note: "whsec_ 开头。在 Stripe 后台添加 Webhook 端点并订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 事件后获得；不填写则无法验证异步通知，订单只能靠主动查单入账"},
+				Note: "whsec_ 开头。在 Stripe 后台添加 Webhook 端点（地址为本通道的 Webhook 地址 {站点}/pay/notify/ch/{通道ID}，保存通道后在编辑页可以复制），订阅 checkout.session.completed、checkout.session.async_payment_succeeded、checkout.session.async_payment_failed 事件后获得；不填写则无法验证异步通知，订单只能靠主动查单入账"},
 			{Key: "currency", Label: "结算货币", Type: channel.InputText, Default: defaultCurrency,
 				Note: "三位字母的货币代码，如 cny、usd、hkd、jpy；暂不支持三位小数货币"},
 			{Key: "payment_method_types", Label: "支付方式", Type: channel.InputText,
@@ -69,7 +74,9 @@ func (p *Plugin) Info() channel.Info {
 			{Key: "api_base", Label: "接口地址", Type: channel.InputText,
 				Note: "可留空，默认 " + defaultAPIBase},
 		},
-		Note: "买家会跳转到 Stripe 托管的收银页付款。请在 Stripe 后台把 Webhook 端点指向本通道的异步通知地址；" +
+		Note: "买家会跳转到 Stripe 托管的收银页付款。请在 Stripe 后台把 Webhook 端点指向本通道的 Webhook 地址（/pay/notify/ch/{通道ID}）；" +
 			"所选支付方式需已在 Stripe 账户中开通，且支持所填的结算货币。",
+		ReportsAmount:    true,
+		WebhookByChannel: true,
 	}
 }
