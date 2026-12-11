@@ -1,6 +1,7 @@
 package stats_test
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -416,5 +417,118 @@ func TestRegionConcurrentPaidAndRecalc(t *testing.T) {
 	tot, err := store.StatsTotals(e.ctx, e.pool, store.StatsFilter{From: today, To: today})
 	if err != nil || tot.PaidCount != n || tot.PaidAmount != n*1000 {
 		t.Fatalf("并发后 stats_daily 不对：%+v %v", tot, err)
+	}
+}
+
+// payInTx 与支付成功事务相同：同一事务内把订单置为已支付并累加两张统计表。
+func (e *env) payInTx(tx pgx.Tx, o *model.Order, day model.Date, at time.Time) error {
+	p, hit, err := store.OrderMarkPaid(e.ctx, tx, o.TradeNo, "", "", at)
+	if err != nil || !hit {
+		return fmt.Errorf("置为已支付失败：%v %v", hit, err)
+	}
+	return store.StatsAddPaidOrder(e.ctx, tx, day, p)
+}
+
+// assertStatsMatchFacts 断言某天两张统计表的成交合计与订单事实一致。
+func (e *env) assertStatsMatchFacts(day model.Date, merchantID int64, wantCount int64, wantAmount money.Amount) {
+	e.t.Helper()
+	tot, err := store.StatsTotals(e.ctx, e.pool, store.StatsFilter{From: day, To: day, MerchantID: merchantID})
+	if err != nil || tot.PaidCount != wantCount || tot.PaidAmount != wantAmount {
+		e.t.Fatalf("商户 %d 的 stats_daily 应为 %d 笔 %s：%+v %v", merchantID, wantCount, wantAmount, tot, err)
+	}
+	rep, err := e.svc.Region(e.ctx, stats.RegionQuery{From: day, To: day, MerchantID: merchantID})
+	if err != nil || rep.Total.PaidCount != wantCount || rep.Total.PaidAmount != wantAmount {
+		e.t.Fatalf("商户 %d 的地区统计应为 %d 笔 %s：%+v %v", merchantID, wantCount, wantAmount, rep, err)
+	}
+}
+
+// 校准不加表锁：有入账事务正在进行（持有统计行的写锁、尚未提交）时，校准照常完成而不是排队等待；
+// 入账提交后两边都正确。修复前校准先 LOCK TABLE stats_daily，会等这个入账事务结束（或 5 秒后锁超时失败）。
+func TestRecalcDoesNotWaitForInflightPayments(t *testing.T) {
+	e := setup(t)
+	m1 := testutil.NewMerchant(t, e.pool)
+	m2 := testutil.NewMerchant(t, e.pool)
+	ch := testutil.NewChannel(t, e.pool)
+	now := e.clock.Now()
+	today := model.DateOf(now)
+	// m2 有一笔成交，聚合表被改出偏差
+	e.paidIn(m2.ID, ch.ID, 44, 2000, now.Add(-time.Hour))
+	if _, err := e.pool.Exec(e.ctx, `UPDATE stats_daily SET paid_amount = paid_amount + 999 WHERE merchant_id = $1`, m2.ID); err != nil {
+		t.Fatal(err)
+	}
+	// m1 的一笔入账进行中：已改订单、已累加统计，但还没提交。
+	// 订单是昨天创建的（今天的下单数回填不涉及这一行；回填是普通的单行 upsert，遇到进行中的入账只做行级等待）
+	o := testutil.NewOrder(t, e.pool, m1.ID, func(o *model.Order) {
+		o.ChannelID, o.Province, o.CreatedAt = ch.ID, 11, today.Time().Add(-10*time.Minute)
+	})
+	tx, err := e.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(e.ctx)
+	if err := e.payInTx(tx, o, today, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	rctx, cancel := context.WithTimeout(e.ctx, 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	rows, err := e.svc.Recalc(rctx, today)
+	if err != nil {
+		t.Fatalf("校准不应等待进行中的入账事务：%v（用时 %v）", err, time.Since(start))
+	}
+	if rows != 1 {
+		t.Fatalf("只有 m2 的 stats_daily 一行有偏差，实际改写 %d 行", rows)
+	}
+	if err := tx.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.assertStatsMatchFacts(today, m1.ID, 1, 1000)
+	e.assertStatsMatchFacts(today, m2.ID, 1, 2000)
+}
+
+// 校准与入账交错：快照算完差额之后、合并之前，同一统计行上又提交了多笔入账（含新的省份行）。
+// 差额以增量方式合并，结果与订单事实一致，既不丢掉快照之后的入账，也不重复计入。
+func TestRecalcInterleavedWithPayments(t *testing.T) {
+	e := setup(t)
+	m := testutil.NewMerchant(t, e.pool)
+	ch := testutil.NewChannel(t, e.pool)
+	now := e.clock.Now()
+	today := model.DateOf(now)
+	e.paidIn(m.ID, ch.ID, 44, 1000, now.Add(-2*time.Hour))
+	// 制造偏差：stats_daily 多记一笔，地区统计少记金额
+	if _, err := e.pool.Exec(e.ctx, `UPDATE stats_daily SET paid_count = paid_count + 1, paid_amount = paid_amount + 500 WHERE merchant_id = $1`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(e.ctx, `UPDATE stats_region_daily SET paid_amount = paid_amount - 300 WHERE merchant_id = $1`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	var pending []*model.Order
+	for i, prov := range []int16{44, 44, 31} {
+		pending = append(pending, testutil.NewOrder(t, e.pool, m.ID, func(o *model.Order) {
+			o.ChannelID, o.Province, o.CreatedAt = ch.ID, prov, now.Add(-time.Duration(10+i)*time.Minute)
+		}))
+	}
+	hookRan := false
+	stats.SetAfterSnapshot(e.svc, func() {
+		hookRan = true
+		for _, o := range pending {
+			if err := db.InTx(e.ctx, e.pool, func(tx pgx.Tx) error { return e.payInTx(tx, o, today, now.Add(-time.Minute)) }); err != nil {
+				t.Errorf("快照之后的入账应能立即提交：%v", err)
+			}
+		}
+	})
+	rows, err := e.svc.Recalc(e.ctx, today)
+	if err != nil || !hookRan {
+		t.Fatalf("校准失败：%v hook=%v", err, hookRan)
+	}
+	if rows != 2 {
+		t.Fatalf("两张表各一行有偏差，实际改写 %d 行", rows)
+	}
+	e.assertStatsMatchFacts(today, m.ID, 4, 4000)
+	// 再校准一次：已一致
+	stats.SetAfterSnapshot(e.svc, nil)
+	if rows, err := e.svc.Recalc(e.ctx, today); err != nil || rows != 0 {
+		t.Fatalf("一致时应改写 0 行：%d %v", rows, err)
 	}
 }
