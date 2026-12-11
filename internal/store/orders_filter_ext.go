@@ -34,6 +34,21 @@ func OrderListEx(ctx context.Context, q db.Querier, f OrderFilterEx, p Page) ([]
 	return listPage[model.Order](ctx, q, cols[model.Order](), "orders", f.where(), f.order(), p)
 }
 
+// OrderCountCapped 按过滤条件计数，但最多数到 limit+1 行就停（大表上用来代替精确的 count(*)）。
+// 返回值大于 limit 表示「超过 limit 条」，调用方据此显示「limit+」并标记总数不精确。
+func OrderCountCapped(ctx context.Context, q db.Querier, f OrderFilterEx, limit int) (int64, error) {
+	w := f.where()
+	return scalar[int64](ctx, q, `SELECT count(*) FROM (SELECT 1 FROM orders`+w.sql()+` LIMIT `+w.next(limit+1)+`) t`, w.args...)
+}
+
+// OrderPageEx 只取一页订单（不计总数；总数用 OrderCountCapped / OrderSumEx 另算）。
+func OrderPageEx(ctx context.Context, q db.Querier, f OrderFilterEx, p Page) ([]model.Order, error) {
+	w := f.where()
+	limit, offset := p.limitOffset()
+	return getAll[model.Order](ctx, q, "SELECT "+cols[model.Order]()+" FROM orders"+w.sql()+f.order()+
+		" LIMIT "+w.next(limit)+" OFFSET "+w.next(offset), w.args...)
+}
+
 // OrderSumEx 按过滤条件汇总订单数量与金额（支持金额区间）。
 func OrderSumEx(ctx context.Context, q db.Querier, f OrderFilterEx) (*OrderSums, error) {
 	w := f.where()

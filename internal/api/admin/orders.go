@@ -65,6 +65,7 @@ func toOrderItem(o *model.Order, rf *refs) orderItem {
 //
 // 单号类条件（trade_no / api_trade_no，或 q 命中了这两者）走唯一 / 普通索引，不强加时间范围；
 // 其余查询在没有给出 from / to / paid_from / paid_to 时默认只看最近 7 天（按创建时间）。
+// 只给了支付时间时自动补上创建时间条件（见 paidCreatedRange），让查询走创建时间索引而不是扫全表。
 func (h *handler) orderFilter(r *http.Request) (store.OrderFilterEx, error) {
 	var f store.OrderFilterEx
 	f.TradeNo = httpx.QueryString(r, "trade_no")
@@ -104,10 +105,26 @@ func (h *handler) orderFilter(r *http.Request) (store.OrderFilterEx, error) {
 			f.OutTradeNo = q
 		}
 	}
-	if f.TradeNo == "" && f.APITradeNo == "" && f.Paid.From.IsZero() && f.Paid.To.IsZero() {
+	switch {
+	case f.TradeNo != "" || f.APITradeNo != "":
+	case f.Paid.From.IsZero() && f.Paid.To.IsZero():
 		f.Created = h.defaultRange(f.Created, 7)
+	case f.Created.From.IsZero() && f.Created.To.IsZero():
+		f.Paid, f.Created = paidCreatedRange(f.Paid)
 	}
 	return f, nil
+}
+
+// paidCreatedSlack 是订单从创建到支付的最长跨度（订单有效期上限 1 天）。
+const paidCreatedSlack = 24 * time.Hour
+
+// paidCreatedRange 由支付时间范围推出创建时间范围：订单创建不早于「支付起点 − 1 天」、不晚于支付终点。
+// 只给了 paid_to 时支付起点取 paid_to 前 7 天（与默认时间范围一致）。
+func paidCreatedRange(paid store.TimeRange) (store.TimeRange, store.TimeRange) {
+	if paid.From.IsZero() {
+		paid.From = paid.To.AddDate(0, 0, -7)
+	}
+	return paid, store.TimeRange{From: paid.From.Add(-paidCreatedSlack), To: paid.To}
 }
 
 // GET /orders
@@ -118,15 +135,30 @@ func (h *handler) orderList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := httpx.ParsePage(r)
-	orders, total, err := store.OrderListEx(r.Context(), h.a.Pool, f, p)
+	// 总数最多数到 orderCountCap：超过时 total = orderCountCap 并标记 total_capped，合计只在明确要求（summary=1）时才算，
+	// 避免大时间范围下每翻一页都对全部命中行做 count(*) 与求和
+	n, err := store.OrderCountCapped(r.Context(), h.a.Pool, f, int(orderCountCap))
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	sums, err := store.OrderSumEx(r.Context(), h.a.Pool, f)
-	if err != nil {
-		httpx.Fail(w, r, err)
-		return
+	total, capped := n, n > orderCountCap
+	if capped {
+		total = orderCountCap
+	}
+	var sums *store.OrderSums
+	if !capped || httpx.QueryBool(r, "summary", false) {
+		if sums, err = store.OrderSumEx(r.Context(), h.a.Pool, f); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+	}
+	var orders []model.Order
+	if total > 0 {
+		if orders, err = store.OrderPageEx(r.Context(), h.a.Pool, f, p); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
 	}
 	ids := make([]int64, 0, len(orders))
 	for i := range orders {
@@ -142,10 +174,15 @@ func (h *handler) orderList(w http.ResponseWriter, r *http.Request) {
 		items = append(items, toOrderItem(&orders[i], rf))
 	}
 	pagedWith(w, items, total, p, map[string]any{
-		"summary": sums,
-		"range":   map[string]any{"from": timeOrNil(f.Created.From), "to": timeOrNil(f.Created.To)},
+		"summary":      sums,
+		"total_capped": capped,
+		"range":        map[string]any{"from": timeOrNil(f.Created.From), "to": timeOrNil(f.Created.To)},
+		"paid_range":   map[string]any{"from": timeOrNil(f.Paid.From), "to": timeOrNil(f.Paid.To)},
 	})
 }
+
+// orderCountCap 是订单列表计数的上限（测试可调小）。
+var orderCountCap int64 = 10000
 
 func timeOrNil(t time.Time) any {
 	if t.IsZero() {

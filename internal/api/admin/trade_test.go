@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/nodeloc/goepay/internal/api/admin"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/service/auth"
 	"github.com/nodeloc/goepay/internal/sign"
@@ -593,4 +596,43 @@ func TestBalanceAdjustConcurrent(t *testing.T) {
 		t.Fatal("流水与审计条数应与成功笔数一致")
 	}
 	e.verify(m.ID)
+}
+
+// 订单列表：总数最多数到上限，超过时标记 total_capped 且默认不算合计；只给支付时间时自动补创建时间条件。
+func TestOrderListCappedCountAndPaidRange(t *testing.T) {
+	e := setup(t)
+	m := testutil.NewMerchant(t, e.a.Pool)
+	for i := 0; i < 4; i++ {
+		testutil.NewOrder(t, e.a.Pool, m.ID)
+	}
+	c := e.as(e.newAdmin(model.PermOrderView))
+	restore := admin.SetOrderCountCap(3)
+	defer restore()
+
+	l := c.get("/orders?page_size=2").ok()
+	if l.num("total") != 3 || l.at("total_capped") != true || l.at("summary") != nil || len(l.list("items")) != 2 {
+		t.Fatalf("超过上限时总数应为上限并标记、默认不算合计：%s", l.Raw)
+	}
+	if s := c.get("/orders?summary=1").ok(); s.num("summary.count") != 4 || s.at("total_capped") != true {
+		t.Fatalf("summary=1 时照常给出完整合计：%s", s.Raw)
+	}
+	if l := c.get("/orders?merchant_id=" + id(m.ID) + "&amount_min=999").ok(); l.num("total") != 0 || l.at("total_capped") != false || l.at("summary") == nil {
+		t.Fatalf("未超上限时总数精确、带合计：%s", l.Raw)
+	}
+
+	// 只给支付时间：创建时间自动取「支付起点 − 1 天」到支付终点
+	paidAt := time.Now().Add(-time.Hour)
+	inRange := testutil.NewOrder(t, e.a.Pool, m.ID, func(o *model.Order) {
+		o.CreatedAt, o.PaidAt, o.Status = paidAt.Add(-20*time.Hour), &paidAt, model.OrderPaid
+	})
+	from, to := time.Now().Add(-2*time.Hour).Format(time.RFC3339), time.Now().Format(time.RFC3339)
+	p := c.get("/orders?paid_from=" + url.QueryEscape(from) + "&paid_to=" + url.QueryEscape(to)).ok()
+	if p.num("total") != 1 || p.str("items.0.trade_no") != inRange.TradeNo || p.at("range.from") == nil {
+		t.Fatalf("按支付时间查询：%s", p.Raw)
+	}
+	wantFrom, _ := time.Parse(time.RFC3339, from)
+	gotFrom, err := time.Parse(time.RFC3339Nano, p.str("range.from"))
+	if err != nil || !gotFrom.Equal(wantFrom.Add(-24*time.Hour)) {
+		t.Fatalf("创建时间起点应为支付起点前 1 天：%v %v", p.str("range.from"), err)
+	}
 }
