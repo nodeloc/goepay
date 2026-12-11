@@ -133,5 +133,7 @@ func (p *Plugin) Info() channel.Info {
 			{Value: appJSAPI, Label: "JSAPI支付"},
 		},
 		Note: "选择可用的接口，只能选择已经签约的产品，否则会无法支付！转账到支付宝/银行卡要求使用「RSA2证书」加签方式。",
+		// 异步通知、查单、付款码应答都带 total_amount（缺失或为 0 时插件直接报错）：网关把没有金额的支付结果视为不一致
+		ReportsAmount: true,
 	}
 }

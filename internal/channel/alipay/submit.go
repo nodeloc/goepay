@@ -299,19 +299,35 @@ func (p *Plugin) appPay(c *config, req *channel.PayRequest) (*channel.PayResult,
 	return &channel.PayResult{Type: channel.ResultApp, Data: params.Encode()}, nil
 }
 
-// paidFromTrade 从 alipay.trade.pay / alipay.trade.query 的响应提取支付结果。
-func paidFromTrade(resp response, timeField string) (*channel.PaidInfo, error) {
-	info := &channel.PaidInfo{
+// paidFromTrade 从 alipay.trade.pay / alipay.trade.query 的响应提取支付结果。outTradeNo 是请求时用的商户订单号。
+//
+// 应答必须能证明「这笔交易就是本单、并且以人民币收到了多少钱」，否则一律不作为支付成功（返回错误）：
+//   - 应答带了 out_trade_no 而与请求的不一致；
+//   - 没有 total_amount，或金额不是正数——网关按金额核对订单，缺了它就无从核对；
+//   - 标价币种 trans_currency 存在且不是 CNY：此时 total_amount 是外币金额，不能与人民币订单金额相比
+//     （本插件下单时从不指定币种，正常交易不会出现；settle_currency / pay_currency 是结算与支付币种，不影响标价）。
+func paidFromTrade(resp response, timeField, outTradeNo string) (*channel.PaidInfo, error) {
+	if out := resp.str("out_trade_no"); out != "" && out != outTradeNo {
+		return nil, errors.New("alipay: 上游返回的商户订单号与请求的订单不一致")
+	}
+	if cur := resp.str("trans_currency"); cur != "" && !strings.EqualFold(cur, "CNY") {
+		return nil, errors.New("alipay: 上游交易的标价币种不是人民币，不予入账")
+	}
+	s := resp.str("total_amount")
+	if s == "" {
+		return nil, errors.New("alipay: 上游支付结果缺少金额，不予入账")
+	}
+	amt, err := money.Parse(s)
+	if err != nil {
+		return nil, errors.New("alipay: 上游返回的金额格式不正确")
+	}
+	if amt <= 0 {
+		return nil, errors.New("alipay: 上游返回的金额不是正数，不予入账")
+	}
+	return &channel.PaidInfo{
 		APITradeNo: resp.str("trade_no"),
 		Buyer:      chutil.FirstNonEmpty(resp.str("buyer_user_id"), resp.str("buyer_open_id")),
 		PaidAt:     chutil.ParseBeijing(timeLayout, resp.str(timeField)),
-	}
-	if s := resp.str("total_amount"); s != "" {
-		amt, err := money.Parse(s)
-		if err != nil {
-			return nil, errors.New("alipay: 上游返回的金额格式不正确")
-		}
-		info.Amount = amt
-	}
-	return info, nil
+		Amount:     amt,
+	}, nil
 }

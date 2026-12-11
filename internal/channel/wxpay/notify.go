@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/channel/chutil"
@@ -63,9 +64,13 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 	if data["transaction_id"] == "" {
 		return fail("缺少微信订单号")
 	}
-	paid, err := paidFrom(data)
-	if err != nil || data["total_fee"] == "" {
-		return fail("金额格式错误")
+	// 金额缺失、不是正数，或标价币种不是人民币的通知不能当作支付成功（见 paidFrom）
+	if cur := data["fee_type"]; cur != "" && !strings.EqualFold(cur, "CNY") {
+		return fail("标价币种不是人民币")
+	}
+	paid, err := paidFrom(data, "")
+	if err != nil {
+		return fail("金额缺失或格式错误")
 	}
 	res.Paid = paid
 	return res, nil

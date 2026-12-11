@@ -48,5 +48,7 @@ func (p *Plugin) Info() channel.Info {
 			{Key: "key", Label: "商户密钥", Type: channel.InputText, Required: true, Secret: true},
 		},
 		Note: "对接使用易支付 V1（MD5）协议的上游平台。优先调用上游的 mapi.php 直接取得二维码/跳转地址；上游不提供该接口时自动改为跳转到上游收银台。",
+		// 通知与查单都带 money（缺失或为 0 时插件直接报错）：网关把没有金额的支付结果视为不一致
+		ReportsAmount: true,
 	}
 }

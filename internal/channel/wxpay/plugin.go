@@ -132,5 +132,7 @@ func (p *Plugin) Info() channel.Info {
 		Note:       "AppID 填写已认证的服务号/小程序/开放平台应用皆可，需要在微信支付商户平台关联该 AppID。JSAPI 支付需为通道绑定公众号或小程序；退款、企业付款、分账等资金操作需要填写 API 证书。",
 		NeedWxMP:   true,
 		NeedWxMini: true,
+		// 支付结果通知、查单、付款码应答都带 total_fee（缺失或为 0 时插件直接报错）：网关把没有金额的支付结果视为不一致
+		ReportsAmount: true,
 	}
 }

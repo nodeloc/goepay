@@ -44,7 +44,7 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 	defer cancel()
 	resp, err := p.execute(pctx, c, "alipay.trade.pay", biz, map[string]string{"notify_url": req.NotifyURL})
 	if err == nil {
-		return scanResult(resp, "gmt_payment")
+		return scanResult(resp, "gmt_payment", o.TradeNo)
 	}
 	var wait time.Duration // 结果未知：立即查单
 	var ae *apiError
@@ -61,15 +61,17 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 
 	paid, status := p.pollScan(pctx, c, o.TradeNo, wait)
 	if paid != nil {
-		return scanResult(paid, "send_pay_date")
+		return scanResult(paid, "send_pay_date", o.TradeNo)
 	}
 	return nil, p.scanCancel(ctx, c, o.TradeNo, scanFailReason(status))
 }
 
-func scanResult(resp response, timeField string) (*channel.PayResult, error) {
-	paid, err := paidFromTrade(resp, timeField)
+// scanResult 把付款码支付成功的应答转成结果。应答无法核对（缺金额、币种或订单号不对，见 paidFromTrade）时
+// 买家可能已经被扣款，不能当作失败：按「结果未知」返回，网关保持订单未支付，由异步通知或查单确定。
+func scanResult(resp response, timeField, outTradeNo string) (*channel.PayResult, error) {
+	paid, err := paidFromTrade(resp, timeField, outTradeNo)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", channel.ErrPayUnknown, err)
 	}
 	return &channel.PayResult{Type: channel.ResultScan, Paid: paid}, nil
 }

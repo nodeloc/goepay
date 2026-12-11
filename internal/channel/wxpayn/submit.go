@@ -299,25 +299,35 @@ type transaction struct {
 		SubOpenID string `json:"sub_openid"`
 	} `json:"payer"`
 	Amount *struct {
-		Total int64 `json:"total"`
+		Total    int64  `json:"total"`    // 订单总金额（分），币种为 Currency
+		Currency string `json:"currency"` // 标价币种，境内商户恒为 CNY；payer_currency 是买家的支付币种，不影响标价
 	} `json:"amount"`
 }
 
 // paid 把已支付的交易转成 PaidInfo。
+//
+// 交易对象必须给出以人民币计的正数金额，否则不作为支付成功（返回错误）：网关按金额核对订单，
+// 缺了 amount、金额为 0，或标价币种（amount.currency）不是 CNY 时都无从核对。
 func (t *transaction) paid() (*channel.PaidInfo, error) {
 	if t.TransactionID == "" {
 		return nil, errors.New("wxpayn: 缺少微信订单号")
 	}
-	// 服务商模式优先记 sp_openid：同一买家在所有子商户下相同，便于平台级的风控与黑名单。
-	info := &channel.PaidInfo{APITradeNo: t.TransactionID,
-		Buyer: chutil.FirstNonEmpty(t.Payer.OpenID, t.Payer.SpOpenID, t.Payer.SubOpenID)}
-	if t.Amount != nil {
-		amt, err := parseFen(t.Amount.Total)
-		if err != nil {
-			return nil, err
-		}
-		info.Amount = amt
+	if t.Amount == nil {
+		return nil, errors.New("wxpayn: 上游支付结果缺少金额，不予入账")
 	}
+	if cur := t.Amount.Currency; cur != "" && !strings.EqualFold(cur, "CNY") {
+		return nil, errors.New("wxpayn: 上游交易的标价币种不是人民币，不予入账")
+	}
+	amt, err := parseFen(t.Amount.Total)
+	if err != nil {
+		return nil, err
+	}
+	if amt <= 0 {
+		return nil, errors.New("wxpayn: 上游返回的金额不是正数，不予入账")
+	}
+	// 服务商模式优先记 sp_openid：同一买家在所有子商户下相同，便于平台级的风控与黑名单。
+	info := &channel.PaidInfo{APITradeNo: t.TransactionID, Amount: amt,
+		Buyer: chutil.FirstNonEmpty(t.Payer.OpenID, t.Payer.SpOpenID, t.Payer.SubOpenID)}
 	if ts, err := time.Parse(time.RFC3339, t.SuccessTime); err == nil {
 		info.PaidAt = ts
 	}

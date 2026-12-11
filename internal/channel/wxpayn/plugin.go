@@ -133,5 +133,7 @@ func (p *Plugin) Info() channel.Info {
 			"服务商模式下商家转账、投诉处理仍以服务商商户号进行。",
 		NeedWxMP:   true,
 		NeedWxMini: true,
+		// 支付回调与查单的交易对象都带 amount.total（缺失或为 0 时插件直接报错）：网关把没有金额的支付结果视为不一致
+		ReportsAmount: true,
 	}
 }
