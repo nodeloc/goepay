@@ -5,6 +5,8 @@
 //   - 每条路由用 a.Auth.RequireAdmin(model.PermXxx) 做权限校验（内含登录与 CSRF 校验）；
 //     管理员管理、重新生成平台密钥、以商户身份登录用 a.Auth.RequireSuper；
 //   - 敏感操作（调余额、改通道密钥、退款、打款、改商户密钥等）写审计日志；
+//   - 动钱、改收款去向、改通道与系统关键配置的路由另挂 h.reauth（二次验证登录密码，带宽限期），
+//     管理员账号管理挂 h.reauthAlways（每次都要密码 + 动态码），见 reauth.go；
 //   - 处理函数不写 SQL、不写业务规则：业务动作调 service，简单的增删改查调 store。
 //
 // 静态页面（SPA）由 cmd/goepay 挂在 /admin/ 下，本包只注册 /admin/api/*。
@@ -64,9 +66,10 @@ func Mount(r chi.Router, a *app.App) {
 		r.With(perm()).Get("/dict/pay-types", h.dictPayTypes)
 		r.With(perm()).Get("/dict/channels", h.dictChannels)
 		r.With(perm()).Get("/dict/groups", h.dictGroups)
+		// 商户搜索能按邮箱 / 手机号片段枚举全站商户：只给本来就要按商户查账、查单的权限点，
+		// 风控、投诉、仪表盘这类不需要挑选商户的权限点不在其列
 		r.With(perm(), requireAny(
-			model.PermMerchantView, model.PermOrderView, model.PermMerchantBalance, model.PermSettleView,
-			model.PermTransferView, model.PermComplaintView, model.PermDashboardView, model.PermRiskManage,
+			model.PermMerchantView, model.PermOrderView, model.PermMerchantBalance, model.PermSettleView, model.PermTransferView,
 		)).Get("/dict/merchants", h.dictMerchants)
 		r.With(perm()).Get("/perms", h.permList)
 		r.With(perm()).Get("/badges", h.badges)
@@ -95,9 +98,9 @@ func Mount(r chi.Router, a *app.App) {
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermOrderRefund), h.limit("refund", 60, time.Minute))
-			r.Post("/orders/{trade_no}/refund", h.orderRefund)
+			r.With(h.reauth).Post("/orders/{trade_no}/refund", h.orderRefund)
 			r.Post("/refunds/{refund_no}/sync", h.refundSync)
-			r.Post("/refunds/{refund_no}/resolve", h.refundResolve)
+			r.With(h.reauth).Post("/refunds/{refund_no}/resolve", h.refundResolve)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermOrderOperate), h.limit("order-op", 120, time.Minute))
@@ -107,7 +110,8 @@ func Mount(r chi.Router, a *app.App) {
 			}))
 			r.Post("/orders/{trade_no}/renotify", h.orderOp(actOrderRenotify, a.Trade.Renotify))
 			r.Post("/orders/{trade_no}/freeze", h.orderOp(actOrderFreeze, a.Trade.Freeze))
-			r.Post("/orders/{trade_no}/unfreeze", h.orderOp(actOrderUnfreeze, a.Trade.Unfreeze))
+			// 解冻把冻结的货款加回商户余额（冻结是保护性操作，不需要）
+			r.With(h.reauth).Post("/orders/{trade_no}/unfreeze", h.orderOp(actOrderUnfreeze, a.Trade.Unfreeze))
 			r.Post("/orders/{trade_no}/close", h.orderOp(actOrderClose, func(ctx context.Context, no string) error {
 				return a.Trade.Close(ctx, 0, no) // merchantID 0：管理员操作，不做归属校验
 			}))
@@ -129,7 +133,8 @@ func Mount(r chi.Router, a *app.App) {
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermMerchantEdit))
-			// 新增 / 编辑：改动代付开关、密钥登录、结算账户时另需 merchant.security + 本人密码（见 securityChanges）
+			// 新增 / 编辑：改动登录邮箱 / 手机号、签名方式、代付开关、密钥登录、结算账户时另需
+			// merchant.security + 本人密码（见 securityChanges）
 			r.Post("/merchants", h.merchantCreate)
 			r.Put("/merchants/{id}", h.merchantUpdate)
 			r.Post("/merchants/{id}/unlock", h.merchantUnlock)
@@ -161,7 +166,7 @@ func Mount(r chi.Router, a *app.App) {
 		// ---------------------------------------------------------------- 9 资金明细 / 调账
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermMerchantBalance))
-			r.With(h.limit("balance-adjust", 30, time.Minute)).Post("/merchants/{id}/balance", h.merchantAdjustBalance)
+			r.With(h.limit("balance-adjust", 30, time.Minute), h.reauth).Post("/merchants/{id}/balance", h.merchantAdjustBalance)
 			r.Get("/balance-records", h.balanceList)
 			r.With(h.limit("export", 10, time.Minute)).Get("/balance-records/export", h.balanceExport)
 		})
@@ -178,12 +183,13 @@ func Mount(r chi.Router, a *app.App) {
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermChannelEdit))
-			r.Post("/channels", h.channelCreate)
-			r.Put("/channels/{id}", h.channelUpdate)
-			r.Post("/channels/{id}/status", h.channelSetStatus)
-			r.Post("/channels/{id}/copy", h.channelCopy)
-			r.Delete("/channels/{id}", h.channelDelete)
-			r.With(h.limit("channel-test", 30, time.Minute)).Post("/channels/{id}/test", h.channelTest)
+			// 通道决定钱收进哪个上游账户、密钥发往哪个地址：写操作与测试下单都要二次验证
+			r.With(h.reauth).Post("/channels", h.channelCreate)
+			r.With(h.reauth).Put("/channels/{id}", h.channelUpdate)
+			r.With(h.reauth).Post("/channels/{id}/status", h.channelSetStatus)
+			r.With(h.reauth).Post("/channels/{id}/copy", h.channelCopy)
+			r.With(h.reauth).Delete("/channels/{id}", h.channelDelete)
+			r.With(h.limit("channel-test", 30, time.Minute), h.reauth).Post("/channels/{id}/test", h.channelTest)
 
 			r.Post("/pay-types", h.payTypeCreate)
 			r.Put("/pay-types/{id}", h.payTypeUpdate)
@@ -193,9 +199,9 @@ func Mount(r chi.Router, a *app.App) {
 			r.Put("/rolls/{id}", h.rollUpdate)
 			r.Delete("/rolls/{id}", h.rollDelete)
 
-			r.Post("/wx-accounts", h.wxCreate)
-			r.Put("/wx-accounts/{id}", h.wxUpdate)
-			r.Delete("/wx-accounts/{id}", h.wxDelete)
+			r.With(h.reauth).Post("/wx-accounts", h.wxCreate)
+			r.With(h.reauth).Put("/wx-accounts/{id}", h.wxUpdate)
+			r.With(h.reauth).Delete("/wx-accounts/{id}", h.wxDelete)
 		})
 		r.With(perm(model.PermTransferOperate), h.limit("channel-balance", 30, time.Minute)).Get("/channels/{id}/balance", h.channelBalance)
 
@@ -211,13 +217,14 @@ func Mount(r chi.Router, a *app.App) {
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermSettleOperate), h.limit("settle-op", 120, time.Minute))
-			r.Post("/settlements", h.settlementCreate)
-			r.With(h.limit("settle-auto", 6, time.Minute)).Post("/settlements/auto-run", h.settlementAutoRun)
-			r.Post("/settlements/{id}/complete", h.settlementComplete)
+			// 生成结算单（扣商户余额）、标记完成、打款都要二次验证；驳回（钱退回商户余额）与归批（只是分组）不用
+			r.With(h.reauth).Post("/settlements", h.settlementCreate)
+			r.With(h.limit("settle-auto", 6, time.Minute), h.reauth).Post("/settlements/auto-run", h.settlementAutoRun)
+			r.With(h.reauth).Post("/settlements/{id}/complete", h.settlementComplete)
 			r.Post("/settlements/{id}/reject", h.settlementReject)
-			r.Post("/settlements/{id}/pay", h.settlementPay)
+			r.With(h.reauth).Post("/settlements/{id}/pay", h.settlementPay)
 			r.Post("/settle-batches", h.batchCreate)
-			r.Post("/settle-batches/{batch_no}/complete", h.batchComplete)
+			r.With(h.reauth).Post("/settle-batches/{batch_no}/complete", h.batchComplete)
 		})
 
 		// ---------------------------------------------------------------- 13 转账付款
@@ -229,9 +236,10 @@ func Mount(r chi.Router, a *app.App) {
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermTransferOperate), h.limit("transfer-op", 60, time.Minute))
-			r.Post("/transfers", h.transferCreate)
+			// 发起转账（merchant_id 为 0 时由平台出资）与作废退款（把扣款退回商户）要二次验证；同步只是查询上游
+			r.With(h.reauth).Post("/transfers", h.transferCreate)
 			r.Post("/transfers/{biz_no}/sync", h.transferSync)
-			r.Post("/transfers/{biz_no}/fail", h.transferFail)
+			r.With(h.reauth).Post("/transfers/{biz_no}/fail", h.transferFail)
 		})
 
 		// ---------------------------------------------------------------- 14 投诉
@@ -260,8 +268,8 @@ func Mount(r chi.Router, a *app.App) {
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermSystemConfig))
 			r.Get("/settings", h.settingList)
-			r.Put("/settings", h.settingSave)
-			r.Delete("/settings/{key}", h.settingClear)
+			r.With(h.reauth).Put("/settings", h.settingSave)
+			r.With(h.reauth).Delete("/settings/{key}", h.settingClear)
 			r.Get("/platform-key", h.platformKey)
 
 			r.Get("/announcements", h.announcementList)
@@ -270,23 +278,27 @@ func Mount(r chi.Router, a *app.App) {
 			r.Delete("/announcements/{id}", h.announcementDelete)
 
 			r.Get("/jobs", h.jobList)
-			r.Put("/jobs/{name}", h.jobUpdate)
-			r.With(h.limit("job-run", 30, time.Minute)).Post("/jobs/{name}/run", h.jobRun)
+			// 手动运行：清理类任务（会删数据）仅超管 + 二次验证，见 destructiveJobGuard
+			r.With(h.limit("job-run", 30, time.Minute), h.destructiveJobGuard).Post("/jobs/{name}/run", h.jobRun)
 
 			r.Get("/system/info", h.systemInfo)
 		})
+		// 启停任务、改运行间隔：停掉对账 / 查单 / 清理任务等于关掉平台的自检，仅超管 + 二次验证
+		r.With(super, h.reauth).Put("/jobs/{name}", h.jobUpdate)
 		r.With(super, h.limit("platform-key", 5, time.Hour)).Post("/platform-key/regenerate", h.platformKeyRegenerate)
 		r.With(perm(model.PermSystemLog)).Get("/audit-logs", h.auditList)
 
 		r.Group(func(r chi.Router) {
 			r.Use(super)
 			r.Get("/admins", h.adminList)
-			r.Post("/admins", h.adminCreate)
-			r.Put("/admins/{id}", h.adminUpdate)
-			r.Delete("/admins/{id}", h.adminDelete)
-			r.Post("/admins/{id}/reset-password", h.adminResetPassword)
+			// 管理员账号管理：每次都要本人密码（开启了二次验证的还要动态码），没有宽限期；失败计入阶梯锁定
+			sensitive := h.limit("admin-manage", 30, time.Minute)
+			r.With(sensitive, h.reauthAlways).Post("/admins", h.adminCreate)
+			r.With(sensitive, h.reauthAlways).Put("/admins/{id}", h.adminUpdate)
+			r.With(sensitive, h.reauthAlways).Delete("/admins/{id}", h.adminDelete)
+			r.With(sensitive, h.reauthAlways).Post("/admins/{id}/reset-password", h.adminResetPassword)
 			r.Post("/admins/{id}/kick", h.adminKick)
-			r.Post("/admins/{id}/reset-totp", h.adminResetTOTP)
+			r.With(sensitive, h.reauthAlways).Post("/admins/{id}/reset-totp", h.adminResetTOTP)
 		})
 
 		h.mountMessaging(r)   // 账户与触达：短信、消息通知、第三方账号绑定（ext_messaging.go）

@@ -91,11 +91,6 @@ func (h *handler) defaultRange(tr store.TimeRange, days int) store.TimeRange {
 // me 返回当前管理员会话（路由都经过 RequireAdmin，不会为 nil）。
 func me(r *http.Request) *auth.Session { return auth.AdminFrom(r.Context()) }
 
-// audit 写一条审计日志。detail 里不要放密钥、口令等敏感内容。
-func (h *handler) audit(r *http.Request, action, target string, detail any) {
-	h.a.Auth.Audit(r, action, target, detail)
-}
-
 func idStr(id int64) string { return strconv.FormatInt(id, 10) }
 
 // limit 是按「管理员 + 接口域」的限流（敏感或昂贵的操作）。

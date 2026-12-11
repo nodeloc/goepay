@@ -144,11 +144,16 @@ func (s *Service) GetString(ctx context.Context, key string) string {
 }
 
 // GetInt 返回整数配置；值非法时返回默认值（默认值也非法则为 0）。
+// 超出定义范围的值（范围收紧之前存下的旧值）按边界取，见 clampInt。
 func (s *Service) GetInt(ctx context.Context, key string) int64 {
+	d, ok := Lookup(key)
 	if n, err := strconv.ParseInt(strings.TrimSpace(s.GetString(ctx, key)), 10, 64); err == nil {
+		if ok {
+			return clampInt(d, n)
+		}
 		return n
 	}
-	if d, ok := Lookup(key); ok {
+	if ok {
 		n, _ := strconv.ParseInt(d.Default, 10, 64)
 		return n
 	}
@@ -224,6 +229,12 @@ func (s *Service) Items(ctx context.Context) []Item {
 			// 不回显
 		case set:
 			it.Value = v
+			if d.Type == TypeInt {
+				// 与 GetInt 一致：展示实际生效的值
+				if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+					it.Value = strconv.FormatInt(clampInt(d, n), 10)
+				}
+			}
 		default:
 			it.Value = d.Default
 		}

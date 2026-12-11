@@ -181,6 +181,10 @@ func (p *Plugin) Info() channel.Info {
 
 - **宽松地接受输入。** 管理员粘贴的密钥可能带或不带 PEM 头尾、换行被压成一行、多了空格。`chutil.ParseRSAPrivateKey` 等函数已经处理了这些情况，请直接使用。
 - **接口地址可配置。** 提供一个可留空的 `api_base`（或 `gateway_url`），用 `chutil.BaseURL(填写值, 默认值)` 取值。这既方便接沙箱，也是测试时把请求引向假上游的唯一入口。
+- **地址、验签公钥的命名要让后台认得出来。** 接口地址与验签材料是通道的「信任锚」，后台对它们有额外的保护（见 [8.4](#84-来自外部的数据不能改变请求的去向)）。
+  后台按参数名与标题识别它们：地址类用 `api_base`、`*_url`、`gateway*`、`*_host` 这样的 `Key`（或标题里带「地址」「网关」「域名」），
+  正式 / 沙箱环境切换用 `mode`、`sandbox`、`env`；验签用的公钥、证书、Webhook 标识用带 `public_key`、`cert`、`webhook_id` 的 `Key`（或标题里带「公钥」「证书」）。
+  新增插件后请在 `internal/api/admin/channel_trust_internal_test.go` 的 `TestTrustInputs` 里加一行，把识别结果钉住。
 - **解析要分场景。** 验签通知只需要上游的公钥，不应该因为商户私钥填错而失败——否则一个配置失误会让已付款的订单全部掉单。`alipay` 的 `loadConfig(ch, needSign)` 就是为此设计的。
 
 ### 3.2 AppTypes：子产品
@@ -534,7 +538,17 @@ case err != nil: // 超时、5xx、验签失败：结果未知，原样返回
 
 ### 8.4 来自外部的数据不能改变请求的去向
 
-- 接口地址用 `chutil.BaseURL` 校验（只允许 http / https）。
+- 接口地址用 `chutil.BaseURL` 校验：只允许 http / https、必须带主机名、不能带用户名密码（`user:pass@host`）；
+  **生产环境（`Deps.AllowInsecureHTTP` 为 false）只允许 https**——`plugins.RegisterAll` 启动时按运行环境调用 `chutil.RequireHTTPS`，
+  插件不需要自己判断。开发 / 测试环境放行 http，便于对接本地的模拟上游。留空时使用插件内置的官方地址，不受影响。
+- **出站请求不跟随重定向。** `plugins.RegisterAll`（进件插件同理）交给插件的 `Deps.HTTP` 已经用 `chutil.NoRedirect` 包过：
+  上游回 3xx 时插件拿到的就是这个 3xx 应答（按「非预期应答」处理即可）。支付接口不会用重定向应答；跟随重定向会把带密钥、带签名的请求
+  重放到应答里指定的任意地址。插件自己另建 `http.Client`（例如带客户端证书）时，请从 `Deps.HTTP` 派生或同样套一层 `chutil.NoRedirect`。
+- **信任模型：填写接口地址的人被视为可信。** 平台不拦截指向内网 / 回环地址的接口地址——合规的部署可能把上游代理、专线网关放在内网；
+  这也意味着能编辑通道的管理员可以让平台向它所在网络里的任意地址发请求。对应的保护在管理后台而不在插件里：
+  编辑通道需要 `channel.edit` 权限并二次验证本人密码；接口地址或验签公钥 / 证书发生变化时，已保存的密钥不会被沿用，
+  必须在同一次保存里重新填写（防止「只改地址，让平台把密钥送到新地址」）；测试订单只能记到指定的测试商户名下。
+  因此 `Sub`（子通道可覆盖）绝不能标在地址类参数上——商户不在这个信任范围内。
 - 把单号拼进路径时用 `url.PathEscape`；单号来自通知、回跳参数或订单记录时，先校验字符集（见 `paypal` 的 `validID`）。
 - 把值拼进查询表达式之前校验字符集（见 `stripe` 的 `safeTradeNo`）。
 - 上游返回的跳转链接，确认是 http / https 之后才交给前端。
@@ -578,7 +592,8 @@ case err != nil: // 超时、5xx、验签失败：结果未知，原样返回
 | `fx.go` | `Rate`、`ParseRate`、`ToForeign`、`ToCNY` | 人民币与外币之间的定点汇率换算 |
 | | `FormatMinor` / `ParseMinor` | 最小货币单位与十进制字符串互转（支持零小数货币） |
 | `util.go` | `Cfg(ch, key)` | 读取通道参数（去除首尾空白，`ch` 为 nil 也安全） |
-| | `BaseURL(raw, def)` | 校验接口地址，为空取默认值 |
+| | `BaseURL(raw, def)` | 校验接口地址（http/https、带主机名、无用户名密码；生产环境仅 https），为空取默认值 |
+| | `RequireHTTPS(on)` / `NoRedirect(client)` | 由 `plugins.RegisterAll` 调用：生产环境要求 https 地址；返回不跟随重定向的客户端副本 |
 | | `NewNonce(r)` | 生成 32 位十六进制随机串的函数；测试可注入确定性的随机源 |
 | | `Beijing`、`ParseBeijing(layout, s)` | 固定的 UTC+8 时区（不依赖系统时区数据）及按它解析时间 |
 | | `Sleep(ctx, d)` | 可被 `ctx` 取消的等待 |
@@ -659,7 +674,8 @@ gofmt -l internal/channel        # 不应有任何输出
 
 - [ ] 插件不缓存商户密钥；如有缓存，只缓存上游签发的公开材料或临时凭证，并在包注释中说明
 - [ ] 错误文本与日志中没有密钥、token、签名串、证书内容、带查询串的 URL
-- [ ] 出站请求全部经过 `chutil.Do` 系列与 `Deps.HTTP`
+- [ ] 出站请求全部经过 `chutil.Do` 系列与 `Deps.HTTP`（不跟随重定向）；接口地址经过 `chutil.BaseURL`
+- [ ] 地址类、验签公钥 / 证书类参数的命名能被后台识别为信任类输入，并已加进 `TestTrustInputs`
 - [ ] XML 用 `chutil.ParseFlatXML` 解析
 - [ ] 没有任何浮点数参与金额计算
 - [ ] 外部传入的单号在拼进路径或查询之前做了转义或校验

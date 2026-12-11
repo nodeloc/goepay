@@ -81,12 +81,16 @@ const T = {
   securityTitle: '确认身份',
   securityDesc: (fields: string) => `本次修改涉及「${fields}」，属于商户安全设置，需要再次输入你的登录密码。`,
   securitySubmit: '确认并保存',
-  noSecurity: '修改代付开关、密钥登录或结算信息需要「商户安全设置」权限，请联系超级管理员',
+  noSecurity: '修改登录邮箱 / 手机号、签名方式、代付开关、密钥登录或结算信息需要「商户安全设置」权限，请联系超级管理员',
   securityLocked: '需要「商户安全设置」权限',
+  accountHelp: '邮箱与手机号是登录和找回密码的凭据：修改后该商户已登录的会话会全部下线',
 };
 
 /** 属于「商户安全设置」的字段：修改时需要 merchant.security 权限并再次输入本人登录密码（与后端 securityFields 一致）。 */
 const SECURITY_FIELDS: Record<string, string> = {
+  email: '登录邮箱',
+  phone: '登录手机号',
+  key_type: T.keyType,
   transfer_enabled: T.transfer,
   key_login: '密钥登录',
   settle_type: T.settleType,
@@ -218,7 +222,7 @@ function Form({ merchant }: { merchant?: Merchant }) {
   const editing = Boolean(merchant);
   const { can } = useSession();
   const canSecurity = can(P.merchantSecurity);
-  // 没有安全设置权限时：编辑页的结算信息只读；代付 / 密钥登录开关只读
+  // 没有安全设置权限时：编辑页的登录账号、签名方式、结算信息只读；代付 / 密钥登录开关只读
   const settleLocked = editing && !canSecurity;
   const [initial] = useState<FormState>(() => (merchant ? fromMerchant(merchant) : EMPTY));
   const [f, setF] = useState<FormState>(initial);
@@ -293,11 +297,11 @@ function Form({ merchant }: { merchant?: Merchant }) {
           <div className="ad-form-section">
             <h4>{T.account}</h4>
             <div className="ad-form-grid">
-              <FormField label={T.email} error={errors.email}>
-                <Input type="email" value={f.email} maxLength={128} autoComplete="off" placeholder="name@example.com" onValueChange={(v) => set('email', v)} />
+              <FormField label={T.email} error={errors.email} help={settleLocked ? T.securityLocked : editing ? T.accountHelp : undefined}>
+                <Input type="email" value={f.email} disabled={settleLocked} maxLength={128} autoComplete="off" placeholder="name@example.com" onValueChange={(v) => set('email', v)} />
               </FormField>
-              <FormField label={T.phone} error={errors.phone}>
-                <Input value={f.phone} inputMode="tel" maxLength={20} autoComplete="off" onValueChange={(v) => set('phone', v)} />
+              <FormField label={T.phone} error={errors.phone} help={settleLocked ? T.securityLocked : undefined}>
+                <Input value={f.phone} disabled={settleLocked} inputMode="tel" maxLength={20} autoComplete="off" onValueChange={(v) => set('phone', v)} />
               </FormField>
               {!editing && (
                 <FormField label={T.password} help={T.passwordHelp}>
@@ -349,8 +353,8 @@ function Form({ merchant }: { merchant?: Merchant }) {
               <FormField label={T.feeMode}>
                 <RadioGroup aria-label={T.feeMode} value={f.fee_mode} options={enumOptions(dict, 'fee_mode', false)} onChange={(v) => set('fee_mode', v)} />
               </FormField>
-              <FormField label={T.keyType} help={T.keyTypeHelp}>
-                <RadioGroup aria-label={T.keyType} value={f.key_type} options={enumOptions(dict, 'key_type', false)} onChange={(v) => set('key_type', v)} />
+              <FormField label={T.keyType} help={settleLocked ? T.securityLocked : T.keyTypeHelp}>
+                <RadioGroup aria-label={T.keyType} value={f.key_type} disabled={settleLocked} options={enumOptions(dict, 'key_type', false)} onChange={(v) => set('key_type', v)} />
               </FormField>
               <FormField label={T.payMin} error={errors.pay_min} help={T.limitHelp}>
                 <Input value={f.pay_min} prefix="¥" inputMode="decimal" onValueChange={(v) => set('pay_min', v.replace(/[^\d.]/g, ''))} />

@@ -54,6 +54,7 @@ const T = {
   secretSet: '已设置，留空表示不修改',
   secretUnset: '未设置',
   secretSuperOnly: '仅超级管理员可修改密钥类配置',
+  superOnly: '仅超级管理员可修改',
   secretTagSet: '已设置',
   secretTagUnset: '未设置',
   intRange: (min?: number, max?: number) => (min !== undefined && max !== undefined ? `范围 ${min} ~ ${max}` : min !== undefined ? `不小于 ${min}` : max !== undefined ? `不大于 ${max}` : ''),
@@ -233,7 +234,7 @@ function SettingsView({ data }: { data: SettingsData }) {
 
   const restoreGroup = async (name: string) => {
     const g = groups.find((x) => x.name === name);
-    const list = g?.items.filter((it) => it.is_set && !it.secret) ?? [];
+    const list = g?.items.filter((it) => it.is_set && !it.secret && (isSuper || !it.super_only)) ?? [];
     if (list.length === 0) {
       toast.info(T.restoreGroupNone);
       return;
@@ -368,13 +369,16 @@ function GroupForm({ name, items: all, edits, errors, isSuper, onChange, onResto
   const fields = items.filter((it) => it.type !== 'bool');
   const bools = items.filter((it) => it.type === 'bool');
   const dirty = (it: SettingItem) => (it.key in edits ? (it.secret ? edits[it.key] !== '' : edits[it.key] !== it.value) : false);
+  // 密钥类与高危配置（super_only）只有超级管理员能改：其他人看到的是只读值
+  const locked = (it: SettingItem) => !isSuper && (it.secret || it.super_only === true);
 
   const meta = (it: SettingItem) => (
     <span className="sys-item-meta">
+      {locked(it) && !it.secret && <Tag tone="neutral">{T.superOnly}</Tag>}
       {it.note && <span>{it.note}</span>}
       {it.type === 'int' && T.intRange(it.min, it.max) && <span>{T.intRange(it.min, it.max)}</span>}
       {!it.is_set && !it.secret && <span className="sys-default">{T.defaultTag}</span>}
-      {it.is_set && !dirty(it) && (!it.secret || isSuper) && (
+      {it.is_set && !dirty(it) && !locked(it) && (
         <Button variant="text" size="sm" onClick={() => onRestore(it)}>
           {T.restoreItem}
         </Button>
@@ -413,10 +417,11 @@ function GroupForm({ name, items: all, edits, errors, isSuper, onChange, onResto
                     { value: '0', label: '未选择' },
                     ...extras.wx.filter((w) => w.kind === 0 || String(w.id) === valueOf(it)).map((w) => ({ value: String(w.id), label: `#${w.id} ${w.name}（${w.appid}）${w.status ? '' : ' · 已停用'}` })),
                   ]}
+                  disabled={locked(it)}
                   onChange={(v) => onChange(it, v)}
                 />
               ) : (
-                <SettingControl item={it} value={valueOf(it)} isSuper={isSuper} onChange={(v) => onChange(it, v)} />
+                <SettingControl item={it} value={valueOf(it)} locked={locked(it)} onChange={(v) => onChange(it, v)} />
               )}
             </FormField>
           ))}
@@ -426,7 +431,7 @@ function GroupForm({ name, items: all, edits, errors, isSuper, onChange, onResto
         <div className="sys-switches">
           {bools.map((it) => (
             <div key={it.key} className={`sys-switch-row ${dirty(it) ? 'sys-dirty' : ''}`}>
-              <Switch label={it.title} checked={valueOf(it) === '1'} onCheckedChange={(c) => onChange(it, c ? '1' : '0')} />
+              <Switch label={it.title} checked={valueOf(it) === '1'} disabled={locked(it)} onCheckedChange={(c) => onChange(it, c ? '1' : '0')} />
               <span className="pa-help">{meta(it)}</span>
             </div>
           ))}
@@ -436,15 +441,15 @@ function GroupForm({ name, items: all, edits, errors, isSuper, onChange, onResto
   );
 }
 
-function SettingControl({ item: it, value, isSuper, onChange }: { item: SettingItem; value: string; isSuper: boolean; onChange: (v: string) => void }) {
+function SettingControl({ item: it, value, locked, onChange }: { item: SettingItem; value: string; locked: boolean; onChange: (v: string) => void }) {
   if (it.secret) {
     return (
       <>
         <PasswordInput
           value={value}
           autoComplete="new-password"
-          disabled={!isSuper}
-          placeholder={!isSuper ? T.secretSuperOnly : it.is_set ? T.secretSet : T.secretUnset}
+          disabled={locked}
+          placeholder={locked ? T.secretSuperOnly : it.is_set ? T.secretSet : T.secretUnset}
           onValueChange={onChange}
           wrapStyle={{ flex: 'none' }}
         />
@@ -456,17 +461,17 @@ function SettingControl({ item: it, value, isSuper, onChange }: { item: SettingI
   }
   switch (it.type) {
     case 'text':
-      return <Textarea value={value} rows={4} onValueChange={onChange} />;
+      return <Textarea value={value} rows={4} disabled={locked} onValueChange={onChange} />;
     case 'select':
-      return <Select value={value} options={it.options ?? []} onChange={onChange} />;
+      return <Select value={value} options={it.options ?? []} disabled={locked} onChange={onChange} />;
     case 'int':
-      return <Input value={value} inputMode="numeric" onValueChange={(v) => onChange(v.replace(/[^\d-]/g, ''))} />;
+      return <Input value={value} inputMode="numeric" disabled={locked} onValueChange={(v) => onChange(v.replace(/[^\d-]/g, ''))} />;
     case 'amount':
-      return <Input value={value} prefix="¥" inputMode="decimal" onValueChange={(v) => onChange(v.replace(/[^\d.]/g, ''))} />;
+      return <Input value={value} prefix="¥" inputMode="decimal" disabled={locked} onValueChange={(v) => onChange(v.replace(/[^\d.]/g, ''))} />;
     case 'bp':
-      return <Input value={value} suffix="%" inputMode="decimal" onValueChange={(v) => onChange(v.replace(/[^\d.]/g, ''))} />;
+      return <Input value={value} suffix="%" inputMode="decimal" disabled={locked} onValueChange={(v) => onChange(v.replace(/[^\d.]/g, ''))} />;
     default:
-      return <Input value={value} onValueChange={onChange} />;
+      return <Input value={value} disabled={locked} onValueChange={onChange} />;
   }
 }
 

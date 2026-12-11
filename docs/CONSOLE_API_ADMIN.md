@@ -64,12 +64,14 @@
 | 400 | 400 | 参数错误 |
 | 401 | 401 | 未登录、会话已失效（含权限 / 超管身份 / 状态被修改、账号被删除或停用后的下一次请求）；登录接口的「账号或密码错误」「动态验证码错误」 |
 | 401 | 1002 | 登录需要二次验证码，`data.totp_required = true` |
-| 403 | 403 | 没有该接口的权限点；非超级管理员修改密钥类配置 |
+| 403 | 403 | 没有该接口的权限点；非超级管理员修改密钥类或「仅超管」配置 |
 | 403 | 1005 | CSRF 校验失败（页面已过期）：刷新会话取新的 `csrf_token` 后重试 |
+| 403 | 1006 | 敏感操作需要二次验证：请求体带上 `admin_password`（`data.totp_required` 时再带 `admin_totp`）后重发，见 [1.9 节](#19-敏感操作二次验证) |
 | 404 | 404 | 资源或接口不存在 |
 | 405 | 405 | 路径存在但请求方法不对 |
 | 409 | 409 | 冲突：唯一键重复、重复处理同一张单据、投诉正在同步等 |
-| 422 | 422 | 业务规则不允许（状态不对、仍被引用、二次确认的登录密码不正确等） |
+| 422 | 422 | 业务规则不允许（状态不对、仍被引用等） |
+| 422 | 1007 | 二次验证未通过：本人登录密码或动态验证码不正确（含没有填写） |
 | 422 | 1001 | 余额不足 |
 | 422 | 1004 | 订单已支付 |
 | 422 | 1101–1105 | 交易核心的业务错误（如 1104 上游拒绝退款），按 `msg` 展示即可 |
@@ -79,9 +81,9 @@
 | 500 / 502 | 同 HTTP | 内部错误 / 上游通道异常（不泄漏内部细节） |
 
 前端只应把 **HTTP 401** 当作「需要重新登录」；登录页上 `data.totp_required = true` 时停留并要求输入动态码。
-二次确认密码错误是 422，不会让管理员掉线。
+二次确认密码错误是 422（业务码 1007），不会让管理员掉线。
 
-少数失败响应也带 `data`（见各接口）：登录需要动态码、上游拒绝退款（带退款单）、代付查询失败（带代付单详情）。
+少数失败响应也带 `data`（见各接口）：登录需要动态码、需要二次验证（1006）、上游拒绝退款（带退款单）、代付查询失败（带代付单详情）。
 
 ### 1.3 字段格式
 
@@ -137,7 +139,7 @@
 | `merchant.view` | 商户 | 查看商户、商户组、授权域名、邀请码 |
 | `merchant.edit` | 商户 | 新增 / 编辑商户与商户组、审核域名、管理邀请码、解除登录锁定、强制下线 |
 | `merchant.balance` | 商户 | 调整商户余额、查看资金明细 |
-| `merchant.security` | 商户 | 商户安全设置（高危）：重置商户登录密码 / API 密钥 / 二次验证、设置 RSA 公钥、开关代付与密钥登录、修改结算账户；每次操作都要再次输入本人登录密码（见 8 节「商户安全设置」） |
+| `merchant.security` | 商户 | 商户安全设置（高危）：重置商户登录密码 / API 密钥 / 二次验证、设置 RSA 公钥、修改登录邮箱 / 手机号与签名方式、开关代付与密钥登录、修改结算账户；每次操作都要再次输入本人登录密码（见 8 节「商户安全设置」） |
 | `merchant.export` | 商户 | 导出商户列表（不含密钥、结算账号等敏感字段；还需要 `merchant.view`） |
 | `channel.view` | 通道 | 查看支付方式、支付通道、轮询组、公众号 / 小程序 |
 | `channel.edit` | 通道 | 编辑支付方式、支付通道（含密钥参数）、轮询组、公众号 / 小程序 |
@@ -148,7 +150,7 @@
 | `complaint.view` | 投诉 | 查看投诉 |
 | `complaint.operate` | 投诉 | 回复、处理、同步投诉 |
 | `risk.manage` | 风控 | 黑名单、风控记录 |
-| `system.config` | 系统 | 系统设置、公告、定时任务、系统信息 |
+| `system.config` | 系统 | 系统设置（密钥类与「仅超管」配置除外）、公告、查看与手动运行定时任务（启停、改间隔、运行清理类任务仅超管）、系统信息 |
 | `system.admin` | 系统 | 管理员与权限（仅超管可授予；管理员管理接口本身要求超管） |
 | `system.log` | 系统 | 操作日志 |
 | `ledger.view` | 财务 | 查看科目余额表、记账凭证、对账记录（扩展，见第 24 节） |
@@ -171,6 +173,7 @@
 | 结算操作 | 120 次 / 分钟 |
 | 代付操作 | 60 次 / 分钟 |
 | `/platform-key/regenerate` | 5 次 / 小时 |
+| 管理员账号管理（新增、修改、删除、重置密码 / 二次验证；含被二次验证拦下的请求） | 30 次 / 分钟 |
 | `POST /ledger/checks`、`POST /ledger/rollup` | 6 次 / 分钟 |
 
 ### 1.7 CSV 导出
@@ -189,6 +192,66 @@
 - 保存时密钥字段留空（或原样提交掩码）表示不修改。
 - 一次性明文：新建商户 / 重置商户密钥返回的 `api_key`、未指定密码的「重置密码」返回的随机 `password`，只在该次响应里出现一次。
 - 敏感操作都写审计日志（动作名见[第 19 节](#19-审计动作一览)），可在 `GET /audit-logs` 查询；审计详情只记字段名，不记密钥值。
+- **审计写不进去时，高危操作不会「悄悄成功」**（数据库故障等）：
+  - 管理员账号管理（新增 / 修改 / 删除 / 重置密码 / 重置二次验证）、编辑商户：审计与改动在同一个数据库事务里，
+    审计失败则改动回滚，返回 500「操作日志写入失败，本次操作未生效，请稍后再试」。
+  - 挂了二次验证的其它接口（[1.9 节](#19-敏感操作二次验证)的清单）：业务动作由各自的 service 在自己的事务里完成，
+    审计随后写入；审计失败时动作已经生效，但接口返回 500「操作已执行，但操作日志写入失败，请立即联系超级管理员核对本次操作」
+    （不返回成功响应的内容），同时把动作、对象、操作人、IP 与详情写进服务器错误日志。
+  - 其余接口（查看类、公告、商户组等）审计失败时只记服务器日志，不影响响应。
+
+### 1.9 敏感操作二次验证
+
+动钱、改收款去向、改通道密钥、改系统配置、管理管理员账号这些接口只凭登录会话不够（会话被盗时攻击者手里没有密码），
+还要验证**当前管理员本人的登录密码**。分两档：
+
+| 档位 | 行为 | 适用 |
+| --- | --- | --- |
+| 宽限期 | 本会话最近 **5 分钟**内通过过一次密码校验（登录本身算一次）就直接放行；否则要求带密码 | 下表「宽限期」一栏的接口 |
+| 每次都要 | 每个请求都要带密码；操作者自己开启了二次验证时还要带本人的动态验证码 | 管理员账号管理（见 [18 节「管理员」](#管理员)） |
+
+协议：
+
+1. 没带密码（且不在宽限期内）时返回 **HTTP 403、`code = 1006`**，处理函数不会执行：
+
+   ```json
+   {"code": 1006, "msg": "该操作需要验证你的登录密码",
+    "data": {"reauth": true, "totp_required": false, "every_time": false, "grace_seconds": 300}}
+   ```
+
+   `totp_required`：还需要动态验证码；`every_time`：该接口每次都要验证；`grace_seconds`：这次验证通过后多少秒内免再次输入（0 表示没有宽限期）。
+2. 前端弹出密码框，把 `admin_password`（以及 `totp_required` 时的 `admin_totp`，6 位数字）**并入原请求体的 JSON 对象**后原样重发
+   （原请求没有请求体、或是 DELETE 时，发 `{"admin_password": "…"}` 并带 `Content-Type: application/json`）。
+   这两个字段由中间件校验后从请求体里摘掉，各接口自己的请求体定义不受影响。带了密码的请求总是会校验密码（即使仍在宽限期内）。
+3. 密码或动态码不正确返回 **HTTP 422、`code = 1007`**（「登录密码不正确」「动态验证码不正确」），写审计 `admin.reauth.fail`
+   （`detail.path` 为接口路径），不会让管理员掉线；失败次数与登录共用阶梯锁定，被锁定时返回 429 / 1003。
+   「每次都要」的接口只带了密码、还缺动态码时返回 403 / 1006 且 `data.totp_required = true`。
+4. 校验通过后本会话进入宽限期。宽限标记存在服务端（Redis），绑定会话令牌、管理员与会话版本号：换一个会话（另一台设备）、
+   退出登录、改密 / 被重置密码之后都不再有效；Redis 不可用时视为不在宽限期内。
+
+管理后台前端（`web/apps/admin/src/api.ts`）对 1006 做了统一处理：任何接口返回 1006 时弹出密码框并自动重发，页面代码不需要关心。
+直接调用接口的脚本可以在每个敏感请求里都带上 `admin_password`。
+
+宽限期档的接口：
+
+| 模块 | 接口 |
+| --- | --- |
+| 退款、解冻 | `POST /orders/{trade_no}/refund`、`POST /refunds/{refund_no}/resolve`、`POST /orders/{trade_no}/unfreeze`（把冻结的货款加回商户余额） |
+| 调账 | `POST /merchants/{id}/balance` |
+| 通道 | `POST /channels`、`PUT /channels/{id}`、`POST /channels/{id}/status`、`POST /channels/{id}/copy`、`DELETE /channels/{id}`、`POST /channels/{id}/test`、`PUT /channels/{id}/features` |
+| 子通道 | `POST /sub-channels`、`PUT /sub-channels/{id}`、`POST /sub-channels/{id}/status`、`POST /sub-channels/{id}/review`、`DELETE /sub-channels/{id}` |
+| 公众号 / 小程序 | `POST /wx-accounts`、`PUT /wx-accounts/{id}`、`DELETE /wx-accounts/{id}` |
+| 进件渠道 | `POST /apply-channels`、`PUT /apply-channels/{id}`、`POST /apply-channels/{id}/status`、`DELETE /apply-channels/{id}` |
+| 结算 | `POST /settlements`、`POST /settlements/auto-run`、`POST /settlements/{id}/complete`、`POST /settlements/{id}/pay`、`POST /settle-batches/{batch_no}/complete` |
+| 代付 | `POST /transfers`、`POST /transfers/{biz_no}/fail` |
+| 分账 | `POST /profit-share/receivers`、`PUT /profit-share/receivers/{id}`、`POST /profit-share/receivers/{id}/reveal`、`POST /profit-share/orders/{share_no}/submit`、`POST /profit-share/orders/{share_no}/return` |
+| 保证金、邀请 | `PUT /deposits/{id}/required`、`POST /deposits/{id}/refund`、`POST /deposits/{id}/offset`、`POST /deposits/{id}/penalty`、`PUT /merchants/{id}/inviter` |
+| 系统 | `PUT /settings`、`DELETE /settings/{key}`、`PUT /jobs/{name}`、`POST /jobs/{name}/run`（仅清理类任务 `cleanup`、`messaging_clean`） |
+
+以下接口沿用各自原有的「每次都在请求体里带本人密码」的做法（字段名见各节），不走宽限期，也不返回 1006：
+商户安全设置（`admin_password`，含编辑商户时改动安全字段）、`POST /merchants/{id}/impersonate`、`POST /platform-key/regenerate`、
+`POST /realname/{id}/reveal`、个人设置里绑定 / 关闭二次验证（均为 `password`）。它们的密码错误同样返回 422 / 1007，校验通过同样会开启本会话的宽限期。
+（`POST /profile/password` 改密校验的是原密码，错误返回 422「原密码不正确」；改密后全部会话下线，需要重新登录。）
 
 ## 2. 认证与个人
 
@@ -263,7 +326,7 @@
 | GET | `/dict/pay-types` | 登录 | 支付方式下拉 |
 | GET | `/dict/channels` | 登录 | 通道下拉 |
 | GET | `/dict/groups` | 登录 | 商户组下拉 |
-| GET | `/dict/merchants` | 登录 + 任一业务查看权限 | 商户搜索下拉 |
+| GET | `/dict/merchants` | 登录 + 需要选商户的权限之一 | 商户搜索下拉 |
 | GET | `/perms` | 登录 | 权限点字典 |
 | GET | `/badges` | 登录 | 侧边栏待办角标 |
 
@@ -309,7 +372,8 @@
 - `GET /dict/groups`：`{"items": [{"id": 0, "name": "默认用户组"}]}`（ID 0 是默认组）。
 - `GET /dict/merchants?q=`：按关键字搜索（规则同商户列表的 `keyword`），最多 20 条：
   `{"items": [{"id": 1000, "name": "shop@example.com", "status": 1}]}`。
-  需要拥有以下任一权限：`merchant.view`、`order.view`、`merchant.balance`、`settle.view`、`transfer.view`、`complaint.view`、`dashboard.view`、`risk.manage`。
+  需要拥有以下任一权限：`merchant.view`、`order.view`、`merchant.balance`、`settle.view`、`transfer.view`（这些模块的页面上有商户选择器）；
+  只有投诉、风控、仪表盘、系统等权限的管理员返回 403。
 - `GET /perms`：`{"items": [{"key": "order.view", "group": "订单", "title": "查看订单与通知记录"}]}`。
 - `GET /badges`：`{"complaints": 0, "merchants": 0, "settlements": 0, "transfers": 0, "refunds": 0, "domains": 0}`，
   依次是待处理投诉、待审核商户、待结算的结算单、处理中的代付、处理中的退款、待审核域名。没有对应查看权限的项恒为 0。
@@ -575,6 +639,7 @@
 
 `sync`、`renotify`、`freeze`、`unfreeze`、`close` 没有请求体，成功后返回**最新的订单详情**（结构同上）。
 状态不允许时返回 422（如重复冻结、关闭已支付订单），订单不存在返回 404。
+退款与解冻（`unfreeze`，把冻结的货款加回商户余额）需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）；补单、重发通知、冻结、关闭不需要。
 
 `POST /orders/{trade_no}/refund`（请求体可省略，省略即全额退款）：
 
@@ -728,11 +793,11 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 | 字段 | 说明 |
 | --- | --- |
-| `email`、`phone` | 登录账号，唯一；空串表示清除。重复返回 409 |
+| `email`、`phone` | 登录账号，唯一；空串表示清除。重复返回 409。编辑时属于安全字段（见下） |
 | `password` | 仅新增时可用（不传则商户没有登录密码）；编辑时传它返回 400，请用「重置登录密码」 |
 | `group_id` | 商户组，0 为默认组；不存在返回 404 |
 | `qq`、`site_url`、`remark` | 最长 20 / 255 / 500 |
-| `key_type` | 0 MD5 与 RSA、1 仅 RSA（要求已配置公钥） |
+| `key_type` | 0 MD5 与 RSA、1 仅 RSA（要求已配置公钥）。编辑时属于安全字段（见下） |
 | `settle_type`、`settle_account`、`settle_name` | 结算方式与收款信息 |
 | `status` | 1 正常、2 待审核、0 封禁（审核通过即把 2 改为 1） |
 | `pay_status`、`settle_status` | 支付 / 结算权限，1 开 0 关 |
@@ -744,10 +809,18 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `PUT /merchants/{id}` 返回更新后的商户项。把状态改为封禁会立即吊销该商户的全部会话。
   修改结算信息时，审计日志 `merchant.update` 记录 `settle_type`、`settle_account`、`settle_name` 的新旧值（`{"old": …, "new": …}`，账号与收款人遮挡为 `abc****xyz` 形式）。
   没有任何可修改字段返回 400「没有要修改的内容」。封禁时吊销会话失败返回 500（封禁本身已生效，审计带 `revoke_failed: true`）。
-- **安全字段**：`transfer_enabled`、`key_login`、`settle_type`、`settle_account`、`settle_name` 属于「商户安全设置」。
-  编辑时只要其中任一字段的值**实际改变**，就要求 `merchant.security` 权限（否则 403「修改代付开关、密钥登录或结算账户需要「商户安全设置」权限」），
-  并在请求体里带 `admin_password`（当前管理员本人的登录密码，校验规则见下节）；新增商户时只有把 `transfer_enabled` 或 `key_login` 设为 `true` 才需要。
+  商户资料的改动与审计日志在同一个事务里写入（见 1.8 节）。
+- **安全字段**：`email`、`phone`、`key_type`、`transfer_enabled`、`key_login`、`settle_type`、`settle_account`、`settle_name` 属于「商户安全设置」。
+  登录邮箱 / 手机号是找回密码与验证码登录的凭据（改成自己的就能接管商户），签名方式从「仅 RSA」改回「MD5 与 RSA」等于重新允许密钥签名。
+  编辑时只要其中任一字段的值**实际改变**（邮箱只是大小写不同不算），就要求 `merchant.security` 权限
+  （否则 403「修改登录邮箱 / 手机号、签名方式、代付开关、密钥登录或结算账户需要「商户安全设置」权限」），
+  并在请求体里带 `admin_password`（当前管理员本人的登录密码，校验规则见下节）；新增商户时只有把 `transfer_enabled` 或 `key_login` 设为 `true` 才需要
+  （新商户的邮箱、手机号、结算信息由管理员代填属于正常业务）。
   审计 `merchant.create` / `merchant.update` 的 `detail.security_fields` 列出改动的安全字段；开启代付会发出「安全告警」通知。
+- **修改登录邮箱 / 手机号**：成功后立即吊销该商户的全部会话，审计 `merchant.update` 记录 `email` / `phone` 的新旧值
+  （`{"old": "abc****com", "new": "…"}`，遮挡后的形式），并发出「安全告警」通知（修改商户登录邮箱 / 手机号）。
+  吊销会话失败返回 500（修改本身已生效，审计带 `revoke_failed: true`，请再执行一次「强制下线」）。
+  修改签名方式时审计记录 `key_type` 的新旧值。
 
 ### 商户安全设置
 
@@ -760,8 +833,9 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | `public-key` | `{"public_key": "PEM 或 Base64", "admin_password": "…"}` | `{"public_key": "规范化后的 Base64"}` | 至少 2048 位；空串表示清除（签名方式为「仅 RSA」时不能清除，422）。设置（或更换）公钥会发出「安全告警」通知 |
 | `reset-totp` | `{"admin_password": "…"}` | `{"totp_enabled": false}` | 清除二次验证并吊销全部会话（审计 `merchant.totp.admin_reset` 带 `sessions_revoked` 吊销数）；吊销失败返回 500，审计带 `revoke_failed: true` |
 
-`admin_password` 的校验：为空返回 422「请输入你的登录密码」；不正确返回 422「登录密码不正确」（不会让管理员掉线），并写审计
-`admin.reauth.fail`；同一管理员的密码确认与登录共用失败计数规则（按账号 + 来源阶梯锁定），被锁定时返回 429 / 1003。
+`admin_password` 的校验：为空返回 422「请输入你的登录密码」；不正确返回 422「登录密码不正确」（业务码都是 1007，不会让管理员掉线），
+不正确时写审计 `admin.reauth.fail`；同一管理员的密码确认与登录共用失败计数规则（按账号 + 来源阶梯锁定），被锁定时返回 429 / 1003。
+这些接口每次都要带密码（不走 1.9 节的宽限期）。
 升级到带 `merchant.security` 的版本后，**已有的普通管理员不会自动获得该权限**（超级管理员天然拥有），需要超级管理员按需在「管理员」里授予。
 
 ### 其它操作
@@ -798,6 +872,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 ```
 
 `duplicate = true` 时 `record` 是首次请求生成的流水、`balance` 是当时的调整后余额，且不再写审计日志（首次已写，审计详情含 `request_id`）。
+
+调账需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）。
 
 ## 9. 商户组与支付规则
 
@@ -938,12 +1014,15 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
   "config": {"secret": "", "refund_result": "success"},
   "config_masked": {"secret": "no****AA"},
   "config_set": {"secret": true, "refund_result": true},
+  "trust_inputs": [],
   "refs": {"…": "引用情况计数"},
   "in_use": false
 }
 ```
 
 - `config`：各参数的当前值，**密钥字段恒为空串**；`config_masked`：已设置的密钥字段的掩码；`config_set`：各字段是否已设置。
+- `trust_inputs`：该插件参数里的「信任类输入」的键（接口 / 网关地址、运行环境，验签用的公钥 / 证书 / Webhook ID；
+  如支付宝的 `gateway_url`、`appkey`，微信支付的 `api_base`、`wechatpay_public_key`）。改动它们时必须重新填写密钥，见下节。
 - 参数无法解密时仍返回通道本身，`config*` 为空对象并带 `config_error` 文案，便于重新填写。
 - 插件声明了 `plugin.webhook_by_channel`（Stripe、PayPal 这类只能登记固定 Webhook 地址的上游）时，另返回 `webhook_url`：本通道的按通道回调入口 `{站点}/pay/notify/ch/{id}`，需登记到上游后台。插件描述里还可能带 `reports_amount`（插件总会给出实付金额，金额为 0 视为不一致）。
 - `in_use` 为真时不能删除（已有订单 / 代付记录、被商户组规则指定、在轮询组中）。
@@ -971,9 +1050,17 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 - 请求里没出现的键保持原值（新增时取插件默认值）；
 - 密钥字段留空，或原样提交 `config_masked` 里的掩码，表示不修改；
-- 必填项、下拉取值按插件定义校验，不满足返回 400（如「请填写「通知签名密钥」」）。
+- 必填项、下拉取值按插件定义校验，不满足返回 400（如「请填写「通知签名密钥」」）；
+- **信任类输入变化时必须重新填写密钥**（仅编辑）：`trust_inputs` 里的任一项的值发生变化（把地址清空、回到插件内置的官方地址不算；
+  清空验签公钥 / 证书算），本次请求必须同时提交**全部已设置的密钥字段**的明文（可以填回原值），留空或提交掩码返回 400，
+  提示里列出改动了哪些项、要重填哪些项。原因：密钥与签名后的请求会发往接口地址，验签公钥决定「上游说付款成功」是否可信——
+  只改地址而沿用已保存的密钥，等于把密钥交给新地址。因当前选项而不显示的密钥字段（`show_if` 不满足，没法在表单里重填）会被直接清空，
+  并计入审计的 `secrets_changed`；
+- 接口 / 网关地址类参数按 URL 校验：必须以 `http://` 或 `https://` 开头并带主机名，不能带用户名密码（`user:pass@host`）；
+  **生产环境（`GOEPAY_ENV=prod`）必须是 `https://`**。运行时通道插件同样拒绝不合规的地址（`chutil.BaseURL`），且不跟随上游的重定向。
 
 两者都返回通道详情（结构同 `GET /channels/{id}`）。审计日志只记录被修改的密钥字段名（`secrets_changed`），不记录值。
+通道的新增、编辑、开关、复制、删除、测试都需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）。
 
 ### 其它操作
 
@@ -982,7 +1069,9 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
   副本名称加「（副本）」且默认关闭，返回副本的详情。
 - `DELETE /channels/{id}`：仍被引用时返回 422 并说明原因，可改为关闭。
 - `POST /channels/{id}/test`（请求体可省略）：`{"amount": "0.10", "merchant_id": 1000, "device": "pc"}`。
-  `amount` 默认 0.01、最大 1000；`merchant_id` 不传时用系统设置里的「测试支付收款商户」，都没有返回 422；
+  `amount` 默认 0.01、最大 1000。测试订单付成功后会像普通订单一样给收款商户入账，所以收款商户不能随意指定：
+  系统设置里配置了「测试支付收款商户」（`test_pay_merchant_id`，仅超管可改）时只能记到它名下，`merchant_id` 可省略，传别的商户返回 422；
+  没有配置时只有超级管理员可以发起，且必须传 `merchant_id`（普通管理员返回 422「尚未配置「测试支付收款商户」…」）；
   `device`：`pc`（默认）、`mobile`、`wechat`、`alipay`、`qq`。创建一笔业务类型为「测试支付」的订单并返回
   `{"trade_no": "…", "amount": "0.10", "pay_amount": "0.10", "pay_url": "https://pay.example.com/pay/submit/…"}`，前端打开 `pay_url` 完成支付。
 - `GET /channels/{id}/balance`：`{"channel_id": 1, "balance": "123.45"}`；插件不支持查询余额时返回 422。
@@ -1027,7 +1116,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 ```
 
 新增 / 编辑字段：`kind`（0 公众号、1 小程序）、`name`（最长 64）、`appid`（最长 64）、`appsecret`、`status`。
-`appsecret` 不回显，编辑时留空表示不修改。仍有通道绑定时不能删除（422）。
+`appsecret` 不回显，编辑时留空表示不修改；但修改 `appid`（换了一个公众号 / 小程序）时必须在同一次请求里重新填写 `appsecret`，否则 400。
+仍有通道绑定时不能删除（422）。公众号 / 小程序的新增、编辑、删除需要二次验证（宽限期档，见 1.9 节）。
 
 ## 14. 结算
 
@@ -1081,6 +1171,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 ### 结算操作
 
 以下接口成功后都返回最新的结算单详情（结构同上）。对已处理的结算单重复操作返回 409，不会重复扣款或退回。
+生成结算单、标记完成、一键打款、立即执行自动结算、批次标记完成需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)，批量处理时 5 分钟内只需输入一次）；
+驳回（把钱退回商户余额）与生成批次不需要。
 
 - `POST /settlements`：`{"merchant_id": 1000, "amount": "200.00"}`。`amount` 不传或为 `"0"` 表示结算全部余额。
   后台生成不受「结算开关、最低结算金额、商户状态」限制，但要求商户已填写结算账号且余额足够（不足返回 422 / 1001）。
@@ -1163,6 +1255,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 成功受理后返回代付单详情（结构同上），其 `transfer.status` 可能是成功、处理中或**失败**（上游明确拒绝，扣款已退回，原因在 `result`）——
 三种情况都是成功信封。参数或业务校验不通过（未开放代付、余额不足 1001、没有可用通道等）返回失败信封，此时没有生成代付单。
 
+发起代付（尤其是不受任何限额约束的平台出资代付）与「人工标记失败」需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）；同步状态不需要。
+
 ### 处理中的代付
 
 - `POST /transfers/{biz_no}/sync`：无请求体。向上游查询并同步状态，返回最新详情。上游查询不成功时返回失败信封，
@@ -1240,8 +1334,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/settings` | `system.config` | 系统设置（分组） |
-| PUT | `/settings` | `system.config` | 批量保存 |
-| DELETE | `/settings/{key}` | `system.config` | 清除某项（恢复默认值） |
+| PUT | `/settings` | `system.config` | 批量保存（密钥类与 `super_only` 项仅超管）；需二次验证 |
+| DELETE | `/settings/{key}` | `system.config` | 清除某项（恢复默认值）；同上 |
 | GET | `/platform-key` | `system.config` | 平台 RSA 公钥 |
 | POST | `/platform-key/regenerate` | 超管 | 重新生成平台密钥对 |
 | GET | `/announcements` | `system.config` | 公告列表（不分页） |
@@ -1249,17 +1343,17 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | PUT | `/announcements/{id}` | `system.config` | 编辑公告 |
 | DELETE | `/announcements/{id}` | `system.config` | 删除公告 |
 | GET | `/jobs` | `system.config` | 定时任务列表 |
-| PUT | `/jobs/{name}` | `system.config` | 启停 / 调整间隔 |
-| POST | `/jobs/{name}/run` | `system.config` | 立即运行一次 |
+| PUT | `/jobs/{name}` | 超管 | 启停 / 调整间隔；需二次验证 |
+| POST | `/jobs/{name}/run` | `system.config` | 立即运行一次（清理类任务仅超管，且需二次验证） |
 | GET | `/system/info` | `system.config` | 版本、健康状态、迁移、插件 |
 | GET | `/audit-logs` | `system.log` | 操作日志 |
 | GET | `/admins` | 超管 | 管理员列表 |
-| POST | `/admins` | 超管 | 新增管理员 |
-| PUT | `/admins/{id}` | 超管 | 编辑管理员 |
-| DELETE | `/admins/{id}` | 超管 | 删除管理员 |
-| POST | `/admins/{id}/reset-password` | 超管 | 重置他人密码 |
+| POST | `/admins` | 超管 | 新增管理员；每次都要二次验证 |
+| PUT | `/admins/{id}` | 超管 | 编辑管理员；每次都要二次验证 |
+| DELETE | `/admins/{id}` | 超管 | 删除管理员；每次都要二次验证 |
+| POST | `/admins/{id}/reset-password` | 超管 | 重置他人密码；每次都要二次验证 |
 | POST | `/admins/{id}/kick` | 超管 | 强制下线 |
-| POST | `/admins/{id}/reset-totp` | 超管 | 清除他人的二次验证 |
+| POST | `/admins/{id}/reset-totp` | 超管 | 清除他人的二次验证；每次都要二次验证 |
 
 ### 系统设置
 
@@ -1275,9 +1369,17 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `type`：`string`、`text`、`int`（可带 `min` / `max`）、`bool`、`amount`、`bp`、`select`（带 `options: [{value, label}]`）。`value` 一律是字符串：
   `bool` 为 `"1"` / `"0"`，`amount` 为元，`bp` 为百分比。`is_set = false` 表示未单独设置，`value` 展示的是默认值。
 - `secret = true` 的项（如 SMTP 密码）`value` 恒为空串，只能通过 `is_set` 知道是否已配置。
-- `super_only = true`（字段只在为 true 时出现）的项是与密钥配套使用的地址 / 账号 / 公钥（如 `smtp_host`、`smtp_port`、`smtp_ssl`、`smtp_user`、`sms_provider`、`sms_key_id`、
-  `oauth_wechat_account_id`、`oauth_alipay_app_id`、`oauth_alipay_public_key`、`oauth_alipay_gateway`、`notice_telegram_api_base`）：值正常回显，但只有超级管理员可以修改或清除——
-  否则普通管理员把发信服务器、网关地址改到自己的机器上，就能截获平台保存的密钥。前端应对非超管把这些项显示为只读。
+- `super_only = true`（字段只在为 true 时出现）的项值正常回显，但只有超级管理员可以修改或清除，前端对非超管显示为只读。两类配置带这个标记：
+  - 与密钥配套使用的地址 / 账号 / 公钥：`smtp_host`、`smtp_port`、`smtp_ssl`、`smtp_user`、`smtp_from`、`sms_provider`、`sms_key_id`、
+    `oauth_wechat_account_id`、`oauth_alipay_app_id`、`oauth_alipay_public_key`、`oauth_alipay_gateway`、`notice_telegram_api_base`——
+    否则普通管理员把发信服务器、网关地址改到自己的机器上，就能截获平台保存的密钥；
+  - 决定流量、资金去向或追查能力的高危项：`site_url`（支付页、异步通知、邮件里的链接都用它拼）、`cleanup_log_days`（操作日志保留期）、
+    `transfer_open`、`key_login_open`、`test_pay_open`、`test_pay_merchant_id`、`transfer_channel_alipay` / `_wxpay` / `_bank`（默认代付通道）、
+    `inner_transfer_open`、`invite_open`、`invite_rate_bp`、`invite_base`、`invite_cap_profit`、`invite_cap_amount`、`invite_group_rate_bp`、
+    `ps_max_rate`、`ps_merchant_receiver`、`ps_refund_on_return_fail`。
+- `site_url` 按 URL 校验：必须是带主机名的完整 `http://` / `https://` 地址，不能带用户名密码、查询参数或 `#` 片段，路径里不能有 `//`；
+  保存时去掉结尾的 `/`。**生产环境必须是 `https://`**。修改后向全体管理员发出「安全告警」通知（修改站点地址，含新旧值）。
+- `cleanup_log_days`（操作日志保留天数）下限为 90；此前保存的更小的值在读取、展示与清理任务里都按 90 执行。其它清理项的范围不变。
 - 内部项（`hidden`）不在列表里，也不能通过接口修改。
 
 `PUT /settings`：
@@ -1288,10 +1390,12 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 - 值可以是字符串、数字或布尔，按配置项的类型校验；格式不对返回 400 并指出是哪一项。未知的键返回 400。
 - 密钥类配置项只有超级管理员可以修改（否则 403）；提交空串表示不修改。
-- `super_only` 项同样只有超级管理员可以修改：普通管理员提交的值与当前值相同时忽略（便于整组保存），值不同返回 403「该配置与密钥配套使用，只有超级管理员可以修改：…」；`DELETE /settings/{key}` 同理。
+- `super_only` 项同样只有超级管理员可以修改：普通管理员提交的值与当前值相同时忽略（便于整组保存），值不同返回 403「该配置只有超级管理员可以修改：…」；`DELETE /settings/{key}` 同理。
 - 全部校验通过后一次性保存，返回最新的 `GET /settings` 结构。审计日志记录被修改的键与非密钥项的新值。
 
 `DELETE /settings/{key}`：清除该项（恢复默认值；密钥项即清空），返回 `null`。
+
+保存与清除都需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）——费率、手续费、限额、注册开关这些普通项也在其中。
 
 ### 平台密钥
 
@@ -1316,9 +1420,11 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
  "last_duration_ms": 12, "last_status": 1, "last_error": "", "next_run_at": "…", "last_status_name": "成功"}
 ```
 
-- `PUT /jobs/{name}`：`{"enabled": false, "interval_seconds": 300}`，两个字段都可选；间隔范围 5 秒 ~ 30 天。返回任务对象。
+- `PUT /jobs/{name}`（仅超管，需二次验证）：`{"enabled": false, "interval_seconds": 300}`，两个字段都可选；间隔范围 5 秒 ~ 30 天。返回任务对象。
+  停用任务等于关掉对账、补单、清理、自动结算这些保障，所以不对 `system.config` 开放。
 - `POST /jobs/{name}/run`：无请求体。把下次运行时间置为现在并唤醒调度器，由 worker 进程执行，**接口不等待执行结果**；
   返回任务对象，之后轮询 `GET /jobs` 查看 `last_run_at` / `last_status`。
+  清理类任务（`cleanup`、`messaging_clean`，会按保留期删除历史数据）只有超级管理员可以手动运行（否则 403），并需要二次验证；其它任务不变。
 
 ### GET /system/info
 
@@ -1372,6 +1478,12 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `POST /admins/{id}/kick`：返回 `{"revoked": 1}`。
 - `POST /admins/{id}/reset-totp`：返回 `null`，并吊销对方全部会话。
 - 管理员对象里的 `session_version` 是会话版本号（见 1.5 节），只读。
+- **二次验证（每次都要）**：新增、编辑、删除、重置密码、重置二次验证这五个接口的每个请求都必须带 `admin_password`（操作者本人的登录密码），
+  操作者自己开启了二次验证时还要带 `admin_totp`（本人验证器上的 6 位动态码，用过的码不能重放）；没有宽限期，协议见 [1.9 节](#19-敏感操作二次验证)。
+  例：`POST /admins` 的请求体为 `{"username": "ops_user", "password": "新管理员的密码", "admin_password": "我的密码", "admin_totp": "123456"}`。
+  `kick`（只是让对方重新登录）不需要。
+- 这五个接口的改动与审计日志在同一个事务里写入：审计写不进去，改动不生效（见 1.8 节）。
+- 新增超级管理员、把已有管理员提升为超级管理员时，向全体管理员发出「安全告警」通知。
 
 ## 19. 审计动作一览
 
@@ -1379,7 +1491,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 | 模块 | 动作 |
 | --- | --- |
-| 认证与个人 | `login`、`login_fail`、`logout`、`password.change`、`admin.totp.enable`、`admin.totp.disable`、`admin.session.revoke`、`admin.reauth.fail`（高危操作的密码确认失败，`detail.path`、`detail.fails`） |
+| 认证与个人 | `login`、`login_fail`、`logout`、`password.change`、`admin.totp.enable`、`admin.totp.disable`、`admin.session.revoke`、`admin.reauth.fail`（敏感操作二次验证失败：密码错误带 `detail.path`、`detail.fails`，动态码错误带 `detail.path`、`detail.reason = "bad_totp"`） |
 | 订单 | `order.refund`、`order.sync`、`order.renotify`、`order.freeze`、`order.unfreeze`、`order.close`、`order.channel`、`order.export`、`refund.sync`、`refund.resolve`、`refund.export`、`notify.resend_failed` |
 | 商户 | `merchant.create`、`merchant.update`、`merchant.password.admin_reset`、`merchant.key.admin_reset`、`merchant.public_key.admin_update`、`merchant.balance.adjust`、`merchant.unlock`、`merchant.kick`、`merchant.totp.admin_reset`、`merchant.impersonate`、`merchant.export`、`merchant.password.rehash_legacy`（命令行 `goepay admin rehash-legacy`，操作人为系统） |
 | 商户组、域名、邀请码 | `group.create`、`group.update`、`group.delete`、`group.rules.update`、`domain.review`、`domain.admin_add`、`domain.admin_delete`、`invite.create`、`invite.delete` |
@@ -1618,6 +1730,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 `PUT /deposits/{id}/required`：`{"required": "500.00"}`；`{"required": null}` 恢复为系统默认额度。返回保证金状态
 （同 `GET /merchants/{id}/growth` 的 `deposit`）。审计 `deposit.required.update`。
+保证金的四个写接口（额度、退还、抵扣、扣罚）需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）。
 
 `POST /deposits/{id}/{refund|offset|penalty}`：
 
@@ -1660,6 +1773,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 `PUT /merchants/{id}/inviter`：`{"inviter_id": 1000}`，`0` 表示解除。不能自己邀请自己、不能形成循环邀请（沿邀请链向上检查，422）；
 邀请人不存在 404。邀请人变化时有效期从现在重新起算、累计返利清零，已产生的返利不受影响。审计 `invite.relation.update`。
+调整邀请人决定之后的返利打给谁，需要二次验证（宽限期档，见 1.9 节）。
 
 `GET /invite-rebates`：参数 `inviter_id`、`invitee_id`、`kind`（1 订单返利 2 用户组购买返利）、`status`（0 待入账 1 已入账 2 已取消）、
 `trade_no`、`from`、`to`。分页结构另带 `summary`：`{"pending": "1.20", "settled": "30.00"}`（净额）。项：
@@ -1803,7 +1917,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | DELETE | `/sub-channels/{id}` | `subchannel.edit` | 删除（有订单用过的不能删） |
 | PUT | `/channels/{id}/features` | `channel.edit` | 通道的分账 / 子通道开关（见 22.2） |
 
-`subchannel.*` 写操作按管理员限流 120 次 / 分钟。
+`subchannel.*` 写操作按管理员限流 120 次 / 分钟，并需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）；`PUT /channels/{id}/features` 同样需要。
+编辑子通道时与支付通道适用同一条规则：验签公钥 / 证书这类「信任类输入」发生变化时，子通道里已保存的密钥必须在同一次请求里重新填写，否则 400（见第 12 节「新增与编辑」）。
 
 枚举：
 
@@ -2034,6 +2149,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 **POST /profit-share/receivers/{id}/reveal**：返回 `{"account": "1900000109", "name": "示例科技有限公司"}`，写审计。
 
+新增、编辑接收方（决定分出去的钱打给谁）与查看完整账号需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）；删除不需要。
+
 接收方的写接口按管理员限流 60 次 / 分钟。
 
 ### 22.7 分账单
@@ -2074,7 +2191,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 **GET /profit-share/orders/{share_no}**：分账单项（带 `returns`）；不存在 404。
 
-人工操作（`profitshare.operate`，限流 60 次 / 分钟，请求体 `{}`，成功时返回最新的分账单项，无论成败都写审计）：
+人工操作（`profitshare.operate`，限流 60 次 / 分钟，请求体 `{}`，成功时返回最新的分账单项，无论成败都写审计）。
+其中「立即发起」（`submit`）与「回退」（`return`）会让资金发生划转，需要二次验证（宽限期档，见 1.9 节）；查询、取消、完结、同步回退结果不需要：
 
 | 路由 | 说明 |
 | --- | --- |
@@ -2423,6 +2541,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `POST /apply-channels` `{plugin, channel_id, name, description, price, sort, group_ids, status, config}`：关联通道的插件必须是该进件插件支持的；
   `group_ids` 为空表示所有商户组可见。`PUT /apply-channels/{id}`：同上（`plugin` 不可改），未出现的字段不修改，密钥项留空或原样提交掩码 = 不修改。
 - `POST /apply-channels/{id}/status` `{enabled}`；`DELETE /apply-channels/{id}`：已有进件申请的不能删除（422）。
+- 进件渠道的新增、编辑、启停、删除需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）。编辑时与支付通道适用同一条规则：
+  地址、验签公钥这类「信任类输入」（如 `alipay_auth` 的 `auth_url`）发生变化时，已保存的密钥项必须在同一次请求里重新填写，否则 400。
 - `POST /apply-channels/{id}/action` `{action}`：渠道级插件操作（`wxpay_sp` 的 `violation_notify` 登记违规通知地址，要求站点地址为 https），返回 `{msg}`。
 
 ### 25.3 进件申请

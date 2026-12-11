@@ -67,6 +67,8 @@ const T = {
   secretSet: (mask: string) => `已设置（${mask}），留空表示不修改`,
   secretUnset: '未设置',
   secretPh: '留空表示不修改',
+  reenter: (label: string) => `修改了接口地址或验签公钥，请重新填写${label}`,
+  reenterNote: (changed: string) => `你修改了「${changed}」。为防止已保存的密钥被发往新的地址、或用新的公钥验签，保存时需要把已设置的密钥类参数重新填写一遍（可以填回原值）。`,
   limits: '限额与时段',
   limitsSub: '留空或 0 表示不限制',
   payMin: '单笔最低金额',
@@ -249,6 +251,15 @@ function Editor({ detail, onDeleted }: { detail: ChannelDetail | null; onDeleted
     setF((s) => ({ ...s, plugin: name, config: pluginDefaults(p), app_types: [], pay_type_id: choices.some((c) => c.value === s.pay_type_id) ? s.pay_type_id : (choices[0]?.value ?? '') }));
   };
 
+  // 信任类参数（接口地址、验签公钥 / 证书）有改动时，已保存的密钥必须重新填写（后端同样校验）
+  const trustChanged = detail?.config_error
+    ? []
+    : inputs.filter((i) => {
+        if (!detail?.trust_inputs?.includes(i.key)) return false;
+        const v = (f.config[i.key] ?? '').trim();
+        return v !== '' && v !== (detail.config?.[i.key] ?? '').trim();
+      });
+
   const validate = (): Record<string, string> => {
     const e: Record<string, string> = {};
     if (!f.plugin) e.plugin = T.choose(T.plugin);
@@ -261,11 +272,12 @@ function Editor({ detail, onDeleted }: { detail: ChannelDetail | null; onDeleted
     if ((f.time_start === '') !== (f.time_stop === '')) e.time_start = T.timePair;
     if (!missing) {
       for (const i of inputs) {
-        if (!i.required || !visible(i, f.config, inputs)) continue;
+        if (!visible(i, f.config, inputs)) continue;
         const v = (f.config[i.key] ?? '').trim();
         if (v) continue;
-        if (i.secret && detail?.config_set?.[i.key] && !detail.config_error) continue;
-        e[`cfg.${i.key}`] = T.required(i.label);
+        const stored = i.secret && detail?.config_set?.[i.key] === true && !detail.config_error;
+        if (stored && trustChanged.length > 0) e[`cfg.${i.key}`] = T.reenter(i.label);
+        else if (i.required && !stored) e[`cfg.${i.key}`] = T.required(i.label);
       }
     }
     return e;
@@ -468,6 +480,11 @@ function Editor({ detail, onDeleted }: { detail: ChannelDetail | null; onDeleted
               <p className="ad-hint">{T.noParams}</p>
             ) : (
               <div className="ad-form-grid">
+                {trustChanged.length > 0 && inputs.some((i) => i.secret && detail?.config_set?.[i.key]) && (
+                  <Alert tone="warning" className="ad-span-all">
+                    {T.reenterNote(trustChanged.map((i) => i.label).join('、'))}
+                  </Alert>
+                )}
                 {inputs
                   .filter((i) => visible(i, f.config, inputs))
                   .map((i) => (

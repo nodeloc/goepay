@@ -180,7 +180,8 @@ func TestAdminSessionVersion(t *testing.T) {
 	c.get("/orders").ok()
 
 	// 超管重置他人二次验证 / 密码：会话失效
-	su, suAdmin := e.super()
+	su0, suAdmin := e.super()
+	su := su0.sudo() // 管理员账号管理每次都要本人密码
 	su.post("/admins/"+id(op.ID)+"/reset-totp", nil).ok()
 	c.get("/orders").fail(http.StatusUnauthorized, 0)
 	c = e.as(op)

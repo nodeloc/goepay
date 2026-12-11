@@ -17,11 +17,11 @@ func init() {
 			Note: "开启每日自动结算后，每天从该整点（北京时间）起为达到门槛的商户生成结算单，每个商户每天最多一单"},
 		Def{Key: KeySettleAutoLastDay, Group: GroupInternal, Title: "最近一次自动结算日期", Type: TypeString, Hidden: true},
 
-		Def{Key: KeyTransferChannelAlipay, Group: GroupTransfer, Title: "支付宝代付通道 ID", Type: TypeInt, Default: "0", Min: i64(0),
+		Def{Key: KeyTransferChannelAlipay, Group: GroupTransfer, Title: "支付宝代付通道 ID", Type: TypeInt, SuperOnly: true, Default: "0", Min: i64(0),
 			Note: "未指定通道的代付（商户 API、结算打款）使用该通道；0 表示自动选择第一个支持支付宝代付的已开启通道"},
-		Def{Key: KeyTransferChannelWxpay, Group: GroupTransfer, Title: "微信代付通道 ID", Type: TypeInt, Default: "0", Min: i64(0),
+		Def{Key: KeyTransferChannelWxpay, Group: GroupTransfer, Title: "微信代付通道 ID", Type: TypeInt, SuperOnly: true, Default: "0", Min: i64(0),
 			Note: "0 表示自动选择第一个支持微信代付的已开启通道"},
-		Def{Key: KeyTransferChannelBank, Group: GroupTransfer, Title: "银行卡代付通道 ID", Type: TypeInt, Default: "0", Min: i64(0),
+		Def{Key: KeyTransferChannelBank, Group: GroupTransfer, Title: "银行卡代付通道 ID", Type: TypeInt, SuperOnly: true, Default: "0", Min: i64(0),
 			Note: "0 表示自动选择第一个支持银行卡代付的已开启通道"},
 	)
 }

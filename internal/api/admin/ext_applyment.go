@@ -62,11 +62,12 @@ func (h *handler) mountApplyments(r chi.Router) {
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(perm(model.PermApplymentOperate), h.limit("applyment", 120, time.Minute))
-		r.Post("/apply-channels", h.applyChannelCreate)
-		r.Put("/apply-channels/{id}", h.applyChannelUpdate)
-		r.Post("/apply-channels/{id}/status", h.applyChannelStatus)
+		// 进件渠道带上游凭据并关联支付通道：配置类写操作与通道一样要二次验证
+		r.With(h.reauth).Post("/apply-channels", h.applyChannelCreate)
+		r.With(h.reauth).Put("/apply-channels/{id}", h.applyChannelUpdate)
+		r.With(h.reauth).Post("/apply-channels/{id}/status", h.applyChannelStatus)
 		r.Post("/apply-channels/{id}/action", h.applyChannelAction)
-		r.Delete("/apply-channels/{id}", h.applyChannelDelete)
+		r.With(h.reauth).Delete("/apply-channels/{id}", h.applyChannelDelete)
 		r.Post("/applyments", h.applyCreate)
 		r.With(h.limit("applyment-upload", 60, time.Minute)).Post("/applyments/upload", h.applyUpload)
 		r.Put("/applyments/{id}", h.applyUpdate)
@@ -217,6 +218,21 @@ func (h *handler) applyChannelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Plugin = ""
+	if in.Config != nil {
+		// 与支付通道相同的规则：地址、验签公钥类参数有变化时，已保存的密钥必须重新填写（见 channel_trust.go）
+		cur, err := h.a.Applyment.GetChannel(r.Context(), id)
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		if v := h.a.Applyment.ViewChannel(r.Context(), cur); v.ConfigError == "" {
+			old := storedConfig{plain: v.Config, set: v.ConfigSet, masked: v.ConfigMasked}
+			if err := checkSecretReentry(v.Inputs, old, in.Config); err != nil {
+				httpx.Fail(w, r, err)
+				return
+			}
+		}
+	}
 	c, secrets, err := h.a.Applyment.UpdateChannel(r.Context(), id, in.toService())
 	if err != nil {
 		httpx.Fail(w, r, err)

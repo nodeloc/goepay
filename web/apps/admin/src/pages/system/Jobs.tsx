@@ -3,11 +3,15 @@ import { RefreshButton } from '../../components/Bits';
 import { formDialog } from '../../components/FormDialog';
 import { useAction, useGet, useInvalidate } from '../../lib/query';
 import type { Job } from '../../lib/types';
+import { useIsSuper } from '../../session';
 import './system.css';
 
 const T = {
   title: '定时任务',
-  sub: '任务由 worker 进程按间隔执行（多实例时经 Redis 锁保证只有一个实例运行）；这里可以启停、调整间隔或立即触发一次。',
+  sub: '任务由 worker 进程按间隔执行（多实例时经 Redis 锁保证只有一个实例运行）；这里可以立即触发一次。启停与调整间隔仅超级管理员可用。',
+  superOnly: '仅超级管理员可用',
+  runSuperOnly: '立即运行（清理类任务仅超级管理员）',
+  intervalSuperOnly: '调整间隔（仅超级管理员）',
   colJob: '任务',
   colEnabled: '启用',
   colInterval: '间隔',
@@ -42,8 +46,12 @@ function humanInterval(s: number): string {
   return `${s} 秒`;
 }
 
+/** 手动运行会删除历史数据的任务：仅超级管理员可触发（与后端 destructiveJobs 一致）。 */
+const DESTRUCTIVE = new Set(['cleanup', 'messaging_clean']);
+
 export default function Jobs() {
   const api = useApi();
+  const isSuper = useIsSuper();
   const invalidate = useInvalidate();
   const q = useGet<{ items: Job[] }>('/jobs', undefined, { refetchInterval: 15_000 });
   const rows = q.data?.items ?? [];
@@ -81,7 +89,7 @@ export default function Jobs() {
 
   const columns: Column<Job>[] = [
     { key: 'job', title: T.colJob, render: (r) => <TwoLine top={r.title} bottom={<span className="pa-mono">{r.name}</span>} /> },
-    { key: 'enabled', title: T.colEnabled, render: (r) => <Switch checked={r.enabled} aria-label={T.toggleLabel(r.title)} onCheckedChange={(c) => void toggle(r, c)} /> },
+    { key: 'enabled', title: T.colEnabled, render: (r) => <Switch checked={r.enabled} disabled={!isSuper} title={isSuper ? undefined : T.superOnly} aria-label={T.toggleLabel(r.title)} onCheckedChange={(c) => void toggle(r, c)} /> },
     { key: 'interval', title: T.colInterval, render: (r) => humanInterval(r.interval_seconds) },
     {
       key: 'last',
@@ -111,12 +119,12 @@ export default function Jobs() {
           items={[
             {
               key: 'run',
-              label: T.run,
+              label: DESTRUCTIVE.has(r.name) && !isSuper ? T.runSuperOnly : T.run,
               icon: 'bolt',
-              disabled: !r.enabled,
+              disabled: !r.enabled || (DESTRUCTIVE.has(r.name) && !isSuper),
               onSelect: () => void confirm({ title: T.runTitle(r.title), content: T.runDesc, confirmText: T.run }).then((ok) => ok && void run(r)),
             },
-            { key: 'interval', label: T.interval, icon: 'clock', onSelect: () => editInterval(r) },
+            { key: 'interval', label: isSuper ? T.interval : T.intervalSuperOnly, icon: 'clock', disabled: !isSuper, onSelect: () => editInterval(r) },
           ]}
         />
       ),

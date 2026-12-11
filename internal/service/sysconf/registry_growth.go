@@ -57,7 +57,7 @@ const (
 func init() {
 	Register(
 		// ---------------------------------------------------------------- 站内转账
-		Def{Key: KeyInnerTransferOpen, Group: GroupInnerTransfer, Title: "开放站内转账", Type: TypeBool, Default: "0",
+		Def{Key: KeyInnerTransferOpen, Group: GroupInnerTransfer, Title: "开放站内转账", Type: TypeBool, SuperOnly: true, Default: "0",
 			Note: "开启后商户之间可以用余额互转；转账需二次验证登录密码"},
 		Def{Key: KeyInnerTransferMin, Group: GroupInnerTransfer, Title: "单笔最小金额", Type: TypeAmount, Default: "1.00"},
 		Def{Key: KeyInnerTransferMax, Group: GroupInnerTransfer, Title: "单笔最大金额", Type: TypeAmount, Default: "0.00", Note: "0 表示不限"},
@@ -84,21 +84,21 @@ func init() {
 			Note: "开启后，保证金未缴足的商户的结算与代付开关会被系统自动关闭，缴足后自动恢复（约 1 分钟内生效）"},
 
 		// ---------------------------------------------------------------- 邀请返利
-		Def{Key: KeyInviteOpen, Group: GroupInvite, Title: "启用邀请返利", Type: TypeBool, Default: "0",
+		Def{Key: KeyInviteOpen, Group: GroupInvite, Title: "启用邀请返利", Type: TypeBool, SuperOnly: true, Default: "0",
 			Note: "关闭时仍会记录邀请关系，但不产生新的返利"},
-		Def{Key: KeyInviteRateBP, Group: GroupInvite, Title: "订单返利比例（%）", Type: TypeBP, Default: "0.00",
+		Def{Key: KeyInviteRateBP, Group: GroupInvite, Title: "订单返利比例（%）", Type: TypeBP, SuperOnly: true, Default: "0.00",
 			Note: "被邀请商户的订单入账后，按「返利基数 × 比例」给邀请人记返利"},
-		Def{Key: KeyInviteBase, Group: GroupInvite, Title: "返利基数", Type: TypeSelect, Default: InviteBaseProfit,
+		Def{Key: KeyInviteBase, Group: GroupInvite, Title: "返利基数", Type: TypeSelect, SuperOnly: true, Default: InviteBaseProfit,
 			Options: []Option{{InviteBaseProfit, "平台利润"}, {InviteBaseFee, "平台手续费（买家实付 − 商户实收）"}, {InviteBaseAmount, "订单金额"}}},
-		Def{Key: KeyInviteCapProfit, Group: GroupInvite, Title: "单笔返利不超过平台利润", Type: TypeBool, Default: "1",
+		Def{Key: KeyInviteCapProfit, Group: GroupInvite, Title: "单笔返利不超过平台利润", Type: TypeBool, SuperOnly: true, Default: "1",
 			Note: "开启后，单笔返利最多等于该订单的平台利润，利润不为正的订单不返利"},
 		Def{Key: KeyInviteValidDays, Group: GroupInvite, Title: "返利有效期（天）", Type: TypeInt, Default: "0", Min: i64(0), Max: i64(36500),
 			Note: "从建立邀请关系起算，超过后该商户的订单不再返利；0 表示长期有效"},
-		Def{Key: KeyInviteCapAmount, Group: GroupInvite, Title: "单个被邀请商户累计返利上限", Type: TypeAmount, Default: "0.00", Note: "0 表示不封顶"},
+		Def{Key: KeyInviteCapAmount, Group: GroupInvite, Title: "单个被邀请商户累计返利上限", Type: TypeAmount, SuperOnly: true, Default: "0.00", Note: "0 表示不封顶"},
 		Def{Key: KeyInviteSettleDays, Group: GroupInvite, Title: "返利入账延迟（天）", Type: TypeInt, Default: "7", Min: i64(InviteSettleMinDays), Max: i64(365),
 			Note: "返利先记为「待入账」，到期后才计入邀请人余额；期间订单退款的部分直接扣减。至少 1 天，建议不短于订单的常见退款周期：" +
 				"入账后才发生的退款只能从邀请人余额扣回，余额不足的部分会成为欠款并记风控事件"},
-		Def{Key: KeyInviteGroupRateBP, Group: GroupInvite, Title: "用户组购买返利比例（%）", Type: TypeBP, Default: "0.00",
+		Def{Key: KeyInviteGroupRateBP, Group: GroupInvite, Title: "用户组购买返利比例（%）", Type: TypeBP, SuperOnly: true, Default: "0.00",
 			Note: "被邀请商户用余额购买用户组时，按实付金额给邀请人返利；0 表示不返"},
 		Def{Key: KeyInviteCodeQuota, Group: GroupInvite, Title: "商户可持有的邀请码数量", Type: TypeInt, Default: "0", Min: i64(0), Max: i64(100),
 			Note: "「注册需要邀请码」开启时，商户可自行生成的未使用邀请码上限；0 表示只能由后台发放"},

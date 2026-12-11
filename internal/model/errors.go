@@ -43,6 +43,8 @@ const (
 	CodeLoginLocked         = 1003 // 登录被临时锁定
 	CodeOrderPaid           = 1004 // 订单已支付
 	CodeCSRF                = 1005 // CSRF 令牌缺失或不匹配（HTTP 403）：前端应重新取会话拿新令牌后重试一次
+	CodeReauthRequired      = 1006 // 管理后台敏感操作需要二次验证（HTTP 403）：请求体带上 admin_password（及 admin_totp）后重试
+	CodeReauthFailed        = 1007 // 管理后台二次验证未通过（HTTP 422）：登录密码或动态验证码不正确
 	CodeNotImplemented      = 1999 // 功能尚未实现
 )
 
@@ -127,3 +129,10 @@ func ErrMsg(err error, fallback string) string {
 	}
 	return fallback
 }
+
+// 管理后台敏感操作的二次验证（见 docs/CONSOLE_API_ADMIN.md 1.9 节）。
+// 业务码不能与交易核心的 1101–1105、账户服务的 1101–1103 等重叠：前端只凭 CodeReauthRequired 决定是否弹密码框。
+var (
+	ErrReauthRequired = &BizError{Code: CodeReauthRequired, Msg: "该操作需要验证你的登录密码", HTTPStatus: http.StatusForbidden}
+	ErrReauthFailed   = &BizError{Code: CodeReauthFailed, Msg: "登录密码不正确", HTTPStatus: http.StatusUnprocessableEntity}
+)

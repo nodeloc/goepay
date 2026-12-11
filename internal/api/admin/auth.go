@@ -82,6 +82,8 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.a.Auth.SetCookie(w, auth.KindAdmin, token)
+	// 刚用密码（及动态码）登录：视为已通过二次验证，开始一段宽限期（见 reauth.go）
+	h.markReauth(r.Context(), token, sess)
 	data, err := h.sessionData(r, sess)
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -97,6 +99,7 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 		if sess, err := h.a.Auth.GetSession(r.Context(), auth.KindAdmin, token); err == nil {
 			h.a.Auth.AuditAs(r.Context(), model.ActorAdmin, sess.SubjectID, httpx.ClientIP(r), auth.ActionLogout, sess.Name, nil)
 		}
+		h.clearReauth(r.Context(), token)
 	}
 	h.a.Auth.Logout(w, r, auth.KindAdmin)
 	httpx.OK(w, nil)
@@ -135,7 +138,8 @@ func (h *handler) changePassword(w http.ResponseWriter, r *http.Request) {
 
 // verifyMyPassword 二次验证当前管理员的登录密码（敏感操作前调用）。
 // 失败计入登录限速（账号维度为 "reauth:<管理员 ID>"，与登录同一套阶梯锁定），锁定期间返回 429；
-// 密码错误返回 422（不用 401，以免前端当作会话失效）。
+// 密码未填或错误返回 422 + 业务码 model.CodeReauthFailed（不用 401，以免前端当作会话失效）。
+// 校验通过后本会话进入二次验证宽限期（见 reauth.go）。
 func (h *handler) verifyMyPassword(r *http.Request, password string) (*model.AdminUser, error) {
 	ctx := r.Context()
 	sess := me(r)
@@ -148,7 +152,7 @@ func (h *handler) verifyMyPassword(r *http.Request, password string) (*model.Adm
 		return nil, notFound(err, "管理员不存在")
 	}
 	if password == "" {
-		return nil, model.Rejected("请输入你的登录密码")
+		return nil, model.ErrReauthFailed.WithMsg("请输入你的登录密码")
 	}
 	if ok, _ := auth.VerifyPassword(admin.PasswordHash, password, ""); !ok {
 		res, ferr := h.a.Auth.LoginFailed(ctx, auth.KindAdmin, acct, ip)
@@ -159,11 +163,12 @@ func (h *handler) verifyMyPassword(r *http.Request, password string) (*model.Adm
 		if res.LockedFor > 0 {
 			return nil, model.ErrLoginLocked.WithMsg("密码错误次数过多，请 %d 分钟后再试", max(1, int(res.LockedFor/time.Minute)))
 		}
-		return nil, model.Rejected("登录密码不正确")
+		return nil, model.ErrReauthFailed
 	}
 	if err := h.a.Auth.LoginSucceededFrom(ctx, auth.KindAdmin, acct, ip); err != nil {
 		h.a.Logger.Warn("admin: 清除二次验证失败次数出错", "admin_id", admin.ID, "err", err)
 	}
+	h.markReauth(ctx, auth.TokenFromRequest(r, auth.KindAdmin), sess)
 	return admin, nil
 }
 

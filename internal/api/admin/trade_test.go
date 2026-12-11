@@ -453,7 +453,7 @@ func TestMerchantSecrets(t *testing.T) {
 	if got := c.put(base+"/public-key", with("public_key", pub)).ok().str("public_key"); got == "" || e.merchant(m.ID).PublicKey != got {
 		t.Fatal("公钥未保存")
 	}
-	c.put(base, map[string]any{"key_type": model.KeyTypeRSAOnly}).ok()
+	c.put(base, with("key_type", model.KeyTypeRSAOnly)).ok() // 签名方式属于商户安全设置：要带本人密码
 	c.put(base+"/public-key", with("public_key", "")).fail(http.StatusUnprocessableEntity, 0)
 
 	// 解锁、踢下线、关闭二次验证
