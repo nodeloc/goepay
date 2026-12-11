@@ -269,9 +269,9 @@ func (m *MemoryMailer) LastTo(to string) (Message, bool) {
 	return Message{}, false
 }
 
-var sixDigits = regexp.MustCompile(`\b\d{6}\b`)
+var sixDigits = regexp.MustCompile(`\b\d{6,8}\b`)
 
-// LastCode 从发给 to 的最近一封邮件的纯文本正文里取出 6 位验证码；没有则返回空串。
+// LastCode 从发给 to 的最近一封邮件的纯文本正文里取出验证码（6~8 位数字）；没有则返回空串。
 func (m *MemoryMailer) LastCode(to string) string {
 	msg, ok := m.LastTo(to)
 	if !ok {

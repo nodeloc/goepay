@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
+	"time"
 
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
-	"github.com/nodeloc/goepay/internal/store"
 )
 
 // 邮件模板。HTML 版用 html/template 渲染（变量自动转义），另附等价的纯文本版以兼容只显示文本的客户端。
@@ -53,16 +53,31 @@ const mailWelcomeBody = `{{define "body"}}
 const mailPasswordResetBody = `{{define "body"}}
 <p style="margin:0 0 12px 0;">你好，</p>
 <p style="margin:0 0 16px 0;">商户号 <strong>{{.MerchantID}}</strong> 的登录密码已于 {{.Time}} 重置，所有已登录的设备都已退出，需要使用新密码重新登录。</p>
-<p style="margin:0 0 16px 0;">以下登录方式与凭据<strong>不会</strong>随密码重置而失效，请登录商户中心逐项核对：</p>
+{{if .Reclaimed}}<p style="margin:0 0 16px 0;">这个账号的邮箱此前<strong>从未验证过</strong>，本次是第一次确认邮箱属于你。为防止他人曾用你的邮箱注册并留下登录方式，系统已同时：</p>
+<ul style="margin:0 0 16px 0;padding-left:20px;">
+<li>解除全部第三方登录绑定与手机号</li>
+<li>关闭二次验证与「密钥登录」</li>
+<li><strong>重置接口密钥</strong>并清除商户 RSA 公钥：如果你的系统已经接入收款，请在「开发设置」中查看新密钥并更新</li>
+</ul>
+<p style="margin:0 0 16px 0;">结算账户、通知接收地址、授权域名等设置没有改动，请登录后逐项核对。</p>
+{{else}}<p style="margin:0 0 16px 0;">以下登录方式与凭据<strong>不会</strong>随密码重置而失效，请登录商户中心逐项核对：</p>
 <ul style="margin:0 0 16px 0;padding-left:20px;">
 {{range .Bindings}}<li>已绑定的第三方登录：{{.}}（不认识请在「账号安全」中解绑）</li>
 {{else}}<li>当前没有绑定第三方登录</li>
 {{end}}<li>接口密钥{{if .KeyLogin}}（已开启「密钥登录」，接口密钥可直接登录商户中心）{{end}}：如怀疑泄露，请在「开发设置」中重置</li>
-</ul>
+</ul>{{end}}
 <p style="margin:0;color:#8a94a3;">如果这不是你本人的操作，说明你的邮箱可能已被他人使用：请立即再次重置密码、检查邮箱安全，并联系平台处理。</p>
 {{end}}`
 
+const mailResetBlockedBody = `{{define "body"}}
+<p style="margin:0 0 12px 0;">你好，</p>
+<p style="margin:0 0 16px 0;">有人在尝试找回商户号 <strong>{{.MerchantID}}</strong> 的登录密码时，连续多次输错验证码。为保护账号安全，该账号的「找回密码」已于 {{.Time}} 起暂停 {{.Hours}} 小时。</p>
+<p style="margin:0 0 16px 0;">你的密码<strong>没有</strong>被修改，现有的登录不受影响。</p>
+<p style="margin:0;color:#8a94a3;">如果是你本人在操作，请在暂停结束后重新获取验证码；急需找回密码可以联系平台处理。如果不是你本人，无需任何操作——但请不要把收到的验证码告诉任何人。</p>
+{{end}}`
+
 var (
+	tplResetBlocked  = template.Must(template.Must(template.New("layout").Parse(mailLayout)).Parse(mailResetBlockedBody))
 	tplCode          = template.Must(template.Must(template.New("layout").Parse(mailLayout)).Parse(mailCodeBody))
 	tplWelcome       = template.Must(template.Must(template.New("layout").Parse(mailLayout)).Parse(mailWelcomeBody))
 	tplPasswordReset = template.Must(template.Must(template.New("layout").Parse(mailLayout)).Parse(mailPasswordResetBody))
@@ -83,6 +98,8 @@ type mailData struct {
 	Time       string
 	Bindings   []string // 密码已重置邮件：仍然有效的第三方登录绑定
 	KeyLogin   bool     // 密码已重置邮件：是否开启了密钥登录
+	Reclaimed  bool     // 密码已重置邮件：本次同时收回了账号（清除旧的登录方式与凭据）
+	Hours      int      // 找回密码暂停提醒：暂停时长
 }
 
 func (s *Service) mailBase(ctx context.Context, subject string) mailData {
@@ -154,24 +171,28 @@ func identityName(provider string) string {
 	return ""
 }
 
+// resetBlockedMail 生成「找回密码已暂停」提醒邮件。
+func (s *Service) resetBlockedMail(ctx context.Context, merchantID int64) (Message, error) {
+	d := s.mailBase(ctx, "找回密码已暂停")
+	d.MerchantID = merchantID
+	d.Time = s.d.Now().In(model.Location).Format("2006-01-02 15:04")
+	d.Hours = int(codeLockFor / time.Hour)
+	text := fmt.Sprintf("你好，\n\n有人在尝试找回商户号 %d 的登录密码时，连续多次输错验证码。为保护账号安全，该账号的「找回密码」已于 %s 起暂停 %d 小时。\n你的密码没有被修改，现有的登录不受影响。\n如果不是你本人在操作，无需任何操作，但请不要把收到的验证码告诉任何人。\n\n%s",
+		merchantID, d.Time, d.Hours, d.Site)
+	return render(tplResetBlocked, d, text)
+}
+
 // passwordResetMail 生成「密码已重置」通知邮件。
-func (s *Service) passwordResetMail(ctx context.Context, merchantID int64) (Message, error) {
+func (s *Service) passwordResetMail(ctx context.Context, merchantID int64, res *ResetResult) (Message, error) {
 	d := s.mailBase(ctx, "登录密码已重置")
 	d.MerchantID = merchantID
 	d.Time = s.d.Now().In(model.Location).Format("2006-01-02 15:04")
 	// 第三方登录绑定与接口密钥不随密码重置失效：在通知里列出，提醒本人核对（短暂拿到过密码的人可能事先绑定或抄走）
-	if ids, err := store.IdentitiesOfMerchant(ctx, s.d.Pool, merchantID); err == nil {
-		for _, id := range ids {
-			if name := identityName(id.Provider); name != "" {
-				if id.Nickname != "" {
-					name += "（" + id.Nickname + "）"
-				}
-				d.Bindings = append(d.Bindings, name)
-			}
-		}
-	}
-	if m, err := s.getMerchant(ctx, merchantID); err == nil {
-		d.KeyLogin = m.KeyLogin
+	d.Bindings, d.KeyLogin, d.Reclaimed = res.Bindings, res.KeyLogin, res.Reclaimed
+	if d.Reclaimed {
+		text := fmt.Sprintf("你好，\n\n商户号 %d 的登录密码已于 %s 重置，所有已登录的设备都已退出。\n这个账号的邮箱此前从未验证过，本次是第一次确认邮箱属于你。为防止他人曾用你的邮箱注册并留下登录方式，系统已同时：\n- 解除全部第三方登录绑定与手机号\n- 关闭二次验证与「密钥登录」\n- 重置接口密钥并清除商户 RSA 公钥（已接入收款的系统请在「开发设置」中查看新密钥并更新）\n结算账户、通知接收地址、授权域名等设置没有改动，请登录后逐项核对。\n\n%s",
+			merchantID, d.Time, d.Site)
+		return render(tplPasswordReset, d, text)
 	}
 	binds := "当前没有绑定第三方登录"
 	if len(d.Bindings) > 0 {

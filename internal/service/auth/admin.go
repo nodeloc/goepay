@@ -37,12 +37,19 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 	if len(username) > 64 || len(in.Password) > 256 {
 		return "", nil, errBadCredentials
 	}
-	if err := s.CheckLogin(ctx, KindAdmin, username, in.IP); err != nil {
+	// 限速对象：客户端提交的用户名只落在「登录」用途里（见 throttle.go），碰不到二次验证等其它用途的计数。
+	// 不可能是用户名的串（含冒号、空白、控制字符等）不按账号计数，只按来源计数。
+	sub := LoginSubject(KindAdmin, username)
+	shapeOK := loginNameOK(username)
+	if !shapeOK {
+		sub = SourceOnlySubject(KindAdmin)
+	}
+	if err := s.Check(ctx, sub, in.IP); err != nil {
 		return "", nil, err
 	}
 
 	fail := func(adminID int64, reason string) error {
-		res, ferr := s.LoginFailed(ctx, KindAdmin, username, in.IP)
+		res, ferr := s.Failed(ctx, sub, in.IP)
 		if ferr != nil {
 			s.d.Logger.ErrorContext(ctx, "auth: 登记登录失败出错", "err", ferr)
 		}
@@ -53,15 +60,22 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 		return errBadCredentials
 	}
 
+	if !shapeOK {
+		DummyVerifyContext(ctx, in.Password)
+		return "", nil, fail(0, "bad_account")
+	}
 	admin, err := store.AdminGetByUsername(ctx, s.d.Pool, username)
 	if errors.Is(err, store.ErrNotFound) {
-		DummyVerify(in.Password)
+		DummyVerifyContext(ctx, in.Password)
 		return "", nil, fail(0, "no_such_user")
 	}
 	if err != nil {
 		return "", nil, fmt.Errorf("auth: 查询管理员失败：%w", err)
 	}
-	ok, rehash := VerifyPassword(admin.PasswordHash, in.Password, "")
+	ok, rehash, err := VerifyPasswordContext(ctx, admin.PasswordHash, in.Password, "")
+	if err != nil {
+		return "", nil, err
+	}
 	if !ok {
 		return "", nil, fail(admin.ID, "bad_password")
 	}
@@ -78,7 +92,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 			return "", nil, TOTPLockedErr(d)
 		}
 		if !s.TOTPVerifySealed(ctx, KindAdmin, admin.ID, admin.TOTPSecret, in.TOTPCode) {
-			res, _ := s.LoginFailed(ctx, KindAdmin, username, in.IP)
+			res, _ := s.Failed(ctx, sub, in.IP)
 			s.AuditAs(ctx, model.ActorAdmin, admin.ID, in.IP, ActionLoginFail, username, map[string]any{"reason": "bad_totp", "fails": res.Fails})
 			if d := s.TOTPLocked(ctx, KindAdmin, admin.ID); d > 0 {
 				return "", nil, TOTPLockedErr(d)
@@ -90,7 +104,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 		}
 	}
 
-	if err := s.LoginSucceededFrom(ctx, KindAdmin, username, in.IP); err != nil {
+	if err := s.Succeeded(ctx, sub, in.IP); err != nil {
 		s.d.Logger.WarnContext(ctx, "auth: 清除登录失败计数出错", "err", err)
 	}
 	if rehash {
@@ -112,6 +126,17 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 	}
 	s.AuditAs(ctx, model.ActorAdmin, admin.ID, in.IP, ActionLogin, username, nil)
 	return token, sess, nil
+}
+
+// loginNameOK 判断一个串是否可能是登录名：可见 ASCII，且不含冒号与空白。
+// 用户名规则是 3~32 位字母、数字或 _ . -，这里放宽一些以兼容历史数据，只排除明显不可能的输入。
+func loginNameOK(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c <= ' ' || c >= 0x7f || c == ':' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // AdminSetPassword 设置管理员口令并让其全部会话失效（CLI 重置、后台改密共用）：

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/service/account"
@@ -48,11 +49,16 @@ func TestRehashLegacyPasswords(t *testing.T) {
 	}
 }
 
-// 回归（安全审查 M-3）：分布式爆破同一商户账号（每个来源只试 2 次），累计 20 次后账号锁定：
-// 锁定期间即使从新来源输入正确口令也拒绝，提示与其它锁定相同。修复前账号维度只做延迟，永不锁定。
+// 回归（安全审查 M-3 / D1）：分布式爆破同一商户账号（每个来源只试 2 次），累计 20 次后账号进入「受攻击」状态：
+// 在这个账号上失败过的来源即使换成正确口令也被拒绝（提示与其它锁定相同）；而账号主人常用的来源（此前登录成功过）
+// 不受影响——陌生人不能把账号主人锁在门外。管理员解锁后恢复。
 func TestMerchantAccountHardLock(t *testing.T) {
 	e := setup(t)
 	m := e.merchantWithPassword()
+	const owner = "192.0.2.31"
+	if _, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: testPassword, IP: owner}); err != nil {
+		t.Fatal(err)
+	}
 	// 前两次走完整的登录流程；其余直接登记失败（完整流程在第 10 次之后有渐进延迟，测试太慢）
 	for i := 0; i < 20; i++ {
 		ip := "203.0.113." + strconv.Itoa(20+i/2)
@@ -60,17 +66,53 @@ func TestMerchantAccountHardLock(t *testing.T) {
 			_, _ = e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: "wrong-password", IP: ip})
 			continue
 		}
-		_, _ = e.a.Auth.LoginFailed(e.ctx, auth.KindMerchant, *m.Email, ip)
+		_, _ = e.a.Auth.Failed(e.ctx, auth.LoginSubject(auth.KindMerchant, *m.Email), ip)
 	}
-	_, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: testPassword, IP: "192.0.2.31"})
+	_, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: testPassword, IP: "203.0.113.20"})
 	if be, ok := model.AsBizError(err); !ok || be.Code != model.CodeLoginLocked || !strings.Contains(be.Msg, "登录失败次数过多") {
-		t.Fatalf("账号锁定期间正确口令也应被拒：%v", err)
+		t.Fatalf("账号受攻击期间，失败过的来源即使口令正确也应被拒：%v", err)
+	}
+	start := time.Now()
+	if _, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: testPassword, IP: owner}); err != nil {
+		t.Fatalf("账号主人从常用来源应能登录：%v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("常用来源不应被渐进延迟拖慢：%s", d)
 	}
 	// 管理员解锁后恢复
 	if err := e.a.Auth.Unlock(e.ctx, auth.KindMerchant, *m.Email); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: testPassword, IP: "192.0.2.31"}); err != nil {
+	if _, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: testPassword, IP: "203.0.113.20"}); err != nil {
 		t.Fatalf("解锁后应能登录：%v", err)
+	}
+}
+
+// 回归（安全审查 D1）：登录接口的「账号」是任意字符串。修复前登录与二次验证共用一个计数命名空间，
+// 陌生人用 reauth:<商户号> / pid:<商户号> / wechat:<商户号> 当账号反复登录失败，就能把该商户的二次验证、密钥登录、
+// 快捷登录锁住。修复后这类登录名只按来源计数，各用途的计数互不相干。
+func TestLoginAccountCannotLockOtherScopes(t *testing.T) {
+	e := setup(t)
+	m := e.merchantWithPassword()
+	id := strconv.FormatInt(m.ID, 10)
+	for i := 0; i < 12; i++ {
+		ip := "203.0.113." + strconv.Itoa(60+i) // 每个来源一次，避免来源自身被锁后请求到不了计数逻辑
+		for _, acct := range []string{"reauth:" + id, "pid:" + id, "wechat:" + id, "alipay:" + id} {
+			if _, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: acct, Password: "wrong-password", IP: ip}); err == nil {
+				t.Fatalf("登录名 %q 不应登录成功", acct)
+			}
+		}
+	}
+	// 二次验证、密钥登录、快捷登录各自的计数没有被动过
+	for _, sub := range []auth.Subject{
+		auth.ReauthSubject(auth.KindMerchant, m.ID), auth.KeySubject(auth.KindMerchant, m.ID),
+		auth.OAuthSubject(auth.KindMerchant, "wechat", m.ID),
+	} {
+		if err := e.a.Auth.Check(e.ctx, sub, "192.0.2.50"); err != nil {
+			t.Fatalf("%+v 不应被陌生人的登录失败锁住：%v", sub, err)
+		}
+	}
+	if err := e.a.Account.Reauth(e.ctx, m.ID, testPassword, "192.0.2.50"); err != nil {
+		t.Fatalf("二次验证不应被陌生人锁住：%v", err)
 	}
 }

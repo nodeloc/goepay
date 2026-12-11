@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -74,7 +75,7 @@ func (s *Service) PublicConfig(ctx context.Context) RegisterConfig {
 		SiteName:       c.GetString(ctx, sysconf.KeySiteName),
 		RegOpen:        c.GetBool(ctx, sysconf.KeyRegOpen),
 		InviteRequired: c.GetBool(ctx, sysconf.KeyRegInviteRequired),
-		EmailVerify:    c.GetBool(ctx, sysconf.KeyRegEmailVerify),
+		EmailVerify:    s.emailVerifyRequired(ctx),
 		NeedReview:     c.GetBool(ctx, sysconf.KeyRegNeedReview),
 		KeyLoginOpen:   c.GetBool(ctx, sysconf.KeyKeyLoginOpen),
 		MailReady:      s.MailReady(ctx),
@@ -86,6 +87,17 @@ func (s *Service) PublicConfig(ctx context.Context) RegisterConfig {
 		OAuthAlipay:      c.GetBool(ctx, sysconf.KeyOAuthAlipayOpen) && c.GetString(ctx, sysconf.KeyOAuthAlipayAppID) != "",
 		OAuthUnboundMode: unbound,
 	}
+}
+
+// emailVerifyRequired 返回邮箱注册是否需要邮箱验证码。
+//
+// 管理员在系统设置里明确设置过「注册需要邮箱验证码」时以设置为准；从未设置过时，配置了 SMTP 即视为开启
+// （不验证邮箱归属就能注册，等于允许任何人抢注别人的邮箱），没有配置 SMTP 则为关闭（发不出验证码）。
+func (s *Service) emailVerifyRequired(ctx context.Context) bool {
+	if s.d.Conf.IsSet(ctx, sysconf.KeyRegEmailVerify) {
+		return s.d.Conf.GetBool(ctx, sysconf.KeyRegEmailVerify)
+	}
+	return s.smtpConfig(ctx).Configured()
 }
 
 // RegisterInput 是注册入参。
@@ -163,16 +175,18 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*model.Mercha
 			return nil, err
 		}
 	}
+	emailVerified := false
 	switch {
 	case phone != "":
 		// 手机号注册始终要求短信验证码：它同时证明了号码归属
 		if err := s.verifySMSCode(ctx, SceneRegister, phone, in.SMSCode); err != nil {
 			return nil, err
 		}
-	case email != "" && conf.GetBool(ctx, sysconf.KeyRegEmailVerify):
+	case email != "" && s.emailVerifyRequired(ctx):
 		if err := s.verifyCode(ctx, SceneRegister, email, strings.TrimSpace(in.EmailCode)); err != nil {
 			return nil, err
 		}
+		emailVerified = true
 	}
 
 	hash, err := auth.HashPassword(in.Password)
@@ -217,6 +231,8 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*model.Mercha
 	switch {
 	case email != "":
 		m.Email = &email
+		// 没有验证过邮箱归属：记下来，验证之前限制绑定其它登录方式，邮箱主人找回密码时收回账号（见 ResetPassword）
+		m.EmailUnverified = !emailVerified
 	case phone != "":
 		m.Phone, method = &phone, "phone"
 	default:
@@ -287,36 +303,72 @@ type ResetPasswordInput struct {
 	SMSCode string // 发往 Phone 的短信验证码（scene=reset）
 }
 
+// ResetResult 是找回密码成功后的结果：告诉刚证明了邮箱 / 手机号归属的人，这个账号上还有哪些登录方式仍然有效。
+type ResetResult struct {
+	MerchantID int64
+	Bindings   []string // 仍然绑定着的第三方登录（展示名，如「微信（昵称）」）
+	KeyLogin   bool     // 是否仍开启「商户 ID + 密钥」登录
+	Reclaimed  bool     // 本次是「收回账号」：邮箱此前从未验证过，已清除旧的登录方式与凭据（见 ResetPassword）
+}
+
+// ActionReclaim 是「邮箱主人收回未验证账号」的审计动作名。
+const ActionReclaim = "merchant.account.reclaim"
+
 // ResetPassword 通过邮箱验证码重置登录密码，成功后吊销该商户的全部会话并清除登录锁定。
 // 邮箱未注册与验证码错误返回同一错误，不泄露账号是否存在。二次验证（TOTP）设置不受影响。
 //
 // 填写 Phone 时改用短信验证码找回：只对已通过短信验证的手机号生效，其余情况同样表现为「验证码错误」。
+//
+// 验证码校验失败同时计入该账号的登录失败限速（与输错密码一样对待）；失败次数跨验证码累计，
+// 24 小时内错 10 次后暂停该邮箱 / 手机号的找回密码 24 小时，并发邮件提醒账号主人。
+//
+// 收回账号：账号的邮箱从未验证过归属（注册时系统没有要求邮箱验证码）时，第一次用邮箱验证码找回密码
+// 就是第一次证明「邮箱是我的」。此前这个账号可能是别人用这个邮箱抢注的，因此除了重置密码之外，同一事务内还会：
+// 解除全部第三方登录绑定与手机号、关闭二次验证（TOTP）与密钥登录、重置接口密钥并清除商户 RSA 公钥，
+// 然后把邮箱标记为已验证。结算账户、通知接收地址、授权域名等业务设置不动，通知邮件里提醒本人核对。
 func (s *Service) ResetPassword(ctx context.Context, in ResetPasswordInput) error {
+	_, err := s.ResetPasswordResult(ctx, in)
+	return err
+}
+
+// ResetPasswordResult 与 ResetPassword 相同，另外返回 ResetResult。
+func (s *Service) ResetPasswordResult(ctx context.Context, in ResetPasswordInput) (*ResetResult, error) {
 	var m *model.Merchant
 	var email string
+	byEmail := false
+	// feed 把验证码校验失败计入登录限速：猜找回密码的验证码与猜密码是一回事
+	feed := func(acct string, err error) error {
+		if be, ok := model.AsBizError(err); ok && be.Code == CodeBadCode {
+			if _, ferr := s.d.Auth.Failed(ctx, loginSubject(acct), in.IP); ferr != nil {
+				s.d.Logger.ErrorContext(ctx, "account: 登记找回密码失败出错", "err", ferr)
+			}
+			s.audit(ctx, 0, in.IP, auth.ActionLoginFail, acct, map[string]any{"reason": "bad_reset_code"})
+		}
+		return err
+	}
 	if strings.TrimSpace(in.Phone) != "" {
 		if strings.TrimSpace(in.Email) != "" {
-			return model.BadRequest("邮箱与手机号请只填写一项")
+			return nil, model.BadRequest("邮箱与手机号请只填写一项")
 		}
 		phone, err := NormalizeMobile(in.Phone)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := auth.ValidatePassword(in.Password); err != nil {
-			return err
+			return nil, err
 		}
 		if err := s.verifySMSCode(ctx, SceneReset, phone, in.SMSCode); err != nil {
-			return err
+			return nil, feed(phone, err)
 		}
 		id, err := store.IdentityPhoneMerchant(ctx, s.d.Pool, phone)
 		if errors.Is(err, store.ErrNotFound) {
-			return errBadSMSCode
+			return nil, errBadSMSCode
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if m, err = s.getMerchant(ctx, id); err != nil {
-			return errBadSMSCode
+			return nil, errBadSMSCode
 		}
 		if m.Email != nil {
 			email = *m.Email
@@ -324,46 +376,162 @@ func (s *Service) ResetPassword(ctx context.Context, in ResetPasswordInput) erro
 	} else {
 		var err error
 		if email, err = NormalizeEmail(in.Email); err != nil {
-			return err
+			return nil, err
 		}
 		if err := auth.ValidatePassword(in.Password); err != nil {
-			return err
+			return nil, err
 		}
-		if err := s.verifyCode(ctx, SceneReset, email, strings.TrimSpace(in.EmailCode)); err != nil {
-			return err
+		onLock := func() { s.notifyResetBlocked(ctx, email, "") }
+		if err := s.verifyCodeAs(ctx, SceneReset, email, strings.TrimSpace(in.EmailCode), errBadCode, onLock); err != nil {
+			return nil, feed(email, err)
 		}
 		m, err = store.MerchantGetByEmail(ctx, s.d.Pool, email)
 		if errors.Is(err, store.ErrNotFound) {
-			return errBadCode
+			return nil, errBadCode
 		}
 		if err != nil {
-			return err
+			return nil, err
+		}
+		byEmail = true
+	}
+	hash, err := auth.HashPasswordContext(ctx, in.Password)
+	if err != nil {
+		return nil, err
+	}
+	res := &ResetResult{MerchantID: m.ID}
+	fields := store.Fields{"password_hash": hash}
+	if byEmail && m.EmailUnverified {
+		// 收回账号：清除此前留下的登录方式与凭据（见函数注释）
+		key, err := GenerateAPIKey()
+		if err != nil {
+			return nil, err
+		}
+		sealed, err := s.d.Secret.Seal(key)
+		if err != nil {
+			return nil, err
+		}
+		res.Reclaimed = true
+		fields = store.Fields{
+			"password_hash": hash, "email_unverified": false,
+			"totp_secret": nil, "totp_enabled": false,
+			"key_login": false, "api_key": sealed, "public_key": "", "key_type": model.KeyTypeAny,
+			"phone": nil,
 		}
 	}
-	hash, err := auth.HashPassword(in.Password)
+	var dropped int64
+	err = db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
+		if _, err := store.MerchantUpdate(ctx, tx, m.ID, fields); err != nil {
+			return err
+		}
+		if res.Reclaimed {
+			var derr error
+			dropped, derr = store.IdentityDeleteAll(ctx, tx, m.ID)
+			return derr
+		}
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	if _, err := store.MerchantUpdate(ctx, s.d.Pool, m.ID, store.Fields{"password_hash": hash}); err != nil {
-		return fmt.Errorf("account: 保存新密码失败：%w", err)
+		return nil, fmt.Errorf("account: 保存新密码失败：%w", err)
 	}
 	if _, err := s.d.Auth.RevokeAll(ctx, auth.KindMerchant, m.ID); err != nil {
-		return fmt.Errorf("account: 密码已重置，但吊销旧会话失败：%w", err)
+		return nil, fmt.Errorf("account: 密码已重置，但吊销旧会话失败：%w", err)
+	}
+	if res.Reclaimed {
+		s.invalidateMerchant(ctx, m.ID) // 接口密钥与公钥已更换
+		s.audit(ctx, m.ID, in.IP, ActionReclaim, midStr(m.ID), map[string]any{
+			"identities": dropped, "totp": m.TOTPEnabled, "key_login": m.KeyLogin, "public_key": m.PublicKey != "",
+		})
 	}
 	// 解除因多次输错密码造成的登录锁定与二次验证锁定
 	if email != "" {
-		_ = s.d.Auth.Unlock(ctx, auth.KindMerchant, email)
+		_ = s.d.Auth.UnlockSubject(ctx, loginSubject(email))
 	}
 	if m.Phone != nil && *m.Phone != "" {
-		_ = s.d.Auth.Unlock(ctx, auth.KindMerchant, *m.Phone)
+		_ = s.d.Auth.UnlockSubject(ctx, loginSubject(*m.Phone))
 	}
-	_ = s.d.Auth.Unlock(ctx, auth.KindMerchant, reauthAccount(m.ID))
+	_ = s.d.Auth.UnlockSubject(ctx, reauthSubject(m.ID))
+	_ = s.d.Auth.UnlockSubject(ctx, auth.KeySubject(auth.KindMerchant, m.ID))
 	s.audit(ctx, m.ID, in.IP, ActionPasswordReset, midStr(m.ID), nil)
+	res.Bindings, res.KeyLogin = s.loginMethods(ctx, m.ID)
 	if email != "" {
-		if msg, err := s.passwordResetMail(ctx, m.ID); err == nil {
+		if msg, err := s.passwordResetMail(ctx, m.ID, res); err == nil {
 			msg.To = email
 			s.sendAsync(ctx, msg)
 		}
 	}
+	return res, nil
+}
+
+// loginMethods 返回商户当前仍然有效的第三方登录绑定（展示名）与是否开启密钥登录。
+func (s *Service) loginMethods(ctx context.Context, merchantID int64) (bindings []string, keyLogin bool) {
+	if ids, err := store.IdentitiesOfMerchant(ctx, s.d.Pool, merchantID); err == nil {
+		for _, id := range ids {
+			if name := identityName(id.Provider); name != "" {
+				if id.Nickname != "" {
+					name += "（" + id.Nickname + "）"
+				}
+				bindings = append(bindings, name)
+			}
+		}
+	}
+	if m, err := s.getMerchant(ctx, merchantID); err == nil {
+		keyLogin = m.KeyLogin
+	}
+	return bindings, keyLogin
+}
+
+// notifyResetBlocked 在找回密码因验证码连续错误被暂停时，给账号主人发一封提醒邮件（后台发送，失败只记日志）。
+// email 与 phone 二选一：按手机号找回时发到该手机号所属账号的邮箱。账号不存在或没有邮箱时什么也不做。
+func (s *Service) notifyResetBlocked(ctx context.Context, email, phone string) {
+	mailer, mode := s.mailerFor(ctx)
+	if mode != mailReal {
+		return
+	}
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		var m *model.Merchant
+		var err error
+		if phone != "" {
+			var id int64
+			if id, err = store.IdentityPhoneMerchant(sctx, s.d.Pool, phone); err == nil {
+				m, err = store.MerchantGet(sctx, s.d.Pool, id)
+			}
+		} else {
+			m, err = store.MerchantGetByEmail(sctx, s.d.Pool, email)
+		}
+		if err != nil || m == nil || m.Email == nil || *m.Email == "" {
+			return
+		}
+		msg, err := s.resetBlockedMail(sctx, m.ID)
+		if err != nil {
+			return
+		}
+		msg.To = *m.Email
+		if err := mailer.Send(sctx, msg); err != nil {
+			s.d.Logger.WarnContext(ctx, "account: 找回密码暂停提醒邮件发送失败", "merchant_id", m.ID, "err", err)
+		}
+	}()
+}
+
+// RequireVerifiedEmail 在绑定第三方账号 / 手机号、开启密钥登录之前调用：账号的邮箱从未验证过归属、
+// 而平台又能发邮件时拒绝，提示先验证邮箱。平台发不出邮件时不拦（此时谁也没法验证，也没人能凭邮箱收回账号）。
+func (s *Service) RequireVerifiedEmail(ctx context.Context, merchantID int64) error {
+	m, err := s.getMerchant(ctx, merchantID)
+	if err != nil {
+		return err
+	}
+	return s.requireVerifiedEmail(ctx, m)
+}
+
+func (s *Service) requireVerifiedEmail(ctx context.Context, m *model.Merchant) error {
+	if m.EmailUnverified && m.Email != nil && *m.Email != "" && s.MailReady(ctx) {
+		return errEmailUnverified
+	}
 	return nil
 }
+
+// errEmailUnverified 是邮箱未验证时拒绝绑定其它登录方式的提示。
+var errEmailUnverified = model.NewBizError(CodeEmailUnverified, 422, "请先在「安全设置」中验证登录邮箱，再进行此操作")

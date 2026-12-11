@@ -124,13 +124,15 @@ func (s *Service) ChangeEmail(ctx context.Context, merchantID int64, in ChangeEm
 	if err != nil {
 		return err
 	}
-	if m.Email != nil && equalFoldASCII(*m.Email, email) {
+	// 当前邮箱尚未验证过归属时，允许「换成」它自己：效果是补做验证
+	if m.Email != nil && equalFoldASCII(*m.Email, email) && !m.EmailUnverified {
 		return model.BadRequest("新邮箱不能与当前邮箱相同")
 	}
 	if err := s.verifyCode(ctx, SceneBind, email, strings.TrimSpace(in.EmailCode)); err != nil {
 		return err
 	}
-	if _, err := store.MerchantUpdate(ctx, s.d.Pool, merchantID, store.Fields{"email": email}); err != nil {
+	// 新邮箱的验证码已通过：邮箱归属已验证
+	if _, err := store.MerchantUpdate(ctx, s.d.Pool, merchantID, store.Fields{"email": email, "email_unverified": false}); err != nil {
 		if db.IsUniqueViolation(err) {
 			// 调用方已证明自己控制该邮箱，此时提示占用不构成枚举
 			return model.Conflict("该邮箱已被其它账号使用")

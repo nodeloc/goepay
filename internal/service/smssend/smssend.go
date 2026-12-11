@@ -21,6 +21,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/config"
+	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/secret"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
@@ -205,7 +206,8 @@ func (s *Service) Reserve(ctx context.Context, phone, ip string) error {
 		}
 	}
 	if ip != "" {
-		n, err := s.d.Cache.Incr(ctx, "sms:d:ip:"+ip+":"+s.day(), 1, quotaTTL)
+		// 来源按 IPv4 地址 / IPv6 的 /64 计（按完整 IPv6 地址计数等于不限）
+		n, err := s.d.Cache.Incr(ctx, "sms:d:ip:"+httpx.IPKey(ip)+":"+s.day(), 1, quotaTTL)
 		if err != nil {
 			return fmt.Errorf("smssend: 短信配额不可用：%w", err)
 		}

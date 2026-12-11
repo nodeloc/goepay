@@ -172,6 +172,7 @@ type Merchant struct {
 	PublicKey       string          `db:"public_key" json:"public_key"`
 	PasswordHash    string          `db:"password_hash" json:"-"`
 	Email           *string         `db:"email" json:"email"`
+	EmailUnverified bool            `db:"email_unverified" json:"email_unverified"` // 邮箱从未验证过归属（注册时未要求邮箱验证码）
 	Phone           *string         `db:"phone" json:"phone"`
 	QQ              string          `db:"qq" json:"qq"`
 	SiteURL         string          `db:"site_url" json:"site_url"`

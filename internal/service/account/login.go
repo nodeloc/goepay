@@ -77,13 +77,33 @@ func (s *Service) login(ctx context.Context, in LoginInput) (*LoginResult, error
 	return s.loginByPassword(ctx, in)
 }
 
+// 登录限速对象（见 auth 包 throttle.go）：客户端提交的账号串只落在「登录」用途里，
+// 密钥登录、第三方登录、二次验证各有自己的用途，互相碰不到对方的计数。
+func loginSubject(acct string) auth.Subject { return auth.LoginSubject(auth.KindMerchant, acct) }
+
+// subjectLabel 是限速对象写入审计日志时的名字（沿用原来的写法：邮箱 / 手机号、pid:<ID>、wechat:<ID>）。
+func subjectLabel(sub auth.Subject) string {
+	switch {
+	case sub.Scope == auth.ScopeKey:
+		return "pid:" + sub.Account
+	case sub.Account == "":
+		return "-"
+	}
+	return sub.Account
+}
+
 // loginFailed 登记一次失败并写审计，返回应当给用户的错误。
-func (s *Service) loginFailed(ctx context.Context, merchantID int64, acct, ip, reason string, fallback error) error {
-	res, err := s.d.Auth.LoginFailed(ctx, auth.KindMerchant, acct, ip)
+func (s *Service) loginFailed(ctx context.Context, merchantID int64, sub auth.Subject, ip, reason string, fallback error) error {
+	return s.loginFailedAs(ctx, merchantID, sub, subjectLabel(sub), ip, reason, fallback)
+}
+
+// loginFailedAs 与 loginFailed 相同，审计日志里的账号名由调用方给出（用于不按账号计数的畸形登录名）。
+func (s *Service) loginFailedAs(ctx context.Context, merchantID int64, sub auth.Subject, label, ip, reason string, fallback error) error {
+	res, err := s.d.Auth.Failed(ctx, sub, ip)
 	if err != nil {
 		s.d.Logger.ErrorContext(ctx, "account: 登记登录失败出错", "err", err)
 	}
-	s.audit(ctx, merchantID, ip, auth.ActionLoginFail, acct, map[string]any{"reason": reason, "fails": res.Fails})
+	s.audit(ctx, merchantID, ip, auth.ActionLoginFail, label, map[string]any{"reason": reason, "fails": res.Fails})
 	if res.LockedFor > 0 {
 		mins := int(res.LockedFor.Minutes())
 		if mins < 1 {
@@ -99,40 +119,49 @@ func (s *Service) loginByPassword(ctx context.Context, in LoginInput) (*LoginRes
 		return nil, model.BadRequest("请输入账号和密码")
 	}
 	acct, shapeOK := normalizeAccount(in.Account)
+	sub := loginSubject(acct)
 	if !shapeOK {
-		acct = strings.ToLower(strings.TrimSpace(in.Account))
-		if len(acct) > maxEmailLen {
-			acct = acct[:maxEmailLen]
-		}
+		// 形状不对的账号不可能存在：不按账号计数（账号串完全由客户端决定），只按来源计数
+		sub = auth.SourceOnlySubject(auth.KindMerchant)
 	}
-	if err := s.d.Auth.CheckLogin(ctx, auth.KindMerchant, acct, in.IP); err != nil {
+	if err := s.d.Auth.Check(ctx, sub, in.IP); err != nil {
 		return nil, err
 	}
 	if !shapeOK || len(in.Password) > 256 {
-		// 形状不对的账号不可能存在：同样走一次假校验与失败登记，表现与「账号不存在」一致
+		// 同样走一次假校验与失败登记，表现与「账号不存在」一致
 		pw := in.Password
 		if len(pw) > 256 {
 			pw = pw[:256]
 		}
-		auth.DummyVerify(pw)
-		return nil, s.loginFailed(ctx, 0, acct, in.IP, "bad_account", errBadCredentials)
+		auth.DummyVerifyContext(ctx, pw)
+		label := subjectLabel(sub)
+		if !shapeOK {
+			label = strings.ToLower(strings.TrimSpace(in.Account))
+			if len(label) > maxEmailLen {
+				label = label[:maxEmailLen]
+			}
+		}
+		return nil, s.loginFailedAs(ctx, 0, sub, label, in.IP, "bad_account", errBadCredentials)
 	}
 	m, err := store.MerchantGetByAccount(ctx, s.d.Pool, acct)
 	if errors.Is(err, store.ErrNotFound) {
-		auth.DummyVerify(in.Password)
-		return nil, s.loginFailed(ctx, 0, acct, in.IP, "no_such_user", errBadCredentials)
+		auth.DummyVerifyContext(ctx, in.Password)
+		return nil, s.loginFailed(ctx, 0, sub, in.IP, "no_such_user", errBadCredentials)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("account: 查询商户失败：%w", err)
 	}
-	ok, rehash := auth.VerifyPassword(m.PasswordHash, in.Password, midStr(m.ID))
+	ok, rehash, err := auth.VerifyPasswordContext(ctx, m.PasswordHash, in.Password, midStr(m.ID))
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		if m.PasswordHash == "" {
-			auth.DummyVerify(in.Password) // 未设置口令的账号：保持与正常校验相近的耗时
+			auth.DummyVerifyContext(ctx, in.Password) // 未设置口令的账号：保持与正常校验相近的耗时
 		}
-		return nil, s.loginFailed(ctx, m.ID, acct, in.IP, "bad_password", errBadCredentials)
+		return nil, s.loginFailed(ctx, m.ID, sub, in.IP, "bad_password", errBadCredentials)
 	}
-	res, err := s.finishLogin(ctx, m, acct, in, "password")
+	res, err := s.finishLogin(ctx, m, sub, in, "password")
 	if err != nil {
 		return nil, err
 	}
@@ -154,8 +183,9 @@ func (s *Service) loginByKey(ctx context.Context, in LoginInput) (*LoginResult, 
 	if !s.d.Conf.GetBool(ctx, sysconf.KeyKeyLoginOpen) {
 		return nil, model.Forbidden("系统未开放密钥登录，请使用账号密码登录")
 	}
-	acct := "pid:" + midStr(in.PID)
-	if err := s.d.Auth.CheckLogin(ctx, auth.KindMerchant, acct, in.IP); err != nil {
+	sub := auth.KeySubject(auth.KindMerchant, in.PID)
+	acct := subjectLabel(sub)
+	if err := s.d.Auth.Check(ctx, sub, in.IP); err != nil {
 		return nil, err
 	}
 	m, err := store.MerchantGet(ctx, s.d.Pool, in.PID)
@@ -181,18 +211,19 @@ func (s *Service) loginByKey(ctx context.Context, in LoginInput) (*LoginResult, 
 		if m != nil {
 			id, reason = m.ID, "bad_key"
 		}
-		return nil, s.loginFailed(ctx, id, acct, in.IP, reason, errBadKeyCredentials)
+		return nil, s.loginFailed(ctx, id, sub, in.IP, reason, errBadKeyCredentials)
 	}
 	// 密钥正确之后才提示「未开启」，不向没有密钥的人泄露商户配置
 	if !m.KeyLogin || m.KeyType == model.KeyTypeRSAOnly {
 		s.audit(ctx, m.ID, in.IP, auth.ActionLoginFail, acct, map[string]any{"reason": "key_login_disabled"})
 		return nil, model.Forbidden("该商户未开启密钥登录，请使用账号密码登录")
 	}
-	return s.finishLogin(ctx, m, acct, in, "key")
+	return s.finishLogin(ctx, m, sub, in, "key")
 }
 
 // finishLogin 在凭据校验通过后完成：账号状态 → 二次验证 → 清失败计数 → 创建会话 → 记录登录。
-func (s *Service) finishLogin(ctx context.Context, m *model.Merchant, acct string, in LoginInput, method string) (*LoginResult, error) {
+func (s *Service) finishLogin(ctx context.Context, m *model.Merchant, sub auth.Subject, in LoginInput, method string) (*LoginResult, error) {
+	acct := subjectLabel(sub)
 	if m.Status == model.MerchantBanned {
 		s.audit(ctx, m.ID, in.IP, auth.ActionLoginFail, acct, map[string]any{"reason": "banned"})
 		return nil, errBanned
@@ -207,14 +238,14 @@ func (s *Service) finishLogin(ctx context.Context, m *model.Merchant, acct strin
 			return nil, auth.TOTPLockedErr(d)
 		}
 		if !s.d.Auth.TOTPVerifySealed(ctx, auth.KindMerchant, m.ID, m.TOTPSecret, in.TOTPCode) {
-			err := s.loginFailed(ctx, m.ID, acct, in.IP, "bad_totp", model.ErrNeedTOTP.WithMsg("动态验证码错误"))
+			err := s.loginFailed(ctx, m.ID, sub, in.IP, "bad_totp", model.ErrNeedTOTP.WithMsg("动态验证码错误"))
 			if d := s.d.Auth.TOTPLocked(ctx, auth.KindMerchant, m.ID); d > 0 {
 				return nil, auth.TOTPLockedErr(d)
 			}
 			return nil, err
 		}
 	}
-	if err := s.d.Auth.LoginSucceededFrom(ctx, auth.KindMerchant, acct, in.IP); err != nil {
+	if err := s.d.Auth.Succeeded(ctx, sub, in.IP); err != nil {
 		s.d.Logger.WarnContext(ctx, "account: 清除登录失败计数出错", "err", err)
 	}
 	token, sess, err := s.d.Auth.CreateSession(ctx, auth.Session{
@@ -246,7 +277,12 @@ func DisplayName(m *model.Merchant) string {
 
 // ---------------------------------------------------------------- 二次验证登录密码
 
+// reauthAccount 是二次验证限速对象的旧式账号串（auth 的旧接口把它映射到 auth.ScopeReauth）。
 func reauthAccount(merchantID int64) string { return "reauth:" + midStr(merchantID) }
+
+func reauthSubject(merchantID int64) auth.Subject {
+	return auth.ReauthSubject(auth.KindMerchant, merchantID)
+}
 
 var (
 	errNoPassword  = model.NewBizError(CodeNoPassword, 422, "账号尚未设置登录密码，请先在「安全设置」中设置")
@@ -255,7 +291,7 @@ var (
 
 // Reauth 对敏感操作做二次验证：校验当前商户的登录密码。
 //
-// 失败计入登录限速（独立的账号维度 key + 来源 IP，阶梯锁定与登录一致）并写审计日志；
+// 失败计入二次验证限速（只按商户计数、与登录的计数完全分开：匿名的登录失败影响不到它）并写审计日志；
 // 锁定期间返回 model.ErrLoginLocked（429）。密码错误返回 422（Code=CodeBadPassword），
 // 不用 401，以免前端把它当作会话失效。账号未设置密码返回 422（Code=CodeNoPassword）。
 func (s *Service) Reauth(ctx context.Context, merchantID int64, password, ip string) error {
@@ -267,8 +303,8 @@ func (s *Service) reauth(ctx context.Context, merchantID int64, password, ip str
 	if password == "" {
 		return nil, model.BadRequest("请输入登录密码")
 	}
-	acct := reauthAccount(merchantID)
-	if err := s.d.Auth.CheckLogin(ctx, auth.KindMerchant, acct, ip); err != nil {
+	sub := reauthSubject(merchantID)
+	if err := s.d.Auth.Check(ctx, sub, ip); err != nil {
 		if be, ok := model.AsBizError(err); ok && be.Code == model.CodeLoginLocked {
 			return nil, be.WithMsg("密码错误次数过多，请稍后再试")
 		}
@@ -283,10 +319,12 @@ func (s *Service) reauth(ctx context.Context, merchantID int64, password, ip str
 	}
 	ok := false
 	if len(password) <= 256 {
-		ok, _ = auth.VerifyPassword(m.PasswordHash, password, midStr(m.ID))
+		if ok, _, err = auth.VerifyPasswordContext(ctx, m.PasswordHash, password, midStr(m.ID)); err != nil {
+			return nil, err
+		}
 	}
 	if !ok {
-		res, ferr := s.d.Auth.LoginFailed(ctx, auth.KindMerchant, acct, ip)
+		res, ferr := s.d.Auth.Failed(ctx, sub, ip)
 		if ferr != nil {
 			s.d.Logger.ErrorContext(ctx, "account: 登记二次验证失败出错", "err", ferr)
 		}
@@ -296,7 +334,7 @@ func (s *Service) reauth(ctx context.Context, merchantID int64, password, ip str
 		}
 		return nil, errBadPassword
 	}
-	if err := s.d.Auth.LoginSucceededFrom(ctx, auth.KindMerchant, acct, ip); err != nil {
+	if err := s.d.Auth.Succeeded(ctx, sub, ip); err != nil {
 		s.d.Logger.WarnContext(ctx, "account: 清除二次验证失败计数出错", "err", err)
 	}
 	return m, nil

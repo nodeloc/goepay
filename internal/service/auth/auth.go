@@ -4,18 +4,19 @@
 //   - 会话：256 bit 随机令牌，Redis 只保存 SHA-256(token) → 会话 JSON，滑动过期 + 绝对过期，可按主体吊销全部会话（session.go）；
 //   - CSRF：每个会话一个令牌，非安全方法必须带 X-CSRF-Token 头（middleware.go）；
 //   - TOTP 二次验证，带防重放（totp.go）；
-//   - 登录失败限速与阶梯锁定，按账号 + 按 IP（throttle.go）；
+//   - 登录失败限速与阶梯锁定，按用途分开命名空间，按账号 + 按来源（throttle.go）；
 //   - chi 中间件 RequireAdmin(perms...) / RequireMerchant，把会话放进 context（middleware.go）；
 //   - 管理员登录、改密的完整流程（admin.go）；商户登录流程由 account 服务用这些原语实现；
 //   - 审计日志助手 Audit（audit.go）。
 //
 // 典型的登录流程（商户登录请照此实现）：
 //
-//	if err := a.CheckLogin(ctx, kind, account, ip); err != nil { return err }        // 锁定中 → 429
-//	user := 查库; ok, rehash := auth.VerifyPassword(user.PasswordHash, pw, salt)     // 账号不存在时调 auth.DummyVerify(pw)
-//	if !ok { a.LoginFailed(ctx, kind, account, ip); a.Audit(...login_fail...); return 401 }
+//	sub := auth.LoginSubject(kind, account)                                           // 客户端提交的账号串一律用 LoginSubject
+//	if err := a.Check(ctx, sub, ip); err != nil { return err }                        // 锁定中 → 429
+//	user := 查库; ok, rehash, err := auth.VerifyPasswordContext(ctx, user.PasswordHash, pw, salt) // 账号不存在时调 auth.DummyVerifyContext(ctx, pw)
+//	if !ok { a.Failed(ctx, sub, ip); a.Audit(...login_fail...); return 401 }
 //	if user.TOTPEnabled && !a.TOTPVerifySealed(ctx, kind, user.ID, user.TOTPSecret, code) { 同上；未提供 code 时返回 model.ErrNeedTOTP }
-//	a.LoginSucceededFrom(ctx, kind, account, ip); if rehash { 用 HashPassword 重新保存 }
+//	a.Succeeded(ctx, sub, ip); if rehash { 用 HashPassword 重新保存 }
 //	token, sess, _ := a.CreateSession(ctx, auth.Session{Kind: kind, SubjectID: user.ID, ...}); a.SetCookie(w, kind, token)
 package auth
 
@@ -60,7 +61,7 @@ type Service struct {
 
 // 安全告警的种类。
 const (
-	AlertAccountLocked = "account_locked" // 账号（不分来源）登录失败次数过多，已锁定
+	AlertAccountLocked = "account_locked" // 账号（不分来源）登录失败次数过多：失败过的来源已被锁定，陌生来源受限（见 throttle.go）
 	AlertTOTPLocked    = "totp_locked"    // 动态验证码连续错误，已暂停动态码输入
 )
 
