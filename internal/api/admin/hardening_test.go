@@ -204,7 +204,9 @@ func TestChannelSecretReentry(t *testing.T) {
 	put(map[string]string{"api_base": "https://api.example.com", "key": key2}).ok()
 	e.a.Cfg.Env = config.EnvTest
 
-	// 子通道：商户自有的验签公钥变化时，同样要重填子通道里已保存的密钥
+	// 子通道：商户自有的验签公钥变化时，同样要重填子通道里已保存的密钥。
+	// 只有商户直清通道的子通道能填商户自己的收款凭证（平台代收通道下只能填标识，见 trade 包 TestSubChannelCredentialOverride*）
+	c.put(path, map[string]any{"mode": model.ChannelModeDirect}).ok()
 	m := testutil.NewMerchant(t, e.a.Pool)
 	const subKey = "sub-key-DDDDDDDDDDDDDDDD"
 	s := c.post("/sub-channels", map[string]any{"channel_id": cid, "merchant_id": m.ID, "name": "自有商户号",

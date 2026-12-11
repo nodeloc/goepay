@@ -120,7 +120,7 @@ func init() {
 		Def{Key: KeyRegOpen, Group: GroupAccount, Title: "开放商户注册", Type: TypeBool, Default: "0",
 			Note: "关闭时只能由管理员在后台添加商户"},
 		Def{Key: KeyRegInviteRequired, Group: GroupAccount, Title: "注册需要邀请码", Type: TypeBool, Default: "0"},
-		Def{Key: KeyRegEmailVerify, Group: GroupAccount, Title: "注册需要邮箱验证码", Type: TypeBool, Default: "0", Note: "需先配置邮件服务"},
+		Def{Key: KeyRegEmailVerify, Group: GroupAccount, Title: "注册需要邮箱验证码", Type: TypeBool, Default: "0", Note: "需先配置邮件服务。从未保存过本项时，配置了邮件服务即视为开启"},
 		Def{Key: KeyRegNeedReview, Group: GroupAccount, Title: "新商户需要审核", Type: TypeBool, Default: "0"},
 		Def{Key: KeyRegDefaultGroup, Group: GroupAccount, Title: "新商户默认用户组 ID", Type: TypeInt, Default: "0", Min: i64(0)},
 		Def{Key: KeyKeyLoginOpen, Group: GroupAccount, Title: "允许商户 ID + 密钥登录", Type: TypeBool, SuperOnly: true, Default: "0",

@@ -166,3 +166,25 @@ func TestSelfTestPayRespectsPayStatusAndRisk(t *testing.T) {
 		t.Fatalf("后台测试通道不应受收款开关限制：%v", err)
 	}
 }
+
+// 通道在下单时已经选定的订单，发起支付时再查一次余额：下单之后余额被别的订单的服务费扣光，就不能再发起支付。
+func TestDirectChannelBalanceRecheckedOnPay(t *testing.T) {
+	e := newEnv(t, func(c *model.Channel) { c.Mode, c.RateBP = model.ChannelModeDirect, 9900 })
+	e.noRateLimit()
+	e.give(100) // 恰好够一笔订单的服务费
+	first := e.order(10000)
+	second := e.order(10000) // 选路时余额仍是 1.00，两笔都能下单
+	if _, err := e.a.Trade.MarkPaid(e.ctx, first.TradeNo, paidInfo(first.PayAmount)); err != nil {
+		t.Fatal(err)
+	}
+	if e.balance() != 0 {
+		t.Fatalf("第一笔付款后余额应为 0：%s", e.balance())
+	}
+	_, _, err := e.a.Trade.Pay(e.ctx, trade.PayInput{TradeNo: second.TradeNo, Method: channel.MethodWeb})
+	wantDirectBalance(t, err)
+	e.give(100)
+	if _, _, err := e.a.Trade.Pay(e.ctx, trade.PayInput{TradeNo: second.TradeNo, Method: channel.MethodWeb}); err != nil {
+		t.Fatalf("充值后应可发起支付：%v", err)
+	}
+	e.verifyLedger()
+}

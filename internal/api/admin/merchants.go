@@ -834,8 +834,15 @@ func (h *handler) merchantSetPublicKey(w http.ResponseWriter, r *http.Request) {
 	norm := ""
 	if pk != "" {
 		if norm, err = sign.NormalizePublicKey(pk); err != nil {
-			if errors.Is(err, sign.ErrWeakKey) {
+			switch {
+			case errors.Is(err, sign.ErrWeakKey):
 				httpx.Fail(w, r, model.BadRequest("RSA 公钥长度不足，至少需要 2048 位"))
+				return
+			case errors.Is(err, sign.ErrKeyTooLarge):
+				httpx.Fail(w, r, model.BadRequest("RSA 公钥长度不能超过 4096 位"))
+				return
+			case errors.Is(err, sign.ErrKeyExponent):
+				httpx.Fail(w, r, model.BadRequest("RSA 公钥的公开指数必须是 65537"))
 				return
 			}
 			httpx.Fail(w, r, model.BadRequest("不是合法的 RSA 公钥，请粘贴 PEM 或 Base64 格式的公钥"))

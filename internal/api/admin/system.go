@@ -803,6 +803,7 @@ func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.a.Auth.Unlock(r.Context(), auth.KindAdmin, strings.ToLower(a.Username))
+	_ = h.a.Auth.UnlockSubject(r.Context(), auth.ReauthSubject(auth.KindAdmin, a.ID)) // 二次验证的计数单独成域，一并清除
 	data := map[string]any{"generated": generated}
 	if generated {
 		data["password"] = in.Password

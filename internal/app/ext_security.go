@@ -54,7 +54,7 @@ func securityActionName(al auth.SecurityAlert) string {
 	}
 	switch al.Event {
 	case auth.AlertAccountLocked:
-		return who + "账号登录失败次数过多，已锁定"
+		return who + "账号登录失败次数过多，可能正在被尝试破解密码（失败过的来源已被拒绝，近期登录过的来源不受影响）"
 	case auth.AlertTOTPLocked:
 		return who + "动态验证码连续错误，已暂停动态码输入"
 	}

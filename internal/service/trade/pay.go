@@ -59,6 +59,14 @@ func (s *Service) PayOrder(ctx context.Context, o *model.Order, in PayInput) (*m
 		if o, err = s.assignRoute(ctx, rt, m, o, in.PayType, device, 0, nil); err != nil {
 			return nil, nil, err
 		}
+	} else if o.ChannelMode == model.ChannelModeDirect {
+		// 通道在下单时已经选定：发起支付前再看一次余额（下单之后余额可能已被别的订单的服务费扣成负数）
+		err := s.checkDirectBalance(ctx, o.MerchantID, store.OrderRoute{
+			ChannelID: o.ChannelID, ChannelMode: o.ChannelMode, PayAmount: o.PayAmount, MerchantAmount: o.MerchantAmount,
+		})
+		if err != nil {
+			return o, nil, err
+		}
 	}
 
 	_, plugin, ch, err := s.channelFor(ctx, o)
