@@ -322,6 +322,10 @@ type NotifyResult struct {
 - **`Ack` 必须符合上游的要求**：有的上游看应答体（`success`、一段 XML、一段 JSON），有的只看状态码。应答错了，上游会一直重发，或者更糟——认为已送达而不再重发。
 - **`TradeNo` 取自验签后的报文**，不要用 `req.TradeNo`（它来自回调 URL 的路径，不在签名保护范围内）。
 - **`PaidInfo.Amount`** 填上游确认的实付金额，上层会与订单金额核对；上游确实不提供时填 0。`PaidAt` 取上游的支付时间，没有就留零值。
+- **验签失败一定要返回 `error`。** 通知入口只对「验签没通过」的请求按来源 IP 计数限流（真实回调不计数，量再大也不会被挡）：
+  `Notify` 返回 `error == nil` 时，上层（`trade.HandleUpstreamNotify`、进件回调）会调用 `channel.MarkVerified(ctx)` 把本次请求标为真实回调。
+  插件本身不需要调用它；但如果验签失败却返回了 `error == nil`，伪造的请求就不会被计数。
+  平台新增的通知入口（服务层代码）需要挂在网关的通知路由分组里（`failGuard`），并在验签通过后调用 `channel.MarkVerified(ctx)`。
 
 ### 5.3 验签要点
 

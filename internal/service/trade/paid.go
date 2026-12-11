@@ -272,6 +272,8 @@ func (s *Service) HandleUpstreamNotify(ctx context.Context, in UpstreamNotify) c
 		}
 		return ackFail
 	}
+	// 验签通过：告知入口限流这不是伪造请求（只对验签失败的请求按来源计数，见 channel.MarkVerified）
+	channel.MarkVerified(ctx)
 	if res.Paid == nil {
 		// 验签通过但交易尚未成功（如等待付款）：按插件的应答确认收到
 		return pickAck(res, ackOK)

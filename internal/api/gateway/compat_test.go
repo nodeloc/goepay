@@ -81,9 +81,9 @@ func TestVerifyErrors(t *testing.T) {
 	if e.order(r.str("trade_no")).SignVersion != model.SignV2 {
 		t.Fatal("用 RSA 验签的请求，订单回调应为 V2 签名")
 	}
-	// V2 接口显式用 MD5（sign_type=MD5）：允许，回调走 V1 签名
+	// V2 接口显式用 MD5（sign_type=MD5）：允许（同样必须带时间戳），回调走 V1 签名
 	p = e.orderParams("1.00")
-	p["method"] = "jump"
+	p["method"], p["timestamp"] = "jump", now
 	r = e.post("/api/pay/create", e.v1Sign(p))
 	wantCode(t, r, 0, "")
 	e.verifyResp(r)

@@ -106,7 +106,7 @@ func (h *handler) limit(name string, n int, window time.Duration) func(http.Hand
 			if s := auth.AdminFrom(r.Context()); s != nil {
 				return idStr(s.SubjectID)
 			}
-			return httpx.ClientIP(r)
+			return httpx.ClientKey(r)
 		},
 	})
 }

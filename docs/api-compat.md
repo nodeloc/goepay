@@ -58,16 +58,21 @@
 - **你需要做什么**：确认传给平台的金额不会出现三位及以上小数（常见于按折扣计算后没有取整）。
 - 依据：`internal/money`（`Parse`）、`internal/api/gateway/v1.go`（`parseOrderParams`）；本地自测 `/mapi.php` 与 `/api/pay/create` 传 `1.001` 均返回「金额不合法」。
 
-### 2.4 限速：按 IP 超限返回 HTTP 429
+### 2.4 限速：验签失败过多的来源返回 HTTP 429
 
 - **易支付**：商户接口没有这一层限速（未验证所有版本）。
-- **GoePay**：
-  - 按客户端 IP 超限：HTTP **429**，响应头 `Retry-After: 60`，JSON 接口的响应体是 `{"code":-1,"msg":"请求过于频繁，请稍后再试"}`；页面跳转接口返回同样提示的 HTML 页。`/api.php`（明文密钥接口）有单独、更严格的 IP 限额。
-  - 按商户超限（验签通过之后才计数，伪造请求不会占用你的额度）：HTTP 200，`code=-1`，提示同上。
+- **GoePay**（「来源」指 IPv4 地址或 IPv6 的 /64 网段）：
+  - **验签失败按来源计数**：同一来源每分钟没有通过验签的请求（签名错误、商户不存在、缺参数、时间戳超出范围等）超过上限
+    （后台「风控设置」`api_fail_limit_ip_per_minute`，默认 120）后，该来源本分钟内的请求一律返回 HTTP **429**，响应头带 `Retry-After`（秒），
+    JSON 接口的响应体是 `{"code":-1,"msg":"请求过于频繁，请稍后再试"}`；页面跳转接口返回同样提示的 HTML 页。
+    验签通过的请求不计数，正常业务量再大也不会因此被挡。`/api.php`（明文密钥接口）单独统计商户 ID / 密钥错误（`api_key_limit_ip_per_minute`，默认 120）。
+  - 按商户超限（验签通过之后才计数，伪造请求不会占用你的额度；`api_limit_pid_per_minute`，默认 3000）：HTTP 200，`code=-1`，提示同上。
+  - 验签前按来源的总量限速（`api_limit_ip_per_minute`）默认关闭（0）：它会把合法请求也计入，容易误伤共用出口 IP 的商户；平台确有需要时可以打开。
+  - 上游支付机构的回调（`/pay/notify/...`、进件回调）同样只对**验签失败或订单不存在**的请求按来源计数（`notify_limit_ip_per_minute`，默认 120），
+    超限返回 HTTP 429、响应体 `fail`，上游会按自己的重试策略再次通知；真实回调不计数，不会因为量大被挡。
   - 上限在平台后台配置，0 表示不限。
-  - 上游支付机构的回调（`/pay/notify/...`）按来源 IP 单独限速，默认每 IP 600 次 / 分钟（后台「交易设置」`notify_limit_ip_per_minute`，0 不限），超限返回 HTTP 429、响应体 `fail`，上游会按自己的重试策略再次通知。商户接口的限额不受影响。
-- **你需要做什么**：HTTP 客户端遇到 429 时不要当成「响应解析失败」，按 `Retry-After` 稍后重试。官方 SDK 已把 429 作为接口错误抛出，并带上 `Retry-After` 的秒数。
-- 依据：`internal/api/gateway/gateway.go`（`limitIP`、`allowPID`）；网关测试 `TestRateLimit`；本地自测用 SDK 实测到 HTTP 429 + `Retry-After: 60`。
+- **你需要做什么**：HTTP 客户端遇到 429 时不要当成「响应解析失败」，按 `Retry-After` 稍后重试；签名一直出错时先修正签名，否则同一出口 IP 上的其它请求也会被暂时拒绝。官方 SDK 已把 429 作为接口错误抛出，并带上 `Retry-After` 的秒数。
+- 依据：`internal/api/gateway/gateway.go`（`failGuard`、`limitIP`、`allowPID`）；网关测试 `TestRateLimit`、`TestAPIFailGuard`、`TestUpstreamNotifyOnlyFailuresCounted`。
 
 ### 2.5 通知成功的判定
 
@@ -122,12 +127,32 @@
 - **GoePay**：V1 退款没有商户退款单号，无法安全重试；为了避免商户把「处理中」当成失败而重复提交造成多退，上游仍在处理时同样返回 `code=0`，`msg` 为「退款已受理，正在处理中，退款金额¥…」，最终结果由平台的查询任务收敛。该接口必须用 POST。
 - **你需要做什么**：需要确切的退款结果与幂等保护，请改用 V2 的 `/api/pay/refund` + `out_refund_no`，再用 `/api/pay/refundquery` 查询。
 
-### 2.12 V2 写接口拒绝重复使用的签名（防重放）
+### 2.12 V2 接口的时间戳与防重放
 
 - **易支付**：V2 只校验 `timestamp` 在时间窗内，同一份已签名的请求在时间窗内可以被原样重放（未验证所有版本）。
-- **GoePay**：下单 `/api/pay/create`、关单 `/api/pay/close`、退款 `/api/pay/refund`、代付提交 `/api/transfer/submit` 这四个写接口，验签通过后按「商户 + 签名」记录已使用的签名，600 秒（时间窗 ±300 秒）内同一签名第二次出现返回签名错误 `{"code":-3,"msg":"签名已被使用（重复的请求），请更新 timestamp 后重新签名"}`，不会执行任何业务。查询类接口不受影响。`out_refund_no` 仍是选填。
-- **你需要做什么**：每次请求（包括重试）都重新取 `timestamp` 并重新签名，不要缓存签好的参数原样重发。RSA / MD5 签名都是确定性的：同一秒内参数完全相同的两次请求签名也相同，第二次会被拒绝，重试前至少间隔 1 秒。需要幂等重试的退款请带上 `out_refund_no`（重新签名后用同一个单号重试，结果与首次一致，不会重复退款）。官方 SDK 每次调用都会重新签名。
-- 依据：`internal/api/gateway/verify.go`（`once`）；网关测试 `TestV2WriteReplayRejected`。
+- **GoePay**：
+  - **V2 接口（`/api/...`）的全部请求都必须带 `timestamp`**，不论签名类型（`sign_type=MD5` 也一样），与服务器时间相差不超过 300 秒；
+    缺少返回 `{"code":-3,"msg":"时间戳(timestamp)字段不能为空"}`，超出范围返回 `code=-3`「时间戳(timestamp)超出允许范围」。
+  - 下单 `/api/pay/create`、关单 `/api/pay/close`、退款 `/api/pay/refund`、代付提交 `/api/transfer/submit` 这四个写接口，同一份签名在 660 秒内
+    （覆盖整个 ±300 秒时间窗）**只执行一次**：同一签名再次到达时不再执行业务，而是原样返回第一次的响应（响应头带 `X-GoePay-Replayed: 1`）。
+    第一次仍在处理中时返回 `{"code":-1,"msg":"请求正在处理中，请稍后重试"}`；第一次因平台内部错误（系统繁忙）失败时不缓存，可以重试。
+    同一签名被用在另一个接口上返回 `code=-3`「签名已被使用（重复的请求），请更新 timestamp 后重新签名」。查询类接口不受影响。
+  - V2 退款 `/api/pay/refund` **必须带 `out_refund_no`**，V2 代付 `/api/transfer/submit` **必须带 `out_biz_no`**（缺少返回 `code=-1`
+    「商户退款单号(out_refund_no)不能为空」/「商户代付单号(out_biz_no)不能为空」）：签名缓存过期后的重试由这两个幂等键保证不会重复退款 / 付款。
+- **你需要做什么**：V2 请求一律带上当前的 `timestamp`；退款、代付带上商户单号。网络超时后可以直接原样重发同一份已签名的请求（在时间窗内会拿到首次的结果），
+  也可以重新签名后用同一个商户单号重试。官方 SDK 每次调用都会带 `timestamp` 并重新签名。
+- 依据：`internal/api/gateway/verify.go`（`verify`、`onceBegin`、`onceFinish`）、`internal/api/gateway/v2.go`（`v2Refund`、`v2TransferSubmit`）；
+  网关测试 `TestV2WriteReplayReturnsFirstResponse`、`TestV2RequiresTimestampForMD5`、`TestV2RefundAndTransferRequireMerchantNo`。
+
+### 2.12.1 V1 接口的已知风险（保持易支付兼容，未收紧）
+
+V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户代码保持兼容，行为没有改变：
+
+- 使用 MD5 签名时**不要求 `timestamp`**，也没有签名防重放：截获的一份已签名请求可以被重复提交。下单有商户订单号去重，影响有限；
+  `/api.php?act=refund` 没有商户退款单号，重放可能造成重复退款请求（金额受订单可退余额限制）。
+- `/api.php` 的查询 / 退款以明文密钥鉴权，密钥会随每次请求传输。
+- **建议**：新接入或能改代码的商户尽量改用 V2 接口与 RSA 签名，退款使用 `/api/pay/refund` + `out_refund_no`；只用 V1 的商户务必全程 HTTPS，
+  并在不需要时关闭商户的「API 退款」开关。平台可把商户设置为「仅 RSA」，此时 MD5 与 `/api.php` 一律拒绝。
 
 ### 2.13 对接上游易支付通道（epay 插件）的要求
 
@@ -146,7 +171,7 @@
 | JSON 请求体 | 除表单外，接口也接受 `Content-Type: application/json` 的 JSON 对象（数字按原文、布尔转 `1` / `0`，嵌套对象与数组忽略） |
 | 签名算法与接口路径解耦 | V1 接口接受 `sign_type=RSA`（带 `timestamp`）的请求；V2 接口接受 `sign_type=MD5` 的请求。商户设置为「仅 RSA」时一律拒绝 MD5，也不能使用 `/api.php` |
 | MD5 签名大小写 | 请求里的 MD5 签名大小写都接受；平台发出的签名始终是小写 |
-| 时间戳 | RSA 签名的请求必须带 `timestamp`，与服务器时间相差不超过 300 秒（易支付一侧未验证） |
+| 时间戳 | RSA 签名的请求、以及 V2 接口的全部请求（含 MD5 签名）必须带 `timestamp`，与服务器时间相差不超过 300 秒（易支付一侧未验证；见 2.12） |
 | 回调地址校验 | `notify_url`、`return_url` 必须是 `http://` 或 `https://` 开头的地址，否则下单失败 |
 | 商户订单号长度 | 最长 64 个字符 |
 | `/api.php` 鉴权 | 密钥用常数时间比较；SDK 把密钥放在 POST 请求体里，避免出现在访问日志中 |
@@ -172,7 +197,7 @@
 - [ ] 没有依赖 `channel_id`、`cert_no`、`min_age` 等扩展参数（2.8）。
 - [ ] 通知地址可以从公网访问，不是内网地址（2.9）。
 - [ ] HTTP 客户端能处理 429 并按 `Retry-After` 重试（2.4）。
-- [ ] V2 写接口每次请求（含重试）都重新取 `timestamp` 并重新签名，不原样重发已签名的参数（2.12）。
+- [ ] V2 请求都带 `timestamp`（MD5 签名也要）；V2 退款带 `out_refund_no`、代付带 `out_biz_no`（2.12）。
 
 官方 SDK（仓库 `sdk/` 目录，Go / PHP / Python / Node.js）已经按上述规则实现：金额只接受两位小数以内的字符串、验签使用全部参数、通知处理示例只输出 `success`、429 作为接口错误抛出并带重试秒数。
 
