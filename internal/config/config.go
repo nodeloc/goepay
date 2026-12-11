@@ -49,9 +49,11 @@ type Config struct {
 	IP2RegionV4 string // 默认 ./data/ip2region_v4.xdb
 	IP2RegionV6 string // 默认 ./data/ip2region_v6.xdb
 
-	DBMaxConns      int           // 连接池上限
-	NotifyWorkers   int           // 商户回调并发投递数
-	ShutdownTimeout time.Duration // 优雅退出等待时长
+	DBMaxConns    int // 连接池上限
+	NotifyWorkers int // 商户回调并发投递数
+	// NotifyMerchantWorkers 是单个商户同时在途的回调投递数上限；0 表示自动（NotifyWorkers/4，至少 1）
+	NotifyMerchantWorkers int
+	ShutdownTimeout       time.Duration // 优雅退出等待时长
 }
 
 // IsProd 是否生产环境。
@@ -182,6 +184,7 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 	c.IP2RegionV6 = get("GOEPAY_IP2REGION_V6", "./data/ip2region_v6.xdb")
 	c.DBMaxConns = parseInt("GOEPAY_DB_MAX_CONNS", 20, 1, 1000)
 	c.NotifyWorkers = parseInt("GOEPAY_NOTIFY_WORKERS", 16, 1, 256)
+	c.NotifyMerchantWorkers = parseInt("GOEPAY_NOTIFY_MERCHANT_WORKERS", 0, 0, 256)
 	c.ShutdownTimeout = time.Duration(parseInt("GOEPAY_SHUTDOWN_TIMEOUT_SECONDS", 20, 1, 600)) * time.Second
 
 	switch strings.ToLower(get("GOEPAY_LOG_LEVEL", "info")) {

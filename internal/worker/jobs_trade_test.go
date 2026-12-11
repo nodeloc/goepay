@@ -460,3 +460,128 @@ func TestTradeJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// cleanup 分批删除：每批最多 CleanupBatch 行，循环到删完为止；未支付订单无论是否已关闭都会被清理。
+func TestCleanupDeletesInBatches(t *testing.T) {
+	e := newTradeEnv(t)
+	oldBatch, oldPause := worker.CleanupBatch, worker.CleanupPause
+	worker.CleanupBatch, worker.CleanupPause = 2, time.Millisecond
+	t.Cleanup(func() { worker.CleanupBatch, worker.CleanupPause = oldBatch, oldPause })
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.a.Pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		o := e.order(100)
+		// 已关闭的过期未支付订单（走 status = 0 的部分索引，不再只看未关闭的）
+		exec(`UPDATE orders SET created_at = now() - interval '30 days', closed_at = now() - interval '30 days' WHERE trade_no = $1`, o.TradeNo)
+		p := e.paid(100)
+		exec(`UPDATE notify_tasks SET status = 1, created_at = now() - interval '400 days' WHERE trade_no = $1`, p.TradeNo)
+		exec(`INSERT INTO risk_events (merchant_id, kind, content, created_at) VALUES ($1, 'keyword', 'old', now() - interval '400 days')`, e.m.ID)
+		exec(`INSERT INTO audit_logs (actor_type, action, created_at) VALUES (0, 'old', now() - interval '400 days')`)
+	}
+	fresh := e.order(100)
+	st, err := worker.Cleanup(e.ctx, e.a.Pool, e.a.Conf, e.a.Risk, e.a.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.UnpaidOrders != 5 || st.NotifyTasks != 5 || st.RiskEvents != 5 || st.AuditLogs != 5 {
+		t.Fatalf("分批清理应删完全部过期数据：%+v", st)
+	}
+	if _, err := store.OrderGet(e.ctx, e.a.Pool, fresh.TradeNo); err != nil {
+		t.Fatal("未过期的订单不得被清理")
+	}
+}
+
+// 一个商户的回调地址很慢（每次都超时）时，其它商户的回调不被拖慢：认领按商户轮转，单商户在途数有上限。
+// 修复前只按 next_at 取任务，慢商户更早到期的任务会占满全部并发，正常商户要等慢请求超时后才轮得到。
+func TestNotifySlowMerchantDoesNotBlockOthers(t *testing.T) {
+	e := newTradeEnv(t)
+	if err := e.a.Conf.Set(e.ctx, sysconf.KeyNotifyTimeoutSeconds, "2"); err != nil {
+		t.Fatal(err)
+	}
+	slowSrv := testutil.NewMerchantServer(t)
+	slowSrv.Delay(5 * time.Second)
+	slow := testutil.NewMerchant(t, e.a.Pool)
+	for i := 0; i < 6; i++ { // 慢商户的任务都更早到期
+		e.paid(100, func(in *trade.CreateOrderInput) { in.MerchantID, in.NotifyURL = slow.ID, slowSrv.NotifyURL() })
+	}
+	var fast []string
+	for i := 0; i < 3; i++ {
+		m := testutil.NewMerchant(t, e.a.Pool)
+		for j := 0; j < 2; j++ {
+			fast = append(fast, e.paid(100, func(in *trade.CreateOrderInput) { in.MerchantID = m.ID }).TradeNo)
+		}
+	}
+
+	n := worker.NewNotifier(e.a)
+	n.Workers = 4 // 单商户上限默认 Workers/4 = 1
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { done <- n.Run(ctx) }()
+	ok := e.ms.WaitCount(len(fast), 1500*time.Millisecond)
+	elapsed := time.Since(start)
+	cancel()
+	<-done
+	if !ok {
+		t.Fatalf("正常商户的 %d 个回调应在慢商户超时（2 秒）之前送达，%v 内只收到 %d 个", len(fast), elapsed, e.ms.Count())
+	}
+	for _, no := range fast {
+		if tk := e.task(no); tk.Status != model.NotifySuccess {
+			t.Fatalf("正常商户的回调应成功：%+v", tk)
+		}
+	}
+	if c := slowSrv.Count(); c > 1 {
+		t.Fatalf("慢商户同时在途的投递不应超过 1 个，实际发出了 %d 个", c)
+	}
+}
+
+// 同一目标主机连续失败达到阈值后熔断：后续任务不发请求、不计次数，直接延后；熔断结束后探测成功即恢复。
+func TestNotifyHostCircuitBreaker(t *testing.T) {
+	e := newTradeEnv(t)
+	e.ms.Respond(503, "busy")
+	var nos []string
+	for i := 0; i < 5; i++ {
+		nos = append(nos, e.paid(100).TradeNo)
+	}
+	clock := testutil.NewClock(time.Now().Add(time.Second).Truncate(time.Microsecond))
+	n := worker.NewNotifier(e.a)
+	n.Now = clock.Now
+	n.Workers = 2 // 单商户上限 1：逐个投递，结果确定
+	n.BreakerThreshold, n.BreakerCooldown = 2, time.Minute
+
+	if got := e.runOnce(n); got != 5 {
+		t.Fatalf("应处理 5 个任务，得到 %d", got)
+	}
+	if c := e.ms.Count(); c != 2 {
+		t.Fatalf("连续失败 2 次后应熔断，不再发请求：实际请求 %d 次", c)
+	}
+	deferred := 0
+	for _, no := range nos {
+		tk := e.task(no)
+		if tk.Attempts == 0 {
+			deferred++
+			if !strings.Contains(tk.LastError, "暂停投递") || tk.NextAt.Before(clock.Now().Add(time.Minute)) || tk.NextAt.After(clock.Now().Add(time.Minute+13*time.Second)) {
+				t.Fatalf("熔断期间的任务应延后到熔断结束、不计次数：%+v", tk)
+			}
+		}
+	}
+	if deferred != 3 {
+		t.Fatalf("应有 3 个任务被熔断延后，实际 %d", deferred)
+	}
+
+	// 熔断结束、商户恢复：探测成功后全部送达
+	e.ms.Respond(200, "<p>result: success</p>") // 与易支付一致：响应中包含 success 即成功
+	clock.Advance(2 * time.Minute)
+	if got := e.runOnce(n); got != 5 {
+		t.Fatalf("熔断结束后应处理全部 5 个任务，得到 %d", got)
+	}
+	for _, no := range nos {
+		if tk := e.task(no); tk.Status != model.NotifySuccess {
+			t.Fatalf("恢复后应投递成功：%+v", tk)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -81,7 +82,33 @@ type CleanupStats struct {
 	Blacklist    int64
 }
 
-// Cleanup 按系统设置的保留天数清理过期数据。各项互不影响：某一项失败会继续清理其它项，最后返回合并的错误。
+// CleanupBatch 是清理时每批删除的行数；CleanupPause 是两批之间的停顿（让出连接与 IO，避免长时间占用）。
+// 单次运行每一项最多删 CleanupMaxBatches 批，剩下的留给下一轮。测试可以调小。
+var (
+	CleanupBatch      = 1000
+	CleanupPause      = 20 * time.Millisecond
+	CleanupMaxBatches = 2000
+)
+
+// deleteInBatches 循环调用 del 直到某批删除 0 行（或达到批数上限、ctx 取消），返回累计删除行数。
+func deleteInBatches(ctx context.Context, del func(limit int) (int64, error)) (int64, error) {
+	var total int64
+	for i := 0; i < CleanupMaxBatches; i++ {
+		n, err := del(CleanupBatch)
+		total += n
+		if err != nil || n < int64(CleanupBatch) {
+			return total, err
+		}
+		select {
+		case <-ctx.Done():
+			return total, nil
+		case <-time.After(CleanupPause):
+		}
+	}
+	return total, nil
+}
+
+// Cleanup 按系统设置的保留天数清理过期数据。各项都分批删除；某一项失败会继续清理其它项，最后返回合并的错误。
 func Cleanup(ctx context.Context, pool *pgxpool.Pool, conf *sysconf.Service, rk *risk.Service, now time.Time) (CleanupStats, error) {
 	var (
 		st   CleanupStats
@@ -94,40 +121,36 @@ func Cleanup(ctx context.Context, pool *pgxpool.Pool, conf *sysconf.Service, rk 
 		}
 		return now.AddDate(0, 0, -int(days)), true
 	}
-
-	if t, ok := before(sysconf.KeyCleanupUnpaidDays); ok {
-		for i := 0; i < 1000 && ctx.Err() == nil; i++ {
-			n, err := store.OrdersDeleteUnpaidBefore(ctx, pool, t, 500)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("清理未支付订单：%w", err))
-				break
-			}
-			st.UnpaidOrders += n
-			if n == 0 {
-				break
-			}
-		}
+	type item struct {
+		key   string
+		what  string
+		count *int64
+		del   func(t time.Time, limit int) (int64, error)
 	}
-	if t, ok := before(sysconf.KeyCleanupNotifyDays); ok {
-		n, err := store.NotifyTasksDeleteBefore(ctx, pool, t)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("清理通知记录：%w", err))
-		}
-		st.NotifyTasks = n
+	items := []item{
+		{sysconf.KeyCleanupUnpaidDays, "清理未支付订单", &st.UnpaidOrders, func(t time.Time, limit int) (int64, error) {
+			return store.OrdersDeleteUnpaidBefore(ctx, pool, t, limit)
+		}},
+		{sysconf.KeyCleanupNotifyDays, "清理通知记录", &st.NotifyTasks, func(t time.Time, limit int) (int64, error) {
+			return store.NotifyTasksDeleteBefore(ctx, pool, t, limit)
+		}},
+		{sysconf.KeyCleanupRiskDays, "清理风控记录", &st.RiskEvents, func(t time.Time, limit int) (int64, error) {
+			return store.RiskEventsDeleteBefore(ctx, pool, t, limit)
+		}},
+		{sysconf.KeyCleanupLogDays, "清理操作日志", &st.AuditLogs, func(t time.Time, limit int) (int64, error) {
+			return store.AuditDeleteBefore(ctx, pool, t, limit)
+		}},
 	}
-	if t, ok := before(sysconf.KeyCleanupRiskDays); ok {
-		n, err := store.RiskEventsDeleteBefore(ctx, pool, t)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("清理风控记录：%w", err))
+	for _, it := range items {
+		t, ok := before(it.key)
+		if !ok || ctx.Err() != nil {
+			continue
 		}
-		st.RiskEvents = n
-	}
-	if t, ok := before(sysconf.KeyCleanupLogDays); ok {
-		n, err := store.AuditDeleteBefore(ctx, pool, t)
+		n, err := deleteInBatches(ctx, func(limit int) (int64, error) { return it.del(t, limit) })
+		*it.count = n
 		if err != nil {
-			errs = append(errs, fmt.Errorf("清理操作日志：%w", err))
+			errs = append(errs, fmt.Errorf("%s：%w", it.what, err))
 		}
-		st.AuditLogs = n
 	}
 	n, err := store.BlacklistDeleteExpired(ctx, pool, now)
 	if err != nil {
@@ -148,18 +171,50 @@ var NotifyDelays = []time.Duration{time.Minute, 9 * time.Minute, 40 * time.Minut
 const (
 	notifyBodyLimit = 4 << 10 // 响应体最多读 4KB
 	notifyPoll      = time.Second
+
+	defaultBreakerThreshold = 5                // 同一主机连续失败多少次后熔断
+	defaultBreakerCooldown  = 30 * time.Second // 首次熔断时长；再次失败翻倍，上限 breakerMaxCooldown
+	breakerMaxCooldown      = 10 * time.Minute
+	breakerProbeWait        = 10 * time.Second // 半开状态下已有探测请求在途时，其余任务延后多久
+	breakerFailWindow       = 10 * time.Minute // 两次失败间隔超过这个时间就重新计数
 )
 
 // Notifier 投递商户回调：从 notify_tasks 认领到期任务，GET 商户的 notify_url，按结果写回任务。
+//
+// 隔离：
+//   - 认领按商户轮转，单个商户同时在途的投递数不超过 MerchantWorkers，一个商户积压或回调地址不可达不会占满全部并发；
+//   - 同一目标主机（host:port）连续失败（无响应、超时、5xx）达到阈值后熔断：熔断期间该主机的任务不发请求、
+//     不计尝试次数，直接延后到熔断结束；熔断结束后先放一个探测请求，成功即恢复，失败则熔断时长翻倍；
+//   - 首次投递用较短的超时（系统设置「回调首次投递超时」，默认 3 秒），重试用「回调超时」。
+//
+// 熔断状态与商户并发计数都在进程内，多个 worker 实例各自统计。
 type Notifier struct {
-	Pool    *pgxpool.Pool
-	Cache   *cache.Cache
-	Trade   *trade.Service
-	Conf    *sysconf.Service
-	HTTP    *http.Client // 必须是防 SSRF 的客户端（App.NotifyHTTP）
-	Logger  *slog.Logger
-	Now     func() time.Time
-	Workers int // 并发投递数
+	Pool   *pgxpool.Pool
+	Cache  *cache.Cache
+	Trade  *trade.Service
+	Conf   *sysconf.Service
+	HTTP   *http.Client // 必须是防 SSRF 的客户端（App.NotifyHTTP）
+	Logger *slog.Logger
+	Now    func() time.Time
+
+	Workers         int // 并发投递数
+	MerchantWorkers int // 单个商户同时在途的投递数上限，默认 Workers/4（至少 1）
+
+	BreakerThreshold int           // 熔断阈值（连续失败次数），默认 5
+	BreakerCooldown  time.Duration // 首次熔断时长，默认 30 秒
+
+	mu       sync.Mutex
+	inflight map[int64]int // 商户 → 本实例在途的投递数
+	hosts    map[string]*hostState
+}
+
+// hostState 是一个目标主机的熔断状态。
+type hostState struct {
+	fails     int           // 连续失败次数
+	openUntil time.Time     // 非零：熔断到这个时间
+	cooldown  time.Duration // 当前熔断时长
+	probing   bool          // 半开：已放行一个探测请求，结果未出
+	lastSeen  time.Time
 }
 
 // NewNotifier 用 App 的依赖创建投递器。
@@ -171,10 +226,14 @@ func NewNotifier(a *app.App) *Notifier {
 	if a.Cfg != nil && a.Cfg.NotifyWorkers > 0 {
 		n.Workers = a.Cfg.NotifyWorkers
 	}
+	if a.Cfg != nil && a.Cfg.NotifyMerchantWorkers > 0 {
+		n.MerchantWorkers = a.Cfg.NotifyMerchantWorkers
+	}
 	return n
 }
 
-func (n *Notifier) timeout(ctx context.Context) time.Duration {
+// retryTimeout 是重试投递的超时（系统设置「回调超时」，默认 10 秒）。
+func (n *Notifier) retryTimeout(ctx context.Context) time.Duration {
 	secs := int64(10)
 	if n.Conf != nil {
 		if v := n.Conf.GetInt(ctx, sysconf.KeyNotifyTimeoutSeconds); v > 0 {
@@ -182,6 +241,21 @@ func (n *Notifier) timeout(ctx context.Context) time.Duration {
 		}
 	}
 	return time.Duration(secs) * time.Second
+}
+
+// timeout 返回第 attempts+1 次投递的超时：首次用「回调首次投递超时」（默认 3 秒，不超过重试超时），之后用重试超时。
+func (n *Notifier) timeout(ctx context.Context, attempts int) time.Duration {
+	retry := n.retryTimeout(ctx)
+	if attempts > 0 {
+		return retry
+	}
+	first := int64(3)
+	if n.Conf != nil {
+		if v := n.Conf.GetInt(ctx, sysconf.KeyNotifyFirstTimeoutSeconds); v > 0 {
+			first = v
+		}
+	}
+	return min(time.Duration(first)*time.Second, retry)
 }
 
 func (n *Notifier) maxAttempts(ctx context.Context) int {
@@ -201,32 +275,102 @@ func (n *Notifier) workers() int {
 	return n.Workers
 }
 
-// claim 认领最多 limit 个到期任务。租约 = 单次投递超时 + 30 秒：投递中途进程崩溃的任务会在租约到期后被重新认领。
-func (n *Notifier) claim(ctx context.Context, limit int) ([]model.NotifyTask, error) {
-	return store.NotifyTasksClaimDue(ctx, n.Pool, n.Now(), limit, n.timeout(ctx)+30*time.Second)
+func (n *Notifier) merchantWorkers() int {
+	if n.MerchantWorkers > 0 {
+		return n.MerchantWorkers
+	}
+	return max(1, n.workers()/4)
 }
 
-// RunOnce 认领一批到期任务并发投递，全部结束后返回投递的任务数（测试与 CLI 用）。
-func (n *Notifier) RunOnce(ctx context.Context) (int, error) {
-	tasks, err := n.claim(ctx, n.workers()*4)
-	if err != nil {
-		return 0, err
+// claim 认领最多 limit 个到期任务（按商户轮转，扣除本实例各商户已在途的数量），并把它们计入在途。
+// 租约 = 最长的单次投递超时 + 30 秒：投递中途进程崩溃的任务会在租约到期后被重新认领。
+func (n *Notifier) claim(ctx context.Context, limit int) ([]model.NotifyTask, error) {
+	n.mu.Lock()
+	busy := make(map[int64]int, len(n.inflight))
+	for id, c := range n.inflight {
+		busy[id] = c
 	}
-	sem := make(chan struct{}, n.workers())
-	var wg sync.WaitGroup
+	n.mu.Unlock()
+	tasks, err := store.NotifyTasksClaimDue(ctx, n.Pool, store.NotifyClaim{
+		Now: n.Now(), Limit: limit, Lease: n.retryTimeout(ctx) + 30*time.Second,
+		PerMerchant: n.merchantWorkers(), Busy: busy,
+	})
+	if err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	if n.inflight == nil {
+		n.inflight = map[int64]int{}
+	}
+	for i := range tasks {
+		n.inflight[tasks[i].MerchantID]++
+	}
+	n.mu.Unlock()
+	return tasks, nil
+}
+
+// release 在一个任务投递结束后把它移出在途计数。
+func (n *Notifier) release(merchantID int64) {
+	n.mu.Lock()
+	if n.inflight[merchantID] <= 1 {
+		delete(n.inflight, merchantID)
+	} else {
+		n.inflight[merchantID]--
+	}
+	n.mu.Unlock()
+}
+
+// launch 在并发槽内异步投递已认领的任务；结束时释放槽位与商户在途计数，并调用 done。
+func (n *Notifier) launch(ctx context.Context, tasks []model.NotifyTask, sem chan struct{}, wg *sync.WaitGroup, done func()) {
 	for i := range tasks {
 		sem <- struct{}{}
 		wg.Add(1)
 		go func(t model.NotifyTask) {
-			defer func() { <-sem; wg.Done() }()
-			n.Deliver(ctx, t)
+			defer func() { n.release(t.MerchantID); <-sem; wg.Done(); done() }()
+			// 投递不随循环取消而半途而废：最长只有一个 HTTP 超时
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout(ctx, t.Attempts)+10*time.Second)
+			defer cancel()
+			n.Deliver(dctx, t)
 		}(tasks[i])
 	}
-	wg.Wait()
-	return len(tasks), nil
 }
 
-// Run 是常驻循环：有空闲并发槽就认领任务并投递；空闲时等待唤醒消息（支付成功后发布）或 1 秒轮询。
+// RunOnce 认领并投递当前到期的任务，全部结束后返回投递（含熔断延后）的任务数（测试与 CLI 用）。
+// 调度方式与 Run 相同（商户并发上限、轮转），一次最多处理 Workers×4 个任务。
+func (n *Notifier) RunOnce(ctx context.Context) (int, error) {
+	sem := make(chan struct{}, n.workers())
+	finished := make(chan struct{}, n.workers()*4)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	total, budget := 0, n.workers()*4
+	for total < budget && ctx.Err() == nil {
+		free := min(cap(sem)-len(sem), budget-total)
+		got := 0
+		if free > 0 {
+			tasks, err := n.claim(ctx, free)
+			if err != nil {
+				return total, err
+			}
+			got = len(tasks)
+			total += got
+			n.launch(ctx, tasks, sem, &wg, func() { finished <- struct{}{} })
+		}
+		if free > 0 && got == free {
+			continue
+		}
+		if len(sem) == 0 && got == 0 {
+			break // 没有在途的、也领不到新的
+		}
+		// 等一个在途任务结束（释放并发槽与商户名额）后再领
+		select {
+		case <-finished:
+		case <-ctx.Done():
+		}
+	}
+	return total, nil
+}
+
+// Run 是常驻循环：有空闲并发槽就认领任务并投递；空闲时等待唤醒消息（支付成功后发布）、在途任务结束或 1 秒轮询。
 // ctx 取消后等在途的投递结束再返回。
 func (n *Notifier) Run(ctx context.Context) error {
 	wake := make(chan struct{}, 1)
@@ -261,17 +405,7 @@ func (n *Notifier) Run(ctx context.Context) error {
 				return fmt.Errorf("认领回调任务失败：%w", err) // 交给调度器按退避重启
 			}
 			more = len(tasks) == free
-			for i := range tasks {
-				sem <- struct{}{}
-				wg.Add(1)
-				go func(t model.NotifyTask) {
-					defer func() { <-sem; wg.Done(); poke() }()
-					// 投递不随循环取消而半途而废：最长只有一个 HTTP 超时
-					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout(ctx)+10*time.Second)
-					defer cancel()
-					n.Deliver(dctx, t)
-				}(tasks[i])
-			}
+			n.launch(ctx, tasks, sem, &wg, poke)
 		}
 		if more {
 			continue
@@ -292,55 +426,86 @@ func (n *Notifier) Run(ctx context.Context) error {
 	}
 }
 
-// Deliver 投递一个已认领的任务并把结果写回 notify_tasks：
+// Deliver 投递一个已认领的任务并把结果写回 notify_tasks（写回带领取时的租约令牌 t.NextAt）：
 //
-//   - 响应体去掉首尾空白后等于 success（不区分大小写）→ 成功；
+//   - 响应体包含 success / SUCCESS / Success（与易支付一致）→ 成功；
 //   - 否则按 NotifyDelays 安排下一次重试；达到最大尝试次数 → 放弃；
-//   - 目标地址被防 SSRF 规则拒绝、地址不合法、订单不存在 → 重试也不会成功，直接放弃。
+//   - 目标地址被防 SSRF 规则拒绝、地址不合法、订单不存在 → 重试也不会成功，直接放弃；
+//   - 目标主机熔断中 → 不发请求、不计次数，延后到熔断结束。
 func (n *Notifier) Deliver(ctx context.Context, t model.NotifyTask) {
-	code, fatal, err := n.send(ctx, t)
+	target, host, fatal, err := n.prepare(ctx, t)
+	code := 0
+	if err == nil {
+		if ok, until := n.allowHost(host); !ok {
+			if _, werr := store.NotifyTaskDefer(ctx, n.Pool, t.ID, t.NextAt, until, "目标主机连续投递失败，已暂停投递，"+until.In(model.Location).Format("15:04:05")+" 后重试"); werr != nil {
+				n.Logger.Error("worker: 延后回调任务失败", "trade_no", t.TradeNo, "err", werr)
+			}
+			return
+		}
+		code, fatal, err = n.send(ctx, t, target)
+		n.recordHost(host, code, fatal, err)
+	}
 	now := n.Now()
 	attempt := t.Attempts + 1
 
-	var werr error
+	var (
+		hit  bool
+		werr error
+	)
 	switch {
 	case err == nil:
-		_, werr = store.NotifyTaskSuccess(ctx, n.Pool, t.ID, now, code)
+		hit, werr = store.NotifyTaskSuccess(ctx, n.Pool, t.ID, t.NextAt, now, code)
 	case fatal || attempt >= n.maxAttempts(ctx):
-		_, werr = store.NotifyTaskAbandon(ctx, n.Pool, t.ID, now, code, err.Error())
+		hit, werr = store.NotifyTaskAbandon(ctx, n.Pool, t.ID, t.NextAt, now, code, err.Error())
 		n.Logger.Warn("worker: 商户回调已放弃", "trade_no", t.TradeNo, "attempts", attempt, "code", code, "err", err)
 	default:
 		delay := NotifyDelays[min(attempt, len(NotifyDelays))-1]
-		_, werr = store.NotifyTaskRetry(ctx, n.Pool, t.ID, now, code, err.Error(), now.Add(delay))
+		hit, werr = store.NotifyTaskRetry(ctx, n.Pool, t.ID, t.NextAt, now, code, err.Error(), now.Add(delay))
 	}
-	if werr != nil {
+	switch {
+	case werr != nil:
 		// 写回失败：任务保持「待投递」，租约到期后会被重新认领（商户可能收到重复通知，协议允许）
 		n.Logger.Error("worker: 写回回调结果失败", "trade_no", t.TradeNo, "err", werr)
+	case !hit:
+		// 租约已过期并被重新认领、或后台手动重发改写了任务：以对方为准，不覆盖
+		n.Logger.Warn("worker: 回调任务租约已失效，本次结果未写回", "trade_no", t.TradeNo)
 	}
+}
+
+// prepare 读取订单并生成带签名的回调地址。返回地址、目标主机（host:port，用于熔断）与失败原因。
+func (n *Notifier) prepare(ctx context.Context, t model.NotifyTask) (target, host string, fatal bool, err error) {
+	o, err := store.OrderGet(ctx, n.Pool, t.TradeNo)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", "", true, errors.New("订单不存在")
+		}
+		return "", "", false, errors.New("读取订单失败")
+	}
+	target, err = n.Trade.NotifyURL(ctx, o)
+	if err != nil {
+		return "", "", false, errors.New("生成回调参数失败：" + model.ErrMsg(err, "系统错误"))
+	}
+	if target == "" {
+		return "", "", true, errors.New("订单没有异步通知地址")
+	}
+	if !httpx.IsHTTPURL(o.NotifyURL) {
+		return "", "", true, errors.New("通知地址不是合法的 http(s) 地址")
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" {
+		return "", "", true, errors.New("通知地址格式不正确")
+	}
+	host = strings.ToLower(u.Host)
+	if u.Port() == "" {
+		host += map[string]string{"http": ":80", "https": ":443"}[strings.ToLower(u.Scheme)]
+	}
+	return target, host, false, nil
 }
 
 // send 执行一次 HTTP 投递。返回 HTTP 状态码（未拿到响应为 0）、失败原因、以及该失败是否不必重试。
 // 返回的错误文本会存入 notify_tasks.last_error，因此不得包含带签名的完整地址。
-func (n *Notifier) send(ctx context.Context, t model.NotifyTask) (code int, fatal bool, err error) {
-	o, err := store.OrderGet(ctx, n.Pool, t.TradeNo)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return 0, true, errors.New("订单不存在")
-		}
-		return 0, false, errors.New("读取订单失败")
-	}
-	target, err := n.Trade.NotifyURL(ctx, o)
-	if err != nil {
-		return 0, false, errors.New("生成回调参数失败：" + model.ErrMsg(err, "系统错误"))
-	}
-	if target == "" {
-		return 0, true, errors.New("订单没有异步通知地址")
-	}
-	if !httpx.IsHTTPURL(o.NotifyURL) {
-		return 0, true, errors.New("通知地址不是合法的 http(s) 地址")
-	}
-
-	rctx, cancel := context.WithTimeout(ctx, n.timeout(ctx))
+func (n *Notifier) send(ctx context.Context, t model.NotifyTask, target string) (code int, fatal bool, err error) {
+	rctx, cancel := context.WithTimeout(ctx, n.timeout(ctx, t.Attempts))
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -359,17 +524,118 @@ func (n *Notifier) send(ctx context.Context, t model.NotifyTask) (code int, fata
 	if rerr != nil && len(body) == 0 {
 		return resp.StatusCode, false, errors.New("读取响应失败：" + netErrText(rerr))
 	}
-	if isSuccessAck(body) {
+	strict := n.Conf != nil && n.Conf.GetString(ctx, sysconf.KeyNotifySuccessMatch) == "1"
+	if isSuccessAck(body, strict) {
 		return resp.StatusCode, false, nil
 	}
 	return resp.StatusCode, false, fmt.Errorf("商户未返回 success（HTTP %d）：%s", resp.StatusCode, snippet(body))
 }
 
-// isSuccessAck 判断商户应答是否表示已收到通知：去掉 BOM 与首尾空白后以 success 开头（不区分大小写）。
-// 兼容易支付商户常见的写法（如 "success<br>"、"SUCCESS\n"），同时拒绝 "fail"、"unsuccess" 之类的应答。
-func isSuccessAck(body []byte) bool {
-	s := strings.TrimSpace(strings.TrimPrefix(string(body), "\ufeff"))
-	return len(s) >= 7 && strings.EqualFold(s[:7], "success")
+// isSuccessAck 判断商户应答是否表示已收到通知（都不看 HTTP 状态码）：
+//
+//   - 默认：响应体中包含 success、SUCCESS 或 Success 之一即为成功，与易支付的判定一致
+//     （"ok:success"、"<p>SUCCESS</p>" 都算成功，"sUcCeSs" 这类大小写混写不算）；
+//   - strict（系统设置「回调成功判定」选严格）：去掉 BOM 与首尾空白后以 success 开头（不区分大小写），
+//     "success<br>"、"SUCCESS\n" 算成功，"unsuccess"、"error: success?" 不算。
+func isSuccessAck(body []byte, strict bool) bool {
+	s := string(body)
+	if strict {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "\ufeff"))
+		return len(s) >= 7 && strings.EqualFold(s[:7], "success")
+	}
+	return strings.Contains(s, "success") || strings.Contains(s, "SUCCESS") || strings.Contains(s, "Success")
+}
+
+// ---------------------------------------------------------------- 目标主机熔断
+
+func (n *Notifier) breakerThreshold() int {
+	if n.BreakerThreshold > 0 {
+		return n.BreakerThreshold
+	}
+	return defaultBreakerThreshold
+}
+
+func (n *Notifier) breakerCooldown() time.Duration {
+	if n.BreakerCooldown > 0 {
+		return n.BreakerCooldown
+	}
+	return defaultBreakerCooldown
+}
+
+// allowHost 判断现在能否向 host 发请求。不能时返回建议的延后时间（熔断结束时间加少量随机抖动，避免到点后一拥而上）。
+func (n *Notifier) allowHost(host string) (bool, time.Time) {
+	now := n.Now()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	st := n.hosts[host]
+	if st == nil || st.openUntil.IsZero() {
+		return true, time.Time{}
+	}
+	st.lastSeen = now
+	jitter := time.Duration(rand.Int64N(int64(st.cooldown/5) + 1))
+	if now.Before(st.openUntil) {
+		return false, st.openUntil.Add(jitter)
+	}
+	if st.probing { // 半开：已有探测请求在途
+		return false, now.Add(breakerProbeWait + jitter)
+	}
+	st.probing = true
+	return true, time.Time{}
+}
+
+// recordHost 记录一次投递结果：拿到响应（非 5xx）即视为主机正常；无响应、超时与 5xx 计为失败。
+func (n *Notifier) recordHost(host string, code int, fatal bool, err error) {
+	now := n.Now()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.hosts == nil {
+		n.hosts = map[string]*hostState{}
+	}
+	st := n.hosts[host]
+	if fatal { // 地址被拒绝等与主机可用性无关：不计入，但要结束可能的探测
+		if st != nil {
+			st.probing = false
+		}
+		return
+	}
+	healthy := err == nil || (code > 0 && code < 500)
+	if healthy {
+		if st != nil {
+			delete(n.hosts, host)
+		}
+		return
+	}
+	if st == nil {
+		if len(n.hosts) >= 10000 {
+			n.pruneHostsLocked(now)
+		}
+		st = &hostState{}
+		n.hosts[host] = st
+	}
+	if st.openUntil.IsZero() && now.Sub(st.lastSeen) > breakerFailWindow {
+		st.fails = 0 // 「连续失败」只看最近一段时间，隔很久的零星失败不累计
+	}
+	st.fails++
+	st.lastSeen = now
+	switch {
+	case st.probing: // 探测失败：熔断时长翻倍
+		st.probing = false
+		st.cooldown = min(st.cooldown*2, breakerMaxCooldown)
+		st.openUntil = now.Add(st.cooldown)
+	case st.openUntil.IsZero() && st.fails >= n.breakerThreshold():
+		st.cooldown = n.breakerCooldown()
+		st.openUntil = now.Add(st.cooldown)
+		n.Logger.Warn("worker: 商户回调目标主机连续失败，暂停投递", "host", host, "fails", st.fails, "cooldown", st.cooldown.String())
+	}
+}
+
+// pruneHostsLocked 清掉一小时没有动静的主机状态，防止内存无限增长。调用方持有 n.mu。
+func (n *Notifier) pruneHostsLocked(now time.Time) {
+	for h, st := range n.hosts {
+		if now.Sub(st.lastSeen) > time.Hour {
+			delete(n.hosts, h)
+		}
+	}
 }
 
 // netErrText 返回不含请求地址的网络错误描述（*url.Error 的文本带完整 URL，里面有签名）。

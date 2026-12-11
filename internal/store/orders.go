@@ -319,7 +319,7 @@ func OrderCountByDay(ctx context.Context, q db.Querier, day model.Date) ([]Order
 }
 
 // OrdersDeleteUnpaidBefore 删除 before 之前创建、从未支付且没有退款/回调记录的订单（cleanup 任务用），返回删除行数。
-// 每次最多删除 limit 条，调用方循环直到返回 0。
+// 每次最多删除 limit 条，调用方循环直到返回 0。选取走 orders_unpaid_any_created_idx（status = 0 的部分索引，含已关闭订单）。
 func OrdersDeleteUnpaidBefore(ctx context.Context, q db.Querier, before time.Time, limit int) (int64, error) {
 	return execN(ctx, q, `
 		WITH picked AS MATERIALIZED (
