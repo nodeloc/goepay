@@ -199,6 +199,21 @@ func TestJournalDatabaseGuards(t *testing.T) {
 	testutil.AssertLedger(t, pool)
 }
 
+// 刚启用账本（最早的凭证就在今天、从未日结）时，日结任务应当无事可做，而不是报错。
+func TestJournalRollupFirstDayToday(t *testing.T) {
+	pool := testutil.NewDB(t)
+	ctx := testutil.Ctx(t)
+	l := ledger.New(ledger.Deps{Pool: pool, Now: func() time.Time { return model.DateOf(time.Now()).Time().Add(12 * time.Hour) }})
+	m := testutil.NewMerchant(t, pool)
+	if _, err := l.ChangeAuto(ctx, ledger.ChangeInput{MerchantID: m.ID, Direction: model.DirIncome, Amount: 100, BizType: model.BalAdjust}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := l.Rollup(ctx)
+	if err != nil || res.Days != 0 {
+		t.Fatalf("首日日结应为空操作：%+v %v", res, err)
+	}
+}
+
 // 日结前后的科目余额表一致；日结只接受已经结束、且连续的业务日。
 func TestJournalRollupAndTrial(t *testing.T) {
 	pool := testutil.NewDB(t)

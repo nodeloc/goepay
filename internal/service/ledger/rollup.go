@@ -45,6 +45,10 @@ func (s *Service) Rollup(ctx context.Context) (*RollupResult, error) {
 	} else if !through.Before(last) {
 		return &RollupResult{From: through, To: through}, nil // 已经日结到最新
 	}
+	if last.Before(from) {
+		// 最早的凭证所在业务日还没结束（例如刚升级：期初凭证记在今天），暂时没有可日结的日子
+		return &RollupResult{}, nil
+	}
 	return s.RollupRange(ctx, from, last)
 }
 
