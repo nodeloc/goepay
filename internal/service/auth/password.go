@@ -1,0 +1,173 @@
+package auth
+
+import (
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/nodeloc/goepay/internal/model"
+)
+
+// argon2id 参数（OWASP 推荐的最低配置之一：19 MiB 内存、2 轮、1 线程）。调整后旧哈希会在下次登录成功时自动升级。
+const (
+	argonTime    uint32 = 2
+	argonMemory  uint32 = 19 * 1024 // KiB
+	argonThreads uint8  = 1
+	argonSaltLen        = 16
+	argonKeyLen  uint32 = 32
+)
+
+// 口令长度限制。
+const (
+	MinPasswordLen = 8
+	MaxPasswordLen = 128
+)
+
+// LegacyMD5Prefix 是从易支付导入的商户旧口令哈希的前缀：epaymd5$<32 位 hex>。
+const LegacyMD5Prefix = "epaymd5$"
+
+// legacyMD5Pepper 是易支付旧口令算法里的固定串：hash = md5( md5(口令) + md5(pepper + 商户ID) )。
+const legacyMD5Pepper = "1277180438"
+
+// ValidatePassword 校验新口令是否满足最低要求（长度 8~128，不能全是空白）。
+func ValidatePassword(pw string) error {
+	n := utf8.RuneCountInString(pw)
+	if n < MinPasswordLen {
+		return model.BadRequest("密码至少 %d 位", MinPasswordLen)
+	}
+	if len(pw) > MaxPasswordLen {
+		return model.BadRequest("密码过长")
+	}
+	if strings.TrimSpace(pw) == "" {
+		return model.BadRequest("密码不能全为空白字符")
+	}
+	return nil
+}
+
+// HashPassword 用 argon2id 生成口令哈希，输出标准 PHC 字符串：
+// $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>（base64 无填充）。
+func HashPassword(pw string) (string, error) {
+	salt := make([]byte, argonSaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	key := argon2.IDKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
+		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
+}
+
+// VerifyPassword 校验口令，兼容三种哈希：
+//
+//   - argon2id（本系统生成）；参数与当前配置不同时 needsRehash=true；
+//   - bcrypt（$2y$ / $2a$ / $2b$，导入的管理员口令）；校验成功 needsRehash=true；
+//   - epaymd5$<32hex>（导入的商户旧口令）；需要 legacySalt = 商户 ID 的十进制字符串；校验成功 needsRehash=true。
+//
+// needsRehash 为 true 时，调用方应在登录成功后用 HashPassword 重新生成并保存。
+// 哈希为空或格式未知时返回 false（空哈希表示该账号未设置口令，任何口令都不匹配）。
+func VerifyPassword(hash, pw, legacySalt string) (ok, needsRehash bool) {
+	switch {
+	case strings.HasPrefix(hash, "$argon2id$") || strings.HasPrefix(hash, "argon2id$"):
+		return verifyArgon2(hash, pw)
+	case strings.HasPrefix(hash, "$2y$") || strings.HasPrefix(hash, "$2a$") || strings.HasPrefix(hash, "$2b$"):
+		return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil, true
+	case strings.HasPrefix(hash, LegacyMD5Prefix):
+		want := strings.ToLower(hash[len(LegacyMD5Prefix):])
+		if len(want) != 32 {
+			return false, false
+		}
+		got := LegacyMD5Hash(pw, legacySalt)
+		return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1, true
+	}
+	return false, false
+}
+
+// LegacyMD5Hash 计算易支付旧商户口令哈希（32 位小写 hex，不含前缀）。导入器与测试使用。
+func LegacyMD5Hash(pw, salt string) string {
+	inner := md5Hex(pw) + md5Hex(legacyMD5Pepper+salt)
+	return md5Hex(inner)
+}
+
+func md5Hex(s string) string {
+	sum := md5.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+type argonParams struct {
+	memory, time uint32
+	threads      uint8
+	salt, key    []byte
+}
+
+func parseArgon2(hash string) (*argonParams, error) {
+	parts := strings.Split(strings.TrimPrefix(hash, "$"), "$")
+	// argon2id, v=19, m=..,t=..,p=.., salt, key
+	if len(parts) != 5 || parts[0] != "argon2id" {
+		return nil, errors.New("bad format")
+	}
+	if v, err := strconv.Atoi(strings.TrimPrefix(parts[1], "v=")); err != nil || v != argon2.Version {
+		return nil, errors.New("bad version")
+	}
+	p := &argonParams{}
+	for _, kv := range strings.Split(parts[2], ",") {
+		k, v, _ := strings.Cut(kv, "=")
+		n, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return nil, errors.New("bad param")
+		}
+		switch k {
+		case "m":
+			p.memory = uint32(n)
+		case "t":
+			p.time = uint32(n)
+		case "p":
+			if n > 255 {
+				return nil, errors.New("bad param")
+			}
+			p.threads = uint8(n)
+		}
+	}
+	// 防止被构造的哈希耗尽内存 / CPU
+	if p.memory < 8 || p.memory > 1<<20 || p.time < 1 || p.time > 16 || p.threads < 1 || p.threads > 16 {
+		return nil, errors.New("param out of range")
+	}
+	var err error
+	if p.salt, err = base64.RawStdEncoding.DecodeString(parts[3]); err != nil || len(p.salt) < 8 {
+		return nil, errors.New("bad salt")
+	}
+	if p.key, err = base64.RawStdEncoding.DecodeString(parts[4]); err != nil || len(p.key) < 16 || len(p.key) > 128 {
+		return nil, errors.New("bad key")
+	}
+	return p, nil
+}
+
+func verifyArgon2(hash, pw string) (ok, needsRehash bool) {
+	p, err := parseArgon2(hash)
+	if err != nil {
+		return false, false
+	}
+	got := argon2.IDKey([]byte(pw), p.salt, p.time, p.memory, p.threads, uint32(len(p.key)))
+	if subtle.ConstantTimeCompare(got, p.key) != 1 {
+		return false, false
+	}
+	outdated := p.memory != argonMemory || p.time != argonTime || p.threads != argonThreads ||
+		len(p.key) != int(argonKeyLen) || !strings.HasPrefix(hash, "$")
+	return true, outdated
+}
+
+// dummyHash 用于账号不存在时做一次等价耗时的校验，避免通过响应时间探测账号是否存在。
+var dummyHash, _ = HashPassword("goepay-dummy-password")
+
+// DummyVerify 做一次必然失败、耗时与真实校验相当的口令校验。
+func DummyVerify(pw string) {
+	_, _ = VerifyPassword(dummyHash, pw, "")
+}

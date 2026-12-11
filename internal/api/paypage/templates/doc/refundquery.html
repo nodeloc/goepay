@@ -1,0 +1,34 @@
+{{define "doc"}}
+<p class="lede">查询一笔退款的处理结果。发起退款后没有拿到明确结果（例如请求超时）时，用它确认退款是否成功。</p>
+
+<h2 id="endpoint">接口地址</h2>
+<pre class="code"><code>POST {{.API}}api/pay/refundquery</code></pre>
+
+<h2 id="params">请求参数</h2>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+平台退款单号|refund_no|二选一|String|2026010112300054321|
+商户退款单号|out_refund_no|二选一|String|R20260101120000001|
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+
+<h2 id="response">返回参数</h2>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 表示查询成功（不代表退款成功）
+错误信息|msg|String||
+平台退款单号|refund_no|String|2026010112300054321|
+商户退款单号|out_refund_no|String|R20260101120000001|
+平台订单号|trade_no|String|2026010112000012345|
+商户订单号|out_trade_no|String|20260101120000001|
+退款金额|money|String|1.00|
+扣减的商户余额|reducemoney|String|1.00|
+退款状态|status|Int|1|^1^ 表示退款成功；其它值表示尚未成功
+退款时间|addtime|String|2026-01-01 12:30:00|
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+<p><code>status</code> 不为 <code>1</code> 时，退款可能仍在处理，也可能已经失败。可以间隔一段时间再查；长时间没有成功的，请在商户中心的退款记录里查看具体原因。</p>
+{{end}}

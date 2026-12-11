@@ -1,0 +1,12 @@
+{{define "content"}}
+<section class="card pay" aria-labelledby="scheme-title">
+  {{template "order" .D.Order}}
+  <h1 id="scheme-title" class="sr">打开 App 支付</h1>
+  <p class="status" id="status" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span id="status-text">正在打开支付 App</span></p>
+  <div class="actions actions-col">
+    <a class="btn btn-primary" id="open-btn" href="{{.D.OpenURL}}">打开 App 支付</a>
+    <a class="btn btn-ghost" href="{{.D.ReturnPath}}">我已完成支付</a>
+  </div>
+  <p class="hint hint-sub">没有反应？请确认已安装对应的 App，然后点击上方按钮。</p>
+</section>
+{{end}}

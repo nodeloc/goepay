@@ -1,0 +1,40 @@
+/* 投诉（前缀 cp-），结构对应 design/admin/Complaints.dc.html */
+.cp-layout { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.cp-list { flex: 1 1 340px; min-width: 0; padding: 16px; gap: 12px; }
+.cp-list-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cp-list-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.cp-list-head > .cp-head-end { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.cp-items { display: flex; flex-direction: column; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.cp-item { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--radius-md); border: 1px solid var(--line); background: transparent; }
+.cp-item:hover { background: var(--bg-hover); }
+.cp-item[aria-current=true] { border-color: var(--primary-text); background: var(--primary-soft); }
+.cp-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cp-item-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cp-item-top > span:first-child { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cp-item-top > .pa-tag { margin-left: auto; flex: none; }
+.cp-item-meta { font-size: 12px; color: var(--ink-muted); display: flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
+.cp-item-meta .pa-icon { width: 12px; height: 12px; flex: none; }
+.cp-detail { flex: 2 1 520px; min-width: 0; }
+.cp-box { display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: var(--radius-md); background: var(--bg-raised); }
+.cp-box--line { background: transparent; border: 1px solid var(--line); }
+.cp-box--platform { background: var(--primary-soft); }
+.cp-box > span:first-child { font-size: 12px; color: var(--ink-muted); display: flex; gap: 8px; flex-wrap: wrap; }
+.cp-box > p { margin: 0; font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-replies { display: flex; flex-direction: column; gap: 12px; }
+.cp-imgs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.cp-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 16px; border-top: 1px solid var(--line); }
+.cp-actions > .cp-end { margin-left: auto; }
+.cp-empty-detail { min-height: 240px; display: grid; place-content: center; }
+.cp-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--space-2); }
+.cp-list > .pa-input { flex: none; }
+.cp-list .pa-table-foot { padding: 0; border-top: 0; flex-wrap: wrap; gap: var(--space-2); }
+.cp-reply-form { display: flex; flex-direction: column; gap: var(--space-3); }
+.cp-counter { font-size: 12px; color: var(--ink-muted); text-align: right; }
+.cp-order { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: center; font-size: 13px; }
+.cp-order > span { display: flex; flex-direction: column; gap: 2px; }
+.cp-order > span > small { font-size: 12px; color: var(--ink-muted); }
+@media (max-width: 900px) {
+  .cp-detail--empty { display: none; }
+  /* 选中后滚动到详情：留足高度，避免详情加载中页面太短滚不到位 */
+  .cp-detail { min-height: calc(100dvh - 120px); }
+}

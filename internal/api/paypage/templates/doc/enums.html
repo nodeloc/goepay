@@ -1,0 +1,73 @@
+{{define "doc"}}
+<p class="lede">接口里各个枚举参数的取值。</p>
+
+<h2 id="type">支付方式（type）</h2>
+{{if .PayTypes}}
+<p>本站当前开放的支付方式：</p>
+<div class="table-wrap" tabindex="0" role="group" aria-label="表格，可横向滚动"><table>
+  <thead><tr><th scope="col">调用值</th><th scope="col">名称</th></tr></thead>
+  <tbody>
+  {{range .PayTypes}}<tr><td><code>{{.Name}}</code></td><td>{{.ShowName}}</td></tr>
+  {{end}}
+  </tbody>
+</table></div>
+<p>商户实际可用的支付方式还取决于所在的商户组与通道配置，以商户中心显示的为准。</p>
+{{else}}
+<p>常见的取值是 <code>alipay</code>（支付宝）、<code>wxpay</code>（微信支付）、<code>qqpay</code>（QQ 钱包）、<code>bank</code>（银联）。实际开放的支付方式以商户中心显示的为准。</p>
+{{end}}
+
+<h2 id="device">设备类型（device）</h2>
+<p>告诉平台买家所处的环境，平台据此决定返回二维码、跳转地址还是其它调起方式。使用页面跳转支付时由平台自己判断，不需要传。</p>
+{{table "调用值|说明" `
+pc|电脑浏览器（默认）
+mobile|手机浏览器
+wechat|微信内置浏览器
+alipay|支付宝客户端
+qq|手机 QQ 内置浏览器
+`}}
+
+<h2 id="method">接口类型（method）</h2>
+{{table "调用值|说明" `
+web|通用网页支付，按 ^device^ 自动选择调起方式
+jump|跳转支付，只返回跳转地址
+jsapi|JSAPI 支付，需要买家的 openid
+app|APP 支付
+scan|付款码支付
+applet|小程序支付
+`}}
+
+<h2 id="paytype">调起方式（pay_type）</h2>
+{{table "取值|说明" `
+jump|跳转地址
+html|HTML 代码（自动提交的表单）
+qrcode|二维码内容
+urlscheme|拉起 App 或小程序的地址
+jsapi|JSAPI 调起参数
+app|APP 支付参数
+scan|付款码支付成功，返回订单信息
+`}}
+
+<h2 id="status">订单状态（status）</h2>
+{{table "状态值|说明" `
+0|未支付
+1|已支付
+2|已退款（含部分退款）
+3|已冻结
+`}}
+
+<h2 id="settle">结算方式（settle_type）</h2>
+{{table "状态值|说明" `
+1|支付宝
+2|微信
+3|QQ 钱包
+4|银行卡
+`}}
+
+<h2 id="transfer">转账方式</h2>
+{{table "调用值|说明" `
+alipay|支付宝
+wxpay|微信
+qqpay|QQ 钱包
+bank|银行卡
+`}}
+{{end}}

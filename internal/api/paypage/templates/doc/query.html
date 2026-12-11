@@ -1,0 +1,54 @@
+{{define "doc"}}
+<p class="lede">按平台订单号或商户订单号查询一笔订单的当前状态。没有收到通知、或者需要在页面上即时确认支付结果时使用。</p>
+
+<h2 id="endpoint">接口地址</h2>
+<pre class="code"><code>POST {{.API}}api/pay/query</code></pre>
+
+<h2 id="params">请求参数</h2>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+平台订单号|trade_no|二选一|String|2026010112000012345|
+商户订单号|out_trade_no|二选一|String|20260101120000001|
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+
+<h2 id="response">返回参数</h2>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 成功，其它值失败
+错误信息|msg|String||
+平台订单号|trade_no|String|2026010112000012345|
+商户订单号|out_trade_no|String|20260101120000001|
+上游订单号|api_trade_no|String||支付后才有
+支付方式|type|String|alipay|
+订单状态|status|Int|1|见下表
+商户 ID|pid|Int|1001|
+创建时间|addtime|String|2026-01-01 12:00:00|
+完成时间|endtime|String|2026-01-01 12:00:35|支付后才返回
+商品名称|name|String|VIP会员|
+金额|money|String|1.00|
+已退款金额|refundmoney|String|0.50|发生过退款才返回
+业务扩展参数|param|String||
+买家标识|buyer|String||
+买家 IP|clientip|String||
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+
+<h3 id="status">订单状态</h3>
+{{table "状态值|含义" `
+0|未支付（包括已关闭、已超时的订单）
+1|已支付
+2|已退款（含部分退款，具体金额看 ^refundmoney^）
+3|已冻结
+`}}
+
+<h2 id="usage">使用建议</h2>
+<ul>
+  <li>买家付款后，平台要等上游确认才会把订单置为已支付，刚付款的订单可能要等几秒。</li>
+  <li>轮询的间隔不要低于 2 秒，订单超时后停止轮询。</li>
+  <li>需要批量核对时使用<a href="/doc/merchant">订单列表</a>接口，而不是逐笔查询。</li>
+</ul>
+{{end}}

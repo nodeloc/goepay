@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>商户详情</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 1120px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-chevl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V4H4v12h4"></path></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"></path><path d="M20 4v4.5h-4.5"></path></symbol>
+<symbol id="i-login" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H8"></path></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="merchantdetail" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="merchantdetail" crumb1="商户管理" crumb2="商户详情" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-direction: column; gap: 16px">
+
+<div class="pa-card" style="flex-direction: row; flex-wrap: wrap; align-items: center; gap: 16px">
+<a class="pa-icon-btn" href="Merchants.dc.html" aria-label="返回商户列表"><svg class="pa-icon" aria-hidden="true"><use href="#i-chevl"></use></svg></a>
+<span class="pa-avatar" style="width: 48px; height: 48px; font-size: 18px">思</span>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap"><h1 style="margin: 0; font-size: 20px; font-weight: 600">思迈邮件</h1><span class="pa-mono" style="color: var(--ink-muted)">#1005</span><span class="pa-tag pa-tag--info pa-tag--plain">VIP</span><span class="pa-tag pa-tag--success">正常</span></div>
+<span style="font-size: 12px; color: var(--ink-muted)">shop-a.example.com · 陈立 138****2046 · 注册于 2026-03-14 · 已实名（企业）</span>
+</div>
+<div style="margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap">
+<button class="pa-btn"><svg class="pa-icon" aria-hidden="true"><use href="#i-login"></use></svg>登录商户后台</button>
+<button class="pa-btn"><svg class="pa-icon" aria-hidden="true"><use href="#i-edit"></use></svg>编辑</button>
+<button class="pa-btn pa-btn--danger"><svg class="pa-icon" aria-hidden="true"><use href="#i-lock"></use></svg>冻结商户</button>
+</div>
+</div>
+
+<section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px">
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">可用余额(元)</span><span class="pa-stat-value">¥18,420.36</span><span class="pa-stat-foot">下次结算 <b>11-28 02:00</b></span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">冻结金额(元)</span><span class="pa-stat-value" style="color: var(--warning-text)">¥1,200.00</span><span class="pa-stat-foot">投诉保证金，处理完自动解冻</span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">本月交易(元)</span><span class="pa-stat-value">¥126,340.00</span><span class="pa-stat-foot">较上月同期 <span class="pa-delta pa-delta--up">+14.2%</span></span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">累计交易(元)</span><span class="pa-stat-value">¥962,118.50</span><span class="pa-stat-foot">共 <b>19,846</b> 笔</span></div></div>
+</section>
+
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+<div style="flex: 3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<div class="pa-card">
+<div class="pa-card-head"><div><h3 class="pa-card-title">通道与费率</h3><p class="pa-card-sub">关闭后该商户的此支付方式不可用；费率按成功金额收取</p></div></div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th>支付方式</th><th>使用通道</th><th class="pa-c-num">商户费率</th><th class="pa-c-num">单笔限额</th><th class="pa-c-num">单日限额</th><th>启用</th></tr></thead>
+<tbody>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--alipay">支</span>支付宝</span></td><td>轮询：支付宝当面付 #1 / #5</td><td class="pa-c-num">3.0%</td><td class="pa-c-num">¥5,000.00</td><td class="pa-c-num">¥200,000.00</td><td><label class="pa-switch"><input type="checkbox" role="switch" checked aria-label="启用支付宝"></label></td></tr>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--wxpay">微</span>微信支付</span></td><td>微信官方 JSAPI #2</td><td class="pa-c-num">3.0%</td><td class="pa-c-num">¥5,000.00</td><td class="pa-c-num">¥200,000.00</td><td><label class="pa-switch"><input type="checkbox" role="switch" checked aria-label="启用微信支付"></label></td></tr>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--qqpay">Q</span>QQ钱包</span></td><td>QQ钱包 #3</td><td class="pa-c-num">3.5%</td><td class="pa-c-num">¥2,000.00</td><td class="pa-c-num">¥50,000.00</td><td><label class="pa-switch"><input type="checkbox" role="switch" aria-label="启用QQ钱包"></label></td></tr>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--bank">银</span>银行卡</span></td><td>网银快捷 #4</td><td class="pa-c-num">2.5%</td><td class="pa-c-num">¥20,000.00</td><td class="pa-c-num">¥500,000.00</td><td><label class="pa-switch"><input type="checkbox" role="switch" checked aria-label="启用银行卡"></label></td></tr>
+</tbody></table></div>
+</div>
+<div class="pa-card">
+<div class="pa-card-head"><h3 class="pa-card-title">最近结算</h3><div class="pa-card-tools"><a class="pa-btn pa-btn--sm pa-btn--text" href="Settlements.dc.html" style="text-decoration: none">全部结算</a></div></div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th>结算单号</th><th>结算周期</th><th class="pa-c-num">结算金额</th><th class="pa-c-num">手续费</th><th>到账账户</th><th>状态</th></tr></thead>
+<tbody>
+<tr><td class="pa-mono">ST2026112700105</td><td>11-26</td><td class="pa-c-num pa-money">¥4,982.40</td><td class="pa-c-num">¥2.00</td><td>招商银行 尾号 6612</td><td><span class="pa-tag pa-tag--success">已到账</span></td></tr>
+<tr><td class="pa-mono">ST2026112600105</td><td>11-25</td><td class="pa-c-num pa-money">¥4,316.70</td><td class="pa-c-num">¥2.00</td><td>招商银行 尾号 6612</td><td><span class="pa-tag pa-tag--success">已到账</span></td></tr>
+<tr><td class="pa-mono">ST2026112500105</td><td>11-24</td><td class="pa-c-num pa-money">¥4,966.40</td><td class="pa-c-num">¥2.00</td><td>招商银行 尾号 6612</td><td><span class="pa-tag pa-tag--success">已到账</span></td></tr>
+</tbody></table></div>
+</div>
+</div>
+
+<div style="flex: 2 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<div class="pa-card">
+<div class="pa-card-head"><div><h3 class="pa-card-title">近7日交易额</h3><p class="pa-card-sub">成功金额，单位：元</p></div></div>
+<svg viewBox="0 0 320 124" width="100%" role="img" aria-label="近7日交易额柱状图，最高11-26为5,310元" style="font-family: var(--font-sans)">
+<line x1="0" x2="320" y1="100" y2="100" style="stroke: var(--chart-axis)"></line>
+<g style="fill: var(--chart-1)"><rect x="10.8" y="36.3" width="24" height="63.7" rx="3"></rect><rect x="56.5" y="32.6" width="24" height="67.4" rx="3"></rect><rect x="102.2" y="38.1" width="24" height="61.9" rx="3"></rect><rect x="147.9" y="18.1" width="24" height="81.9" rx="3"></rect><rect x="193.6" y="25.8" width="24" height="74.2" rx="3"></rect><rect x="239.3" y="15" width="24" height="85" rx="3"></rect><rect x="285" y="22.9" width="24" height="77.1" rx="3"></rect></g>
+<text x="251.3" y="10" text-anchor="middle" font-size="11" style="fill: var(--ink)">5,310</text>
+<g font-size="11" text-anchor="middle" style="fill: var(--ink-muted)"><text x="22.8" y="118">11-21</text><text x="68.5" y="118">11-22</text><text x="114.2" y="118">11-23</text><text x="159.9" y="118">11-24</text><text x="205.6" y="118">11-25</text><text x="251.3" y="118">11-26</text><text x="297" y="118">11-27</text></g>
+</svg>
+</div>
+<div class="pa-card">
+<div class="pa-card-head"><div><h3 class="pa-card-title">接口信息</h3><p class="pa-card-sub">重置密钥后旧密钥立即失效</p></div></div>
+<dl class="pa-dl">
+<dt>商户 ID</dt><dd class="pa-mono" style="display: flex; align-items: center; gap: 6px">1005<button class="pa-icon-btn pa-icon-btn--ghost pa-icon-btn--sm" aria-label="复制商户ID"><svg class="pa-icon" aria-hidden="true"><use href="#i-copy"></use></svg></button></dd>
+<dt>商户密钥</dt><dd class="pa-mono" style="display: flex; align-items: center; gap: 6px">a8f2••••••••••••••••3c91<button class="pa-icon-btn pa-icon-btn--ghost pa-icon-btn--sm" aria-label="显示密钥"><svg class="pa-icon" aria-hidden="true"><use href="#i-eye"></use></svg></button><button class="pa-icon-btn pa-icon-btn--ghost pa-icon-btn--sm" aria-label="重置密钥"><svg class="pa-icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button></dd>
+<dt>签名方式</dt><dd>MD5 / RSA2</dd>
+<dt>回调 IP 白名单</dt><dd class="pa-mono">203.0.113.10, 203.0.113.11</dd>
+<dt>接口地址</dt><dd class="pa-mono">https://pay.example.com/submit.php</dd>
+</dl>
+</div>
+<div class="pa-card">
+<h3 class="pa-card-title">结算账户</h3>
+<dl class="pa-dl"><dt>结算方式</dt><dd>T+1 自动结算，满 ¥100.00 起结</dd><dt>开户银行</dt><dd>招商银行 深圳科技园支行</dd><dt>账户名</dt><dd>深圳思迈网络科技有限公司</dd><dt>账号</dt><dd class="pa-mono">6214 **** **** 6612</dd></dl>
+</div>
+</div>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1120}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

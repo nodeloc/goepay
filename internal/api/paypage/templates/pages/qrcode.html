@@ -1,0 +1,24 @@
+{{define "content"}}
+<section class="card pay split" aria-labelledby="qr-title">
+  <div class="split-info">
+    <h1 id="qr-title" class="sr">扫码支付</h1>
+    {{template "order" .D.Order}}
+  </div>
+  <div class="split-act">
+    <div class="qr" id="qr">
+      {{.D.QR}}
+      <div class="qr-mask" id="qr-mask" hidden>
+        <p>二维码已失效</p>
+        <a class="btn btn-primary btn-sm" href="{{.D.SubmitPath}}">重新获取</a>
+      </div>
+    </div>
+    <p class="hint">{{.D.Hint}}</p>
+    {{if .D.Mobile}}<p class="hint hint-sub">手机上无法直接扫描时，可截图保存后在对应 App 的「扫一扫」里从相册选取。</p>{{end}}
+    <p class="countdown" id="countdown">请在 <time>{{.D.ExpireAt}}</time> 前完成支付</p>
+    <p class="status" id="status" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span id="status-text">等待支付</span></p>
+    <div class="actions">
+      <a class="btn btn-ghost" href="{{.D.ReturnPath}}">我已完成支付</a>
+    </div>
+  </div>
+</section>
+{{end}}

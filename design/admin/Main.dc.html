@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>仪表盘</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 1400px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-coin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"></circle><circle cx="12" cy="12" r="3.5"></circle></symbol>
+<symbol id="i-order" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"></rect><path d="M9 8h6M9 12h6M9 16h3"></path></symbol>
+<symbol id="i-checkc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.5l3 3 5-6"></path></symbol>
+<symbol id="i-wallet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="2"></rect><path d="M3 10h18"></path><circle cx="16.5" cy="15" r="1.2"></circle></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"></path><path d="M20 4v4.5h-4.5"></path></symbol>
+<symbol id="i-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.4M12 16.5v.5"></path></symbol>
+<symbol id="i-merchant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"></path></symbol>
+<symbol id="i-settle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 10h18M7 15h4"></path></symbol>
+<symbol id="i-complaint" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"></path><path d="M12 8v3M12 13.5v.5"></path></symbol>
+<symbol id="i-api" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 9h18M8 4v5"></path></symbol>
+<symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5"></path></symbol>
+<symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><ellipse cx="12" cy="6" rx="7.5" ry="3"></ellipse><path d="M4.5 6v12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"></path></symbol>
+<symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><path d="M4 10h16M8 7h.01M8 14h8"></path></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+<symbol id="i-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="dashboard" hint-size="200px,900px"></dc-import>
+</div>
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="dashboard" crumb1="首页" crumb2="仪表盘" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-direction: column; gap: 16px">
+
+<section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px" aria-label="今日概览">
+<div class="pa-stat"><div class="pa-stat-body" style="flex: 1"><span class="pa-stat-label">今日交易额(元)</span><span class="pa-stat-value">¥12,846.00</span><span class="pa-stat-foot">较昨日同时段 <span class="pa-delta pa-delta--up">+8.2%</span></span>
+<svg viewBox="0 0 120 32" width="100%" height="32" preserveAspectRatio="none" aria-hidden="true" style="margin-top: 4px"><path d="M2,29 L21.3,24.4 L40.7,22.9 L60,7.6 L79.3,10 L98.7,3 L118,12.5 L118,32 L2,32 Z" style="fill: var(--chart-1); fill-opacity: .14"></path><path d="M2,29 L21.3,24.4 L40.7,22.9 L60,7.6 L79.3,10 L98.7,3 L118,12.5" fill="none" style="stroke: var(--chart-1)" stroke-width="1.6" vector-effect="non-scaling-stroke"></path></svg></div><span class="pa-stat-icon"><svg class="pa-icon" aria-hidden="true"><use href="#i-coin"></use></svg></span></div>
+<div class="pa-stat"><div class="pa-stat-body" style="flex: 1"><span class="pa-stat-label">今日订单</span><span class="pa-stat-value">286</span><span class="pa-stat-foot">订单总数 <b>18,402</b></span>
+<svg viewBox="0 0 120 32" width="100%" height="32" preserveAspectRatio="none" aria-hidden="true" style="margin-top: 4px"><path d="M2,26 L21.3,22 L40.7,24 L60,12 L79.3,15 L98.7,5 L118,9 L118,32 L2,32 Z" style="fill: var(--chart-6); fill-opacity: .14"></path><path d="M2,26 L21.3,22 L40.7,24 L60,12 L79.3,15 L98.7,5 L118,9" fill="none" style="stroke: var(--chart-6)" stroke-width="1.6" vector-effect="non-scaling-stroke"></path></svg></div><span class="pa-stat-icon"><svg class="pa-icon" aria-hidden="true"><use href="#i-order"></use></svg></span></div>
+<div class="pa-stat"><div class="pa-stat-body" style="flex: 1"><span class="pa-stat-label">支付成功率</span><span class="pa-stat-value">91.3%</span><span class="pa-stat-foot">较昨日 <span class="pa-delta pa-delta--down">-2.1%</span></span>
+<svg viewBox="0 0 120 32" width="100%" height="32" preserveAspectRatio="none" aria-hidden="true" style="margin-top: 4px"><path d="M2,10 L21.3,12 L40.7,6 L60,15 L79.3,11 L98.7,12 L118,22 L118,32 L2,32 Z" style="fill: var(--chart-2); fill-opacity: .14"></path><path d="M2,10 L21.3,12 L40.7,6 L60,15 L79.3,11 L98.7,12 L118,22" fill="none" style="stroke: var(--chart-2)" stroke-width="1.6" vector-effect="non-scaling-stroke"></path></svg></div><span class="pa-stat-icon"><svg class="pa-icon" aria-hidden="true"><use href="#i-checkc"></use></svg></span></div>
+<div class="pa-stat"><div class="pa-stat-body" style="flex: 1"><span class="pa-stat-label">今日结算(元)</span><span class="pa-stat-value">¥9,420.00</span><span class="pa-stat-foot">待结算 <b>¥3,180.00</b> · 5 笔</span>
+<svg viewBox="0 0 120 32" width="100%" height="32" preserveAspectRatio="none" aria-hidden="true" style="margin-top: 4px"><path d="M2,20 L21.3,18 L40.7,21 L60,11 L79.3,13 L98.7,6 L118,8 L118,32 L2,32 Z" style="fill: var(--chart-4); fill-opacity: .14"></path><path d="M2,20 L21.3,18 L40.7,21 L60,11 L79.3,13 L98.7,6 L118,8" fill="none" style="stroke: var(--chart-4)" stroke-width="1.6" vector-effect="non-scaling-stroke"></path></svg></div><span class="pa-stat-icon"><svg class="pa-icon" aria-hidden="true"><use href="#i-wallet"></use></svg></span></div>
+</section>
+
+<section style="display: flex; flex-wrap: wrap; gap: 16px">
+<div class="pa-card" style="flex: 2 1 560px; min-width: 0">
+<div class="pa-card-head"><div><h3 class="pa-card-title">支付方式收入统计<svg class="pa-icon" style="color: var(--ink-muted)" aria-label="说明"><use href="#i-help"></use></svg></h3><p class="pa-card-sub">最近7日各支付方式的成功交易额，单位：元</p></div>
+<div class="pa-card-tools"><div class="pa-segmented" role="group" aria-label="时间范围"><button aria-pressed="false">今日</button><button aria-pressed="true">近7日</button><button aria-pressed="false">近30日</button></div><button class="pa-icon-btn pa-icon-btn--ghost pa-icon-btn--sm" aria-label="刷新"><svg class="pa-icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button></div></div>
+<div class="pa-legend"><span><i style="background: var(--chart-1)"></i>支付宝</span><span><i style="background: var(--chart-2)"></i>微信支付</span><span><i style="background: var(--chart-total)"></i>总计</span></div>
+<div style="position: relative">
+<svg viewBox="0 0 640 240" width="100%" role="img" aria-label="近7日交易额折线图：总计从9,690元升至14,660元后回落至12,846元" style="display: block; overflow: visible; font-family: var(--font-sans)">
+<g stroke-dasharray="3 3" style="stroke: var(--chart-grid)"><line x1="52" x2="628" y1="12" y2="12"></line><line x1="52" x2="628" y1="62.5" y2="62.5"></line><line x1="52" x2="628" y1="113" y2="113"></line><line x1="52" x2="628" y1="163.5" y2="163.5"></line></g>
+<line x1="52" x2="628" y1="214" y2="214" style="stroke: var(--chart-axis)"></line>
+<g font-size="11" text-anchor="end" style="fill: var(--ink-muted)"><text x="44" y="16">1.6万</text><text x="44" y="66.5">1.2万</text><text x="44" y="117">8,000</text><text x="44" y="167.5">4,000</text><text x="44" y="218">0</text></g>
+<g font-size="11" style="fill: var(--ink-muted)"><text x="52" y="234">11-21</text><text x="148" y="234" text-anchor="middle">11-22</text><text x="244" y="234" text-anchor="middle">11-23</text><text x="340" y="234" text-anchor="middle">11-24</text><text x="436" y="234" text-anchor="middle">11-25</text><text x="532" y="234" text-anchor="middle">11-26</text><text x="628" y="234" text-anchor="end">11-27</text></g>
+<line x1="340" x2="340" y1="12" y2="214" style="stroke: var(--chart-axis)"></line>
+<path d="M52,149.4 L148,135.2 L244,142.3 L340,114 L436,126.6 L532,100.9 L628,107.7" fill="none" style="stroke: var(--chart-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>
+<path d="M52,165.4 L148,169.6 L244,158.2 L340,151.4 L436,143.8 L532,154.4 L628,169.5" fill="none" style="stroke: var(--chart-2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>
+<path d="M52,91.7 L148,80.6 L244,76.9 L340,40 L436,45.7 L532,28.9 L628,51.8" fill="none" style="stroke: var(--chart-total)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>
+<circle cx="628" cy="107.7" r="3.5" style="fill: var(--bg-card); stroke: var(--chart-1)" stroke-width="2"></circle><circle cx="628" cy="169.5" r="3.5" style="fill: var(--bg-card); stroke: var(--chart-2)" stroke-width="2"></circle><circle cx="628" cy="51.8" r="3.5" style="fill: var(--bg-card); stroke: var(--chart-total)" stroke-width="2"></circle>
+<circle cx="340" cy="114" r="4" style="fill: var(--chart-1); stroke: var(--bg-card)" stroke-width="2"></circle><circle cx="340" cy="151.4" r="4" style="fill: var(--chart-2); stroke: var(--bg-card)" stroke-width="2"></circle><circle cx="340" cy="40" r="4" style="fill: var(--chart-total); stroke: var(--bg-card)" stroke-width="2"></circle>
+</svg>
+<div class="pa-tip" style="left: 56%; top: 18%"><div class="pa-tip-head">11-24</div><div class="pa-tip-row"><i style="background: var(--chart-1)"></i><span>支付宝</span><b>¥7,920.00</b></div><div class="pa-tip-row"><i style="background: var(--chart-2)"></i><span>微信支付</span><b>¥4,960.00</b></div><div class="pa-tip-row"><i style="background: var(--chart-total)"></i><span>总计</span><b>¥13,780.00</b></div></div>
+</div>
+</div>
+
+<div class="pa-card" style="flex: 1 1 300px; min-width: 0">
+<div class="pa-card-head"><div><h3 class="pa-card-title">今日交易统计</h3><p class="pa-card-sub">各支付方式的交易额占比</p></div><div class="pa-card-tools"><button class="pa-icon-btn pa-icon-btn--ghost pa-icon-btn--sm" aria-label="刷新"><svg class="pa-icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button></div></div>
+<div style="display: flex; justify-content: center"><svg viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="今日交易额占比：支付宝65.5%，微信支付27.4%，QQ钱包4.0%，银行卡3.0%" style="font-family: var(--font-sans)">
+<path d="M101.01,16.01 A84,84 0 1 1 30.96,147.85 L53.97,131.90 A56,56 0 1 0 100.67,44.00 Z" style="fill: var(--chart-1)"></path>
+<path d="M29.83,146.18 A84,84 0 0 1 63.30,24.44 L75.53,49.63 A56,56 0 0 0 53.22,130.78 Z" style="fill: var(--chart-2)"></path>
+<path d="M65.12,23.58 A84,84 0 0 1 83.49,17.64 L88.99,45.09 A56,56 0 0 0 76.75,49.06 Z" style="fill: var(--chart-3)"></path>
+<path d="M85.47,17.27 A84,84 0 0 1 98.99,16.01 L99.33,44.00 A56,56 0 0 0 90.31,44.84 Z" style="fill: var(--chart-4)"></path>
+<text x="100" y="98" text-anchor="middle" font-size="20" font-weight="600" style="fill: var(--ink)">¥12,846</text><text x="100" y="118" text-anchor="middle" font-size="11" style="fill: var(--ink-muted)">今日交易额</text>
+</svg></div>
+<div style="display: flex; flex-direction: column; gap: 10px; font-size: 13px; font-variant-numeric: tabular-nums">
+<div style="display: flex; align-items: center; gap: 8px"><i style="width: 10px; height: 10px; border-radius: 2px; background: var(--chart-1)"></i>支付宝<span style="margin-left: auto">¥8,420.00</span><span class="pa-muted" style="width: 48px; text-align: right">65.5%</span></div>
+<div style="display: flex; align-items: center; gap: 8px"><i style="width: 10px; height: 10px; border-radius: 2px; background: var(--chart-2)"></i>微信支付<span style="margin-left: auto">¥3,526.00</span><span class="pa-muted" style="width: 48px; text-align: right">27.4%</span></div>
+<div style="display: flex; align-items: center; gap: 8px"><i style="width: 10px; height: 10px; border-radius: 2px; background: var(--chart-3)"></i>QQ钱包<span style="margin-left: auto">¥520.00</span><span class="pa-muted" style="width: 48px; text-align: right">4.0%</span></div>
+<div style="display: flex; align-items: center; gap: 8px"><i style="width: 10px; height: 10px; border-radius: 2px; background: var(--chart-4)"></i>银行卡<span style="margin-left: auto">¥380.00</span><span class="pa-muted" style="width: 48px; text-align: right">3.0%</span></div>
+</div>
+</div>
+</section>
+
+<section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 16px">
+<div class="pa-card">
+<div class="pa-card-head"><h3 class="pa-card-title">快捷操作</h3></div>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; text-align: center">
+<a href="Complaints.dc.html" style="text-decoration: none; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 20px; font-weight: 600; color: var(--danger-text)">2</span><span class="pa-muted" style="font-size: 12px">未处理投诉</span></a>
+<a href="Merchants.dc.html" style="text-decoration: none; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 20px; font-weight: 600; color: var(--warning-text)">3</span><span class="pa-muted" style="font-size: 12px">待审核商户</span></a>
+<a href="Settlements.dc.html" style="text-decoration: none; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 20px; font-weight: 600; color: var(--warning-text)">5</span><span class="pa-muted" style="font-size: 12px">待处理结算</span></a>
+<a href="Settlements.dc.html" style="text-decoration: none; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 20px; font-weight: 600; color: var(--ink)">1</span><span class="pa-muted" style="font-size: 12px">待处理付款</span></a>
+</div>
+<div class="pa-quick-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+<a class="pa-quick pa-quick--blue" href="Orders.dc.html" style="text-decoration: none"><svg class="pa-icon" aria-hidden="true"><use href="#i-order"></use></svg>订单管理</a>
+<a class="pa-quick pa-quick--green" href="Merchants.dc.html" style="text-decoration: none"><svg class="pa-icon" aria-hidden="true"><use href="#i-merchant"></use></svg>商户管理</a>
+<a class="pa-quick pa-quick--amber" href="Channels.dc.html" style="text-decoration: none"><svg class="pa-icon" aria-hidden="true"><use href="#i-api"></use></svg>支付通道</a>
+<a class="pa-quick pa-quick--red" href="Complaints.dc.html" style="text-decoration: none"><svg class="pa-icon" aria-hidden="true"><use href="#i-complaint"></use></svg>投诉处理</a>
+</div>
+</div>
+
+<div class="pa-card">
+<div class="pa-card-head"><div><h3 class="pa-card-title">支付方式手续费利润</h3><p class="pa-card-sub">最近7日，已扣除通道成本，单位：元</p></div></div>
+<div class="pa-legend pa-legend--left"><span><i style="background: var(--chart-1)"></i>支付宝</span><span><i style="background: var(--chart-2)"></i>微信支付</span></div>
+<svg viewBox="0 0 640 240" width="100%" role="img" aria-label="近7日手续费利润柱状图，支付宝最高35.8元，微信支付最高22.2元" style="display: block; font-family: var(--font-sans)">
+<g stroke-dasharray="3 3" style="stroke: var(--chart-grid)"><line x1="40" x2="628" y1="12" y2="12"></line><line x1="40" x2="628" y1="62.5" y2="62.5"></line><line x1="40" x2="628" y1="113" y2="113"></line><line x1="40" x2="628" y1="163.5" y2="163.5"></line></g>
+<line x1="40" x2="628" y1="214" y2="214" style="stroke: var(--chart-axis)"></line>
+<g font-size="11" text-anchor="end" style="fill: var(--ink-muted)"><text x="32" y="16">40</text><text x="32" y="66.5">30</text><text x="32" y="117">20</text><text x="32" y="167.5">10</text><text x="32" y="218">0</text></g>
+<g style="fill: var(--chart-1)"><rect x="62" y="110.5" width="18" height="103.5" rx="3"></rect><rect x="146" y="87.8" width="18" height="126.2" rx="3"></rect><rect x="230" y="99.4" width="18" height="114.6" rx="3"></rect><rect x="314" y="53.9" width="18" height="160.1" rx="3"></rect><rect x="398" y="74.1" width="18" height="139.9" rx="3"></rect><rect x="482" y="33.2" width="18" height="180.8" rx="3"></rect><rect x="566" y="43.8" width="18" height="170.2" rx="3"></rect></g>
+<g style="fill: var(--chart-2)"><rect x="84" y="136.2" width="18" height="77.8" rx="3"></rect><rect x="168" y="142.8" width="18" height="71.2" rx="3"></rect><rect x="252" y="124.6" width="18" height="89.4" rx="3"></rect><rect x="336" y="114" width="18" height="100" rx="3"></rect><rect x="420" y="101.9" width="18" height="112.1" rx="3"></rect><rect x="504" y="118.6" width="18" height="95.4" rx="3"></rect><rect x="588" y="142.8" width="18" height="71.2" rx="3"></rect></g>
+<g font-size="11" text-anchor="middle" style="fill: var(--ink-muted)"><text x="82" y="234">11-21</text><text x="166" y="234">11-22</text><text x="250" y="234">11-23</text><text x="334" y="234">11-24</text><text x="418" y="234">11-25</text><text x="502" y="234">11-26</text><text x="586" y="234">11-27</text></g>
+</svg>
+</div>
+
+<div class="pa-card">
+<div class="pa-card-head"><div><h3 class="pa-card-title">支付成功率</h3><p class="pa-card-sub">今日已支付 ÷ 已创建，低于 80% 告警</p></div></div>
+<div style="display: flex; justify-content: center"><svg viewBox="0 0 240 130" width="100%" style="max-width: 300px; font-family: var(--font-sans)" role="img" aria-label="支付成功率91.3%，高于80%告警线">
+<path d="M30,110 A90,90 0 0 1 210,110" fill="none" style="stroke: var(--bg-raised)" stroke-width="14" stroke-linecap="round"></path>
+<path d="M30,110 A90,90 0 0 1 206.66,85.71" fill="none" style="stroke: var(--success-text)" stroke-width="14" stroke-linecap="round"></path>
+<line x1="142.9" y1="39.6" x2="152.8" y2="9.2" style="stroke: var(--chart-axis)" stroke-width="1.5"></line><line x1="179.9" y1="66.5" x2="205.8" y2="47.7" style="stroke: var(--chart-axis)" stroke-width="1.5"></line>
+<text x="120" y="98" text-anchor="middle" font-size="24" font-weight="600" style="fill: var(--success-text)">91.3%</text><text x="120" y="122" text-anchor="middle" font-size="11" style="fill: var(--ink-muted)">261 / 286 笔</text>
+<text x="30" y="128" text-anchor="middle" font-size="11" style="fill: var(--ink-muted)">0%</text><text x="210" y="128" text-anchor="middle" font-size="11" style="fill: var(--ink-muted)">100%</text>
+</svg></div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; text-align: center; font-size: 12px">
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px; font-weight: 600; color: var(--success-text)">261</span><span class="pa-muted">已支付</span></div>
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px; font-weight: 600">19</span><span class="pa-muted">未支付</span></div>
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px; font-weight: 600; color: var(--danger-text)">6</span><span class="pa-muted">支付失败</span></div>
+</div>
+</div>
+</section>
+
+<section style="display: flex; flex-wrap: wrap; gap: 16px">
+<div class="pa-card" style="flex: 2 1 640px; min-width: 0">
+<div class="pa-card-head"><div><h3 class="pa-card-title">最新订单</h3><p class="pa-card-sub">最近 6 笔，点击订单号查看详情</p></div><div class="pa-card-tools"><a class="pa-btn pa-btn--sm pa-btn--text" href="Orders.dc.html" style="text-decoration: none">全部订单</a></div></div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th>系统订单号</th><th>商户</th><th>商品名称</th><th class="pa-c-num">金额</th><th>支付方式</th><th>创建时间</th><th>状态</th></tr></thead>
+<tbody>
+<tr><td><a class="pa-link pa-mono" href="OrderDetail.dc.html">2026112721035512847</a></td><td>1005 shop-a.example.com</td><td>个人套餐: 标准版</td><td class="pa-c-num pa-money">¥49.00</td><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--alipay">支</span>支付宝</span></td><td>2026-11-27 21:03:55</td><td><span class="pa-tag pa-tag--success">已支付</span></td></tr>
+<tr><td><a class="pa-link pa-mono" href="OrderDetail.dc.html">2026112720581193520</a></td><td>1012 cloudmail.example.com</td><td>云主机套餐: PRO</td><td class="pa-c-num pa-money">¥199.00</td><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--wxpay">微</span>微信支付</span></td><td>2026-11-27 20:58:11</td><td><span class="pa-tag pa-tag--success">已支付</span></td></tr>
+<tr><td><a class="pa-link pa-mono" href="OrderDetail.dc.html">2026112720440218863</a></td><td>1005 shop-a.example.com</td><td>个人套餐: 标准版</td><td class="pa-c-num pa-money">¥49.00</td><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--alipay">支</span>支付宝</span></td><td>2026-11-27 20:44:02</td><td><span class="pa-tag pa-tag--info">未支付</span></td></tr>
+<tr><td><a class="pa-link pa-mono" href="OrderDetail.dc.html">2026112720312776410</a></td><td>1008 vpsdeal.example.net</td><td>云主机套餐: MINI</td><td class="pa-c-num pa-money">¥99.00</td><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--qqpay">Q</span>QQ钱包</span></td><td>2026-11-27 20:31:27</td><td><span class="pa-tag pa-tag--danger">支付失败</span></td></tr>
+<tr><td><a class="pa-link pa-mono" href="OrderDetail.dc.html">2026112720155039902</a></td><td>1021 shop.kuai.example.com</td><td>个人套餐: 标准版</td><td class="pa-c-num pa-money">¥49.00</td><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--bank">银</span>银行卡</span></td><td>2026-11-27 20:15:50</td><td><span class="pa-tag pa-tag--warning">已退款</span></td></tr>
+<tr><td><a class="pa-link pa-mono" href="OrderDetail.dc.html">2026112719594461278</a></td><td>1012 cloudmail.example.com</td><td>云主机套餐: PRO</td><td class="pa-c-num pa-money">¥199.00</td><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--alipay">支</span>支付宝</span></td><td>2026-11-27 19:59:44</td><td><span class="pa-tag pa-tag--success">已支付</span></td></tr>
+</tbody></table></div>
+</div>
+
+<div style="flex: 1 1 340px; display: flex; flex-direction: column; gap: 16px; min-width: 0">
+<div class="pa-card">
+<div class="pa-card-head"><h3 class="pa-card-title">服务器信息</h3></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<div class="pa-info"><span style="color: var(--chart-1)"><svg class="pa-icon" aria-hidden="true"><use href="#i-code"></use></svg></span><div style="min-width: 0"><div class="pa-info-value pa-mono">8.2.35</div><div class="pa-info-label">PHP版本</div></div></div>
+<div class="pa-info"><span style="color: var(--chart-2)"><svg class="pa-icon" aria-hidden="true"><use href="#i-db"></use></svg></span><div style="min-width: 0"><div class="pa-info-value pa-mono">10.11.18-MariaDB</div><div class="pa-info-label">MySQL版本</div></div></div>
+<div class="pa-info"><span style="color: var(--chart-3)"><svg class="pa-icon" aria-hidden="true"><use href="#i-server"></use></svg></span><div style="min-width: 0"><div class="pa-info-value">LiteSpeed</div><div class="pa-info-label">Web服务器</div></div></div>
+<div class="pa-info"><span style="color: var(--chart-4)"><svg class="pa-icon" aria-hidden="true"><use href="#i-clock"></use></svg></span><div style="min-width: 0"><div class="pa-info-value pa-num">2026-11-27 21:06</div><div class="pa-info-label">服务器时间</div></div></div>
+</div>
+</div>
+<div class="pa-card"><div class="pa-notice"><span class="pa-notice-ring">!</span><div><p class="pa-notice-title">发现新版本</p><p class="pa-notice-meta">当前 V1.9 (3104) · 最新版本：<b class="pa-mono">V2.0 (3230)</b></p><button class="pa-btn pa-btn--sm pa-btn--primary"><svg class="pa-icon" aria-hidden="true"><use href="#i-eye"></use></svg>查看详情</button></div></div></div>
+</div>
+</section>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1400}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

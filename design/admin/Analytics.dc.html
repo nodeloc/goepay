@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>交易统计</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 1320px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-cal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></symbol>
+<symbol id="i-export" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M4 17v3h16v-3"></path></symbol>
+<linearGradient id="g-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color: var(--chart-1); stop-opacity: .28"></stop><stop offset=".5" style="stop-color: var(--chart-1); stop-opacity: .1"></stop><stop offset="1" style="stop-color: var(--chart-1); stop-opacity: 0"></stop></linearGradient>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="analytics" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="analytics" crumb1="交易管理" crumb2="交易统计" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-direction: column; gap: 16px">
+
+<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+<h1 style="margin: 0; font-size: 18px; font-weight: 600">交易统计</h1>
+<div class="pa-segmented" role="group" aria-label="时间范围"><button aria-pressed="false">近7日</button><button aria-pressed="true">近30日</button><button aria-pressed="false">本月</button><button aria-pressed="false">自定义</button></div>
+<div class="pa-date-range" style="width: 260px"><svg class="pa-icon" aria-hidden="true"><use href="#i-cal"></use></svg><span>2026-10-29</span><span class="pa-sep">至</span><span>2026-11-27</span></div>
+<button class="pa-btn pa-btn--success" style="margin-left: auto"><svg class="pa-icon" aria-hidden="true"><use href="#i-export"></use></svg>导出报表</button>
+</div>
+
+<section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px">
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">成交额(元)</span><span class="pa-stat-value">¥345,478.00</span><span class="pa-stat-foot">较上一周期 <span class="pa-delta pa-delta--up">+26.6%</span></span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">成功订单</span><span class="pa-stat-value">7,412</span><span class="pa-stat-foot">较上一周期 <span class="pa-delta pa-delta--up">+18.3%</span></span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">客单价(元)</span><span class="pa-stat-value">¥46.61</span><span class="pa-stat-foot">较上一周期 <span class="pa-delta pa-delta--up">+7.0%</span></span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">支付成功率</span><span class="pa-stat-value">91.8%</span><span class="pa-stat-foot">较上一周期 <span class="pa-delta pa-delta--down">-0.9%</span></span></div></div>
+</section>
+
+<div class="pa-card">
+<div class="pa-card-head"><div><h3 class="pa-card-title">交易额趋势</h3><p class="pa-card-sub">近30日每日成功交易额，虚线为上一周期</p></div></div>
+<div class="pa-legend pa-legend--left"><span><i style="background: var(--chart-1)"></i>本期</span><span><i style="background: var(--chart-axis)"></i>上一周期</span></div>
+<svg viewBox="0 0 960 250" width="100%" role="img" aria-label="近30日交易额面积图，整体上升，11-27为12,846元" style="display: block; font-family: var(--font-sans)">
+<g stroke-dasharray="3 3" style="stroke: var(--chart-grid)"><line x1="56" x2="944" y1="12" y2="12"></line><line x1="56" x2="944" y1="65.5" y2="65.5"></line><line x1="56" x2="944" y1="119" y2="119"></line><line x1="56" x2="944" y1="172.5" y2="172.5"></line></g>
+<line x1="56" x2="944" y1="226" y2="226" style="stroke: var(--chart-axis)"></line>
+<g font-size="11" text-anchor="end" style="fill: var(--ink-muted)"><text x="48" y="16">2万</text><text x="48" y="69.5">1.5万</text><text x="48" y="123">1万</text><text x="48" y="176.5">5,000</text><text x="48" y="230">0</text></g>
+<path d="M56.0,129.7 L86.6,120.2 L117.2,111.5 L147.9,104.3 L178.5,99.2 L209.1,75.1 L239.7,96.5 L270.3,98.9 L301.0,103.4 L331.6,109.5 L362.2,116.4 L392.8,123.4 L423.4,108.2 L454.1,134.3 L484.7,137.0 L515.3,137.2 L545.9,134.8 L576.6,129.9 L607.2,122.9 L637.8,93.0 L668.4,104.9 L699.0,95.4 L729.7,86.5 L760.3,79.1 L790.9,73.8 L821.5,70.9 L852.1,49.1 L882.8,72.7 L913.4,77.0 L944.0,88.5 L944,226 L56,226 Z" fill="url(#g-area)"></path>
+<path d="M56.0,122.0 L86.6,118.8 L117.2,117.9 L147.9,119.4 L178.5,123.1 L209.1,128.3 L239.7,134.4 L270.3,140.5 L301.0,145.8 L331.6,149.4 L362.2,150.9 L392.8,150.0 L423.4,146.7 L454.1,141.4 L484.7,134.7 L515.3,127.2 L545.9,119.9 L576.6,113.7 L607.2,109.2 L637.8,106.8 L668.4,107.0 L699.0,109.4 L729.7,113.8 L760.3,119.5 L790.9,125.7 L821.5,131.5 L852.1,136.2 L882.8,139.0 L913.4,139.5 L944.0,137.7" fill="none" style="stroke: var(--chart-axis)" stroke-width="2" stroke-dasharray="5 4"></path>
+<path d="M56.0,129.7 L86.6,120.2 L117.2,111.5 L147.9,104.3 L178.5,99.2 L209.1,75.1 L239.7,96.5 L270.3,98.9 L301.0,103.4 L331.6,109.5 L362.2,116.4 L392.8,123.4 L423.4,108.2 L454.1,134.3 L484.7,137.0 L515.3,137.2 L545.9,134.8 L576.6,129.9 L607.2,122.9 L637.8,93.0 L668.4,104.9 L699.0,95.4 L729.7,86.5 L760.3,79.1 L790.9,73.8 L821.5,70.9 L852.1,49.1 L882.8,72.7 L913.4,77.0 L944.0,88.5" fill="none" style="stroke: var(--chart-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>
+<circle cx="944" cy="88.5" r="3.5" style="fill: var(--bg-card); stroke: var(--chart-1)" stroke-width="2"></circle>
+<text x="938" y="78" text-anchor="end" font-size="11" style="fill: var(--ink)">¥12,846</text>
+<g font-size="11" style="fill: var(--ink-muted)"><text x="56" y="244">10-29</text><text x="209.1" y="244" text-anchor="middle">11-03</text><text x="362.2" y="244" text-anchor="middle">11-08</text><text x="515.3" y="244" text-anchor="middle">11-13</text><text x="668.4" y="244" text-anchor="middle">11-18</text><text x="821.5" y="244" text-anchor="middle">11-23</text><text x="944" y="244" text-anchor="end">11-27</text></g>
+</svg>
+</div>
+
+<section style="display: flex; flex-wrap: wrap; gap: 16px">
+<div class="pa-card" style="flex: 1 1 420px; min-width: 0">
+<div class="pa-card-head"><div><h3 class="pa-card-title">支付转化漏斗</h3><p class="pa-card-sub">近30日订单从创建到回调成功，红色为流失最多的一步</p></div></div>
+<div style="display: flex; flex-direction: column; gap: 14px; font-size: 13px; font-variant-numeric: tabular-nums">
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between"><span>创建订单</span><span>8,074 · 100%</span></div><div style="height: 18px; border-radius: 4px; background: var(--bg-raised)"><div style="width: 100%; height: 100%; border-radius: 4px; background: var(--chart-1)"></div></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between"><span>拉起收银台 <span style="color: var(--danger-text); font-size: 12px">流失 4.8%</span></span><span>7,690 · 95.2%</span></div><div style="height: 18px; border-radius: 4px; background: var(--bg-raised)"><div style="width: 95.2%; height: 100%; border-radius: 4px; background: var(--chart-5)"></div></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between"><span>提交支付 <span style="color: var(--ink-muted); font-size: 12px">流失 2.7%</span></span><span>7,486 · 92.7%</span></div><div style="height: 18px; border-radius: 4px; background: var(--bg-raised)"><div style="width: 92.7%; height: 100%; border-radius: 4px; background: var(--chart-1)"></div></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between"><span>支付成功 <span style="color: var(--ink-muted); font-size: 12px">流失 1.0%</span></span><span>7,412 · 91.8%</span></div><div style="height: 18px; border-radius: 4px; background: var(--bg-raised)"><div style="width: 91.8%; height: 100%; border-radius: 4px; background: var(--chart-1)"></div></div></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; justify-content: space-between"><span>回调通知成功 <span style="color: var(--ink-muted); font-size: 12px">流失 0.2%</span></span><span>7,398 · 91.6%</span></div><div style="height: 18px; border-radius: 4px; background: var(--bg-raised)"><div style="width: 91.6%; height: 100%; border-radius: 4px; background: var(--chart-1)"></div></div></div>
+</div>
+</div>
+
+<div class="pa-card" style="flex: 1 1 420px; min-width: 0">
+<div class="pa-card-head"><div><h3 class="pa-card-title">订单状态分布</h3><p class="pa-card-sub">近7日每日创建的订单，按支付状态</p></div></div>
+<div class="pa-legend pa-legend--left"><span><i style="background: var(--chart-2)"></i>已支付</span><span><i style="background: var(--chart-axis)"></i>未支付</span><span><i style="background: var(--chart-5)"></i>支付失败</span></div>
+<svg viewBox="0 0 640 240" width="100%" role="img" aria-label="近7日订单状态堆叠柱状图，每日约270至300笔，已支付占九成以上" style="display: block; font-family: var(--font-sans)">
+<g stroke-dasharray="3 3" style="stroke: var(--chart-grid)"><line x1="40" x2="628" y1="12" y2="12"></line><line x1="40" x2="628" y1="79.3" y2="79.3"></line><line x1="40" x2="628" y1="146.7" y2="146.7"></line></g>
+<line x1="40" x2="628" y1="214" y2="214" style="stroke: var(--chart-axis)"></line>
+<g font-size="11" text-anchor="end" style="fill: var(--ink-muted)"><text x="32" y="16">300</text><text x="32" y="83.3">200</text><text x="32" y="150.7">100</text><text x="32" y="218">0</text></g>
+<g style="fill: var(--chart-2)"><rect x="66" y="51.1" width="32" height="162.9"></rect><rect x="150" y="45" width="32" height="169"></rect><rect x="234" y="47.7" width="32" height="166.3"></rect><rect x="318" y="36.9" width="32" height="177.1"></rect><rect x="402" y="40.3" width="32" height="173.7"></rect><rect x="486" y="31.5" width="32" height="182.5"></rect><rect x="570" y="38.3" width="32" height="175.7"></rect></g>
+<g style="fill: var(--chart-axis)"><rect x="66" y="38.3" width="32" height="12.8"></rect><rect x="150" y="34.2" width="32" height="10.8"></rect><rect x="234" y="33.5" width="32" height="14.1"></rect><rect x="318" y="24.8" width="32" height="12.1"></rect><rect x="402" y="28.8" width="32" height="11.4"></rect><rect x="486" y="18.1" width="32" height="13.5"></rect><rect x="570" y="25.5" width="32" height="12.8"></rect></g>
+<g style="fill: var(--chart-5)"><rect x="66" y="34.9" width="32" height="3.4" rx="1"></rect><rect x="150" y="32.2" width="32" height="2" rx="1"></rect><rect x="234" y="29.5" width="32" height="4" rx="1"></rect><rect x="318" y="22.1" width="32" height="2.7" rx="1"></rect><rect x="402" y="25.5" width="32" height="3.4" rx="1"></rect><rect x="486" y="13.3" width="32" height="4.7" rx="1"></rect><rect x="570" y="21.4" width="32" height="4" rx="1"></rect></g>
+<g font-size="11" text-anchor="middle" style="fill: var(--ink-muted)"><text x="82" y="234">11-21</text><text x="166" y="234">11-22</text><text x="250" y="234">11-23</text><text x="334" y="234">11-24</text><text x="418" y="234">11-25</text><text x="502" y="234">11-26</text><text x="586" y="234">11-27</text></g>
+</svg>
+</div>
+</section>
+
+<section style="display: flex; flex-wrap: wrap; gap: 16px">
+<div class="pa-card" style="flex: 3 1 560px; min-width: 0">
+<div class="pa-card-head"><div><h3 class="pa-card-title">下单时段分布</h3><p class="pa-card-sub">近4周每小时订单数，颜色越深订单越多；凌晨 2–6 点适合维护</p></div></div>
+<div style="overflow-x: auto">
+<div style="display: grid; grid-template-columns: 36px repeat(24, minmax(16px, 1fr)); gap: 3px; min-width: 560px; font-size: 11px; color: var(--ink-muted); font-variant-numeric: tabular-nums">
+<sc-for list="{{heat}}" as="row" hint-placeholder-count="7">
+<span style="align-self: center">{{row.day}}</span>
+<sc-for list="{{row.cells}}" as="cell" hint-placeholder-count="24"><span title="{{cell.tip}}" style="height: 22px; border-radius: 3px; background: var(--chart-1); opacity: {{cell.op}}"></span></sc-for>
+</sc-for>
+<span></span>
+<sc-for list="{{hours}}" as="h" hint-placeholder-count="24"><span style="text-align: center">{{h}}</span></sc-for>
+</div>
+</div>
+</div>
+
+<div class="pa-card" style="flex: 2 1 360px; min-width: 0">
+<div class="pa-card-head"><div><h3 class="pa-card-title">商户交易排行</h3><p class="pa-card-sub">近30日成功交易额</p></div></div>
+<div style="display: flex; flex-direction: column; gap: 14px; font-size: 13px; font-variant-numeric: tabular-nums">
+<sc-for list="{{rank}}" as="r" hint-placeholder-count="6">
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="display: flex; gap: 8px"><span style="width: 16px; color: var(--ink-muted)">{{r.n}}</span><a class="pa-link" href="MerchantDetail.dc.html" style="font-weight: 400">{{r.name}}</a><span style="margin-left: auto">{{r.value}}</span></div><div style="height: 8px; border-radius: 4px; background: var(--bg-raised); margin-left: 24px"><div style="height: 100%; border-radius: 4px; background: var(--chart-1); width: {{r.w}}; opacity: {{r.op}}"></div></div></div>
+</sc-for>
+</div>
+</div>
+</section>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1320}}'>
+class Component extends DCLogic {
+renderVals() {
+const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const base = (h) => (h < 2 ? 4 : h < 7 ? 1 : h < 9 ? 5 : h < 12 ? 11 : h < 14 ? 9 : h < 18 ? 12 : h < 23 ? 16 : 8);
+let max = 0;
+const raw = days.map((d, di) => Array.from({ length: 24 }, (_, h) => { const v = Math.max(0, Math.round(base(h) * (di > 4 ? 1.3 : 1) * 3 + ((di * 7 + h * 3) % 5) - 2)); if (v > max) max = v; return v; }));
+const heat = days.map((d, di) => ({ day: d, cells: raw[di].map((v, h) => ({ op: (0.1 + 0.9 * v / max).toFixed(2), tip: d + ' ' + String(h).padStart(2, '0') + ':00 · ' + v + ' 笔' })) }));
+const hours = Array.from({ length: 24 }, (_, h) => (h % 3 === 0 ? String(h).padStart(2, '0') : ''));
+const R = [['1005 思迈邮件', 126340], ['1012 云邮科技', 98220], ['1008 VPS 优选', 54180], ['1021 快商城', 31906], ['1003 媒体汇', 19402], ['1017 Notes 笔记', 15430]];
+const rank = R.map(([name, v], i) => ({ n: i + 1, name, value: '¥' + v.toLocaleString('en-US') + '.00', w: (v / R[0][1] * 100).toFixed(1) + '%', op: i < 3 ? 1 : 0.55 }));
+return { heat, hours, rank };
+}
+}
+</script>
+</body>
+</html>

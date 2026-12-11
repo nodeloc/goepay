@@ -1,0 +1,466 @@
+// Package worker 是后台任务调度框架：周期任务（Job）与常驻循环（Loop）。
+//
+// 周期任务：
+//   - 任务在代码里注册（Register），开关、间隔与运行结果存 jobs 表，后台可改；
+//   - 每次运行先在 PostgreSQL 里原子认领（store.JobClaim：推进 next_run_at），再取 Redis 锁防止上一轮尚未结束时重入，
+//     因此多个 worker 实例同时运行时每个周期只有一个实例执行；Redis 不可用时仅靠 PG 认领（仍然每周期一次，只是失去长任务防重入）；
+//   - 运行结果（耗时、成功/失败、错误信息）写回 jobs 表；任务 panic 会被捕获并记为失败；
+//   - 后台「立即运行」= store.JobTrigger + 向 cache.ChanJobWake 发布任务名。
+//
+// 常驻循环（如商户回调投递）：Run 应一直阻塞到 ctx 取消；异常返回或 panic 后按退避自动重启。
+// Singleton 为 true 的循环同一时刻只在一个实例上运行（Redis 锁 + 续期）。
+//
+// 注册方式：各任务文件在 init 里调用 AddRegistrar，装配时由 RegisterAll 统一注册（见 registry.go），
+// 新增任务不需要改动本文件。
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nodeloc/goepay/internal/cache"
+	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/store"
+)
+
+// Job 是一个周期任务。
+type Job struct {
+	Name     string        // 唯一标识（jobs.name），如 order_expire
+	Title    string        // 中文名，显示在后台
+	Interval time.Duration // 默认运行间隔（首次登记时写入 jobs 表，之后以表中为准）
+	Timeout  time.Duration // 单次运行超时，默认 10 分钟
+	Run      func(ctx context.Context) error
+}
+
+// Loop 是一个常驻循环任务。
+type Loop struct {
+	Name      string
+	Title     string
+	Singleton bool // true：全局只在一个实例上运行
+	Run       func(ctx context.Context) error
+}
+
+// Deps 是调度器依赖。Cache 可为 nil（单实例部署，不做分布式锁与唤醒）。
+type Deps struct {
+	Pool   *pgxpool.Pool
+	Cache  *cache.Cache
+	Logger *slog.Logger
+	Now    func() time.Time
+}
+
+// Options 是调度参数；零值使用默认。
+type Options struct {
+	Tick        time.Duration // 调度循环的轮询间隔，默认 1 秒
+	Refresh     time.Duration // 重新读取 jobs 表（开关/间隔/下次运行时间）的间隔，默认 5 秒
+	LoopBackoff time.Duration // 常驻循环异常退出后的初始重启间隔，默认 1 秒（指数退避，上限 1 分钟）
+}
+
+// Scheduler 是任务调度器。
+type Scheduler struct {
+	d    Deps
+	opts Options
+
+	mu      sync.Mutex
+	jobs    map[string]Job
+	loops   map[string]Loop
+	running map[string]bool      // 本进程内正在运行的任务
+	state   map[string]model.Job // jobs 表的本地快照
+	started bool
+
+	wg sync.WaitGroup
+}
+
+// New 创建调度器。
+func New(d Deps, opts Options) *Scheduler {
+	if d.Logger == nil {
+		d.Logger = slog.Default()
+	}
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if opts.Tick <= 0 {
+		opts.Tick = time.Second
+	}
+	if opts.Refresh <= 0 {
+		opts.Refresh = 5 * time.Second
+	}
+	if opts.LoopBackoff <= 0 {
+		opts.LoopBackoff = time.Second
+	}
+	return &Scheduler{
+		d: d, opts: opts,
+		jobs: map[string]Job{}, loops: map[string]Loop{}, running: map[string]bool{}, state: map[string]model.Job{},
+	}
+}
+
+// Register 注册周期任务；重名或定义不完整会 panic（属于编程错误）。必须在 Run 之前调用。
+func (s *Scheduler) Register(j Job) {
+	if j.Name == "" || j.Run == nil || j.Interval < time.Second {
+		panic(fmt.Sprintf("worker: 任务定义不完整：%+v", j.Name))
+	}
+	if j.Timeout <= 0 {
+		j.Timeout = 10 * time.Minute
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started {
+		panic("worker: 调度器启动后不能再注册任务")
+	}
+	if _, dup := s.jobs[j.Name]; dup {
+		panic("worker: 重复的任务 " + j.Name)
+	}
+	if _, dup := s.loops[j.Name]; dup {
+		panic("worker: 任务名与常驻循环重名 " + j.Name)
+	}
+	s.jobs[j.Name] = j
+}
+
+// RegisterLoop 注册常驻循环；规则同 Register。
+func (s *Scheduler) RegisterLoop(l Loop) {
+	if l.Name == "" || l.Run == nil {
+		panic("worker: 常驻循环定义不完整")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started {
+		panic("worker: 调度器启动后不能再注册任务")
+	}
+	if _, dup := s.loops[l.Name]; dup {
+		panic("worker: 重复的常驻循环 " + l.Name)
+	}
+	if _, dup := s.jobs[l.Name]; dup {
+		panic("worker: 常驻循环与任务重名 " + l.Name)
+	}
+	s.loops[l.Name] = l
+}
+
+// Jobs 返回已注册的周期任务（按名称排序）。
+func (s *Scheduler) Jobs() []Job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Job, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		out = append(out, j)
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i].Name < out[k].Name })
+	return out
+}
+
+// Loops 返回已注册的常驻循环（按名称排序）。
+func (s *Scheduler) Loops() []Loop {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Loop, 0, len(s.loops))
+	for _, l := range s.loops {
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i].Name < out[k].Name })
+	return out
+}
+
+// Run 启动调度并阻塞，直到 ctx 取消；返回前等待所有正在运行的任务与循环结束（它们会收到取消信号）。
+func (s *Scheduler) Run(ctx context.Context) error {
+	s.mu.Lock()
+	if s.started {
+		s.mu.Unlock()
+		return errors.New("worker: 调度器已启动")
+	}
+	s.started = true
+	jobs := make([]Job, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		jobs = append(jobs, j)
+	}
+	loops := make([]Loop, 0, len(s.loops))
+	for _, l := range s.loops {
+		loops = append(loops, l)
+	}
+	s.mu.Unlock()
+
+	for _, j := range jobs {
+		if err := store.JobEnsure(ctx, s.d.Pool, j.Name, j.Title, int(j.Interval/time.Second)); err != nil {
+			// 启动途中收到退出信号属于正常关闭，不算错误
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("worker: 登记任务 %s 失败：%w", j.Name, err)
+		}
+	}
+	s.refresh(ctx)
+
+	wake := make(chan struct{}, 1)
+	if s.d.Cache != nil {
+		stop := s.d.Cache.Subscribe(ctx, cache.ChanJobWake, func(string) {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		})
+		defer stop()
+	}
+
+	for _, l := range loops {
+		s.wg.Add(1)
+		go s.superviseLoop(ctx, l)
+	}
+	s.d.Logger.Info("worker: 调度器已启动", "jobs", len(jobs), "loops", len(loops))
+
+	ticker := time.NewTicker(s.opts.Tick)
+	defer ticker.Stop()
+	lastRefresh := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			s.wg.Wait()
+			s.d.Logger.Info("worker: 调度器已停止")
+			return nil
+		case <-wake:
+			s.refresh(ctx)
+			lastRefresh = time.Now()
+		case <-ticker.C:
+			if time.Since(lastRefresh) >= s.opts.Refresh {
+				s.refresh(ctx)
+				lastRefresh = time.Now()
+			}
+		}
+		s.dispatch(ctx)
+	}
+}
+
+// refresh 把 jobs 表读入本地快照。失败时沿用旧快照。
+func (s *Scheduler) refresh(ctx context.Context) {
+	rows, err := store.JobList(ctx, s.d.Pool)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.d.Logger.Warn("worker: 读取任务状态失败", "err", err)
+		}
+		return
+	}
+	next := make(map[string]model.Job, len(rows))
+	for _, r := range rows {
+		next[r.Name] = r
+	}
+	s.mu.Lock()
+	s.state = next
+	s.mu.Unlock()
+}
+
+// dispatch 找出到期的任务并各自启动一个 goroutine 去认领、运行。
+func (s *Scheduler) dispatch(ctx context.Context) {
+	now := s.d.Now()
+	var due []Job
+	s.mu.Lock()
+	for name, j := range s.jobs {
+		st, ok := s.state[name]
+		if !ok || !st.Enabled || s.running[name] {
+			continue
+		}
+		if st.NextRunAt != nil && st.NextRunAt.After(now) {
+			continue
+		}
+		s.running[name] = true
+		due = append(due, j)
+	}
+	s.mu.Unlock()
+
+	for _, j := range due {
+		s.wg.Add(1)
+		go func(j Job) {
+			defer s.wg.Done()
+			defer func() {
+				s.mu.Lock()
+				delete(s.running, j.Name)
+				s.mu.Unlock()
+			}()
+			s.claimAndRun(ctx, j)
+		}(j)
+	}
+}
+
+// claimAndRun 认领一次到期的运行并执行。
+func (s *Scheduler) claimAndRun(ctx context.Context, j Job) {
+	row, ok, err := store.JobClaim(ctx, s.d.Pool, j.Name, s.d.Now())
+	if err != nil {
+		if ctx.Err() == nil {
+			s.d.Logger.Warn("worker: 认领任务失败", "job", j.Name, "err", err)
+		}
+		return
+	}
+	if !ok {
+		// 被其它实例认领、被禁用或尚未到期：同步一下本地快照，避免每个 tick 都来抢
+		if cur, gerr := store.JobGet(ctx, s.d.Pool, j.Name); gerr == nil {
+			s.mu.Lock()
+			s.state[j.Name] = *cur
+			s.mu.Unlock()
+		}
+		return
+	}
+	s.mu.Lock()
+	s.state[j.Name] = *row
+	s.mu.Unlock()
+
+	// Redis 锁：防止上一轮（可能在别的实例上）尚未结束时重入
+	var lock *cache.Lock
+	if s.d.Cache != nil {
+		l, lerr := s.d.Cache.TryLock(ctx, "job:"+j.Name, j.Timeout+time.Minute)
+		switch {
+		case lerr == nil:
+			lock = l
+		case errors.Is(lerr, cache.ErrLockNotAcquired):
+			s.d.Logger.Info("worker: 上一轮仍在运行，跳过本次", "job", j.Name)
+			return
+		default:
+			s.d.Logger.Warn("worker: Redis 锁不可用，仅依赖数据库认领", "job", j.Name, "err", lerr)
+		}
+	}
+	defer func() {
+		if lock != nil {
+			uctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = lock.Unlock(uctx)
+		}
+	}()
+
+	s.execute(ctx, j)
+}
+
+// execute 运行任务并写回结果。
+func (s *Scheduler) execute(ctx context.Context, j Job) error {
+	started := s.d.Now()
+	t0 := time.Now()
+	runCtx, cancel := context.WithTimeout(ctx, j.Timeout)
+	err := safeRun(runCtx, j.Run)
+	cancel()
+	dur := time.Since(t0)
+
+	status, msg := int16(model.JobSuccess), ""
+	if err != nil {
+		status, msg = model.JobFailed, err.Error()
+		s.d.Logger.Error("worker: 任务失败", "job", j.Name, "duration_ms", dur.Milliseconds(), "err", err)
+	} else {
+		s.d.Logger.Debug("worker: 任务完成", "job", j.Name, "duration_ms", dur.Milliseconds())
+	}
+	// 即使正在关停也要把结果写回
+	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer wcancel()
+	if werr := store.JobFinish(wctx, s.d.Pool, j.Name, started, dur, status, msg); werr != nil {
+		s.d.Logger.Warn("worker: 写回任务结果失败", "job", j.Name, "err", werr)
+	}
+	return err
+}
+
+// RunNow 在当前进程立即同步执行一次任务（忽略开关与到期时间，仍写回结果）。CLI 与测试使用；
+// 后台的「立即运行」请用 store.JobTrigger + 发布 cache.ChanJobWake，让 worker 进程去执行。
+func (s *Scheduler) RunNow(ctx context.Context, name string) error {
+	s.mu.Lock()
+	j, ok := s.jobs[name]
+	s.mu.Unlock()
+	if !ok {
+		return model.NotFound("任务不存在：%s", name)
+	}
+	if err := store.JobEnsure(ctx, s.d.Pool, j.Name, j.Title, int(j.Interval/time.Second)); err != nil {
+		return err
+	}
+	return s.execute(ctx, j)
+}
+
+// safeRun 执行 fn 并把 panic 转成 error。
+func safeRun(ctx context.Context, fn func(context.Context) error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+	}()
+	return fn(ctx)
+}
+
+// superviseLoop 运行常驻循环，异常退出后按指数退避重启，直到 ctx 取消。
+func (s *Scheduler) superviseLoop(ctx context.Context, l Loop) {
+	defer s.wg.Done()
+	backoff := s.opts.LoopBackoff
+	for ctx.Err() == nil {
+		t0 := time.Now()
+		err := s.runLoopOnce(ctx, l)
+		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errNotLeader) {
+			// 别的实例持有该循环：稍后再试，不算故障
+			sleepCtx(ctx, 5*s.opts.LoopBackoff)
+			continue
+		}
+		if time.Since(t0) > time.Minute {
+			backoff = s.opts.LoopBackoff // 稳定运行过一段时间，重置退避
+		}
+		if err != nil {
+			s.d.Logger.Error("worker: 常驻循环异常退出，稍后重启", "loop", l.Name, "backoff", backoff.String(), "err", err)
+		} else {
+			s.d.Logger.Warn("worker: 常驻循环提前返回，稍后重启", "loop", l.Name, "backoff", backoff.String())
+		}
+		sleepCtx(ctx, backoff)
+		if backoff *= 2; backoff > time.Minute {
+			backoff = time.Minute
+		}
+	}
+}
+
+var errNotLeader = errors.New("worker: 其它实例正在运行该循环")
+
+// loopLockTTL 是单例循环的锁有效期；每 TTL/3 续期一次，续期失败即停止本实例的循环。
+const loopLockTTL = 30 * time.Second
+
+func (s *Scheduler) runLoopOnce(ctx context.Context, l Loop) error {
+	if !l.Singleton || s.d.Cache == nil {
+		return safeRun(ctx, l.Run)
+	}
+	lock, err := s.d.Cache.TryLock(ctx, "loop:"+l.Name, loopLockTTL)
+	if errors.Is(err, cache.ErrLockNotAcquired) {
+		return errNotLeader
+	}
+	if err != nil {
+		return fmt.Errorf("获取循环锁失败：%w", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		t := time.NewTicker(loopLockTTL / 3)
+		defer t.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-t.C:
+				if err := lock.Extend(runCtx, loopLockTTL); err != nil && runCtx.Err() == nil {
+					s.d.Logger.Warn("worker: 循环锁续期失败，停止本实例的循环", "loop", l.Name, "err", err)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	err = safeRun(runCtx, l.Run)
+	cancel()
+	<-renewDone
+	uctx, ucancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer ucancel()
+	_ = lock.Unlock(uctx)
+	return err
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}

@@ -1,0 +1,77 @@
+{{define "doc"}}
+<p class="lede">从商户余额向支付宝、微信或银行卡付款。使用前需要平台开放代付功能，并在商户中心开启「代付接口」。</p>
+
+<h2 id="submit">发起转账</h2>
+<pre class="code"><code>POST {{.API}}api/transfer/submit</code></pre>
+<h3>请求参数</h3>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+转账方式|type|是|String|alipay|^alipay^ 支付宝，^wxpay^ 微信，^qqpay^ QQ 钱包，^bank^ 银行卡
+收款账号|account|是|String|payee@example.com|支付宝账号、微信 openid 或银行卡号
+收款人姓名|name|否|String|张三|传入时上游会校验账号与姓名是否匹配
+金额|money|是|String|1.00|单位元
+备注|remark|否|String||
+商户转账单号|out_biz_no|否|String|T20260101120000001|建议传入：同一个单号重复请求只会转一次
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+<h3>返回参数</h3>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 表示请求已被接受，其它值失败
+错误信息|msg|String||失败原因
+转账状态|status|Int|1|^0^ 处理中，^1^ 成功
+平台转账单号|biz_no|String|2026010112000067890|
+商户转账单号|out_biz_no|String|T20260101120000001|
+上游转账单号|orderid|String||
+完成时间|paydate|String|2026-01-01 12:00:05|
+扣减金额|cost_money|String|1.01|从余额扣除的金额，含手续费
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+<p class="note"><code>status</code> 为 <code>0</code> 表示上游还在处理，<strong>不代表失败</strong>。此时不要换一个单号重新发起，否则可能重复付款；请稍后用下面的查询接口确认结果。请求超时也按同样的方式处理。</p>
+
+<h2 id="query">查询转账</h2>
+<pre class="code"><code>POST {{.API}}api/transfer/query</code></pre>
+<h3>请求参数</h3>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+平台转账单号|biz_no|二选一|String|2026010112000067890|
+商户转账单号|out_biz_no|二选一|String|T20260101120000001|
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+<h3>返回参数</h3>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 表示查询成功
+提示信息|msg|String||
+转账状态|status|Int|1|^0^ 处理中，^1^ 成功，^2^ 失败
+失败原因|errmsg|String||^status=2^ 时返回
+平台转账单号|biz_no|String||
+商户转账单号|out_biz_no|String||
+上游转账单号|orderid|String||
+完成时间|paydate|String||
+转账金额|amount|String|1.00|
+扣减金额|cost_money|String|1.01|
+备注|remark|String||
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+<p>转账失败时，扣减的金额会退回商户余额。</p>
+
+<h2 id="balance">查询可用余额</h2>
+<pre class="code"><code>POST {{.API}}api/transfer/balance</code></pre>
+<p>请求参数只有 <code>pid</code>、<code>timestamp</code>、<code>sign</code>、<code>sign_type</code>。</p>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|
+提示信息|msg|String||
+可用余额|available_money|String|100.00|单位元
+转账手续费率|transfer_rate|String|1|百分比
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+{{end}}

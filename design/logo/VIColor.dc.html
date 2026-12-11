@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GoePay VI colour</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&amp;display=swap">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 900px; height: 680px; box-sizing: border-box; background: #F5F7FC; padding: 48px 56px; display: flex; flex-direction: column; gap: 24px; font-family: 'Sora', 'Avenir Next', 'Segoe UI', sans-serif; color: #0A0F1F">
+<div style="display: flex; align-items: baseline; gap: 16px"><span style="font-size: 14px; font-weight: 600; color: #3A63FF">02</span><h1 style="margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.5px">Colour</h1></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
+<div style="height: 168px; border-radius: 14px; background: #3A63FF; color: #FFFFFF; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between"><span style="font-size: 20px; font-weight: 700">GoePay Blue</span><span style="font-size: 12px; line-height: 1.6; font-variant-numeric: tabular-nums">HEX #3A63FF<br>RGB 58 99 255<br>Primary. Coin, buttons, links, key surfaces.</span></div>
+<div style="height: 168px; border-radius: 14px; background: #0A0F1F; color: #FFFFFF; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between"><span style="font-size: 20px; font-weight: 700">Night</span><span style="font-size: 12px; line-height: 1.6; font-variant-numeric: tabular-nums">HEX #0A0F1F<br>RGB 10 15 31<br>Text on light, dark backgrounds, one-colour logo.</span></div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px">
+<div style="height: 132px; border-radius: 14px; background: #4BE3A6; color: #0A0F1F; padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between"><span style="font-size: 15px; font-weight: 700">Go Green</span><span style="font-size: 11px; line-height: 1.6; font-variant-numeric: tabular-nums">#4BE3A6<br>RGB 75 227 166<br>Speed lines only.</span></div>
+<div style="height: 132px; border-radius: 14px; background: #12A06A; color: #FFFFFF; padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between"><span style="font-size: 15px; font-weight: 700">Deep Green</span><span style="font-size: 11px; line-height: 1.6; font-variant-numeric: tabular-nums">#12A06A<br>RGB 18 160 106<br>Success states.</span></div>
+<div style="height: 132px; border-radius: 14px; background: #FFFFFF; border: 1px solid #DDE2EE; color: #0A0F1F; padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between"><span style="font-size: 15px; font-weight: 700">Cloud</span><span style="font-size: 11px; line-height: 1.6; font-variant-numeric: tabular-nums">#F5F7FC<br>RGB 245 247 252<br>Light backgrounds.</span></div>
+<div style="height: 132px; border-radius: 14px; background: #4A5168; color: #FFFFFF; padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between"><span style="font-size: 15px; font-weight: 700">Slate</span><span style="font-size: 11px; line-height: 1.6; font-variant-numeric: tabular-nums">#4A5168<br>RGB 74 81 104<br>Secondary text.</span></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<span style="font-size: 14px; font-weight: 600">Proportion in a typical layout</span>
+<div style="display: flex; height: 28px; border-radius: 8px; overflow: hidden; border: 1px solid #DDE2EE"><div style="flex: 45; background: #F5F7FC"></div><div style="flex: 30; background: #0A0F1F"></div><div style="flex: 20; background: #3A63FF"></div><div style="flex: 5; background: #4BE3A6"></div></div>
+<span style="font-size: 12px; color: #4A5168; line-height: 1.6">Cloud 45% · Night 30% · Blue 20% · Green 5%. Green is a spark, never a background. White text on Blue passes 4.5:1; never set text in Go Green on Cloud.</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":680}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

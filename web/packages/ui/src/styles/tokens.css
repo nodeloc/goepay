@@ -1,0 +1,115 @@
+/* Payment Admin — generated from tokens.json */
+:root, [data-theme="dark"] {
+  --bg-page: #0e0e11;
+  --bg-sidebar: #151519;
+  --bg-card: #18181c;
+  --bg-raised: #212127;
+  --bg-hover: #28282f;
+  --line: #2a2a31;
+  --line-control: #6a6a77;
+  --ink: #e6e6eb;
+  --ink-muted: #9d9daa;
+  --primary: #3563ea;
+  --primary-hover: #2a55d4;
+  --on-primary: #ffffff;
+  --primary-text: #7ea3ff;
+  --primary-soft: #1b2340;
+  --success: #11805f;
+  --on-success: #ffffff;
+  --success-text: #4fd3a3;
+  --success-soft: #11261f;
+  --warning: #f0a020;
+  --on-warning: #1d1405;
+  --warning-text: #f5b544;
+  --warning-soft: #2b2010;
+  --danger: #d63a40;
+  --on-danger: #ffffff;
+  --danger-text: #ff8a8f;
+  --danger-soft: #2e1618;
+  --focus: #8fb0ff;
+  --chart-grid: #26262d;
+  --chart-axis: #44444f;
+  --chart-1: #5b8cff;
+  --chart-2: #35c495;
+  --chart-3: #f5a524;
+  --chart-4: #b38bff;
+  --chart-5: #ff7a85;
+  --chart-6: #42c2dc;
+  --chart-total: #e6e6eb;
+  --on-chart: #0e0e11;
+  --scrim: rgba(0,0,0,0.6);
+  --shadow-popover: 0 6px 20px rgba(0,0,0,0.45);
+  --shadow-modal: 0 16px 48px rgba(0,0,0,0.6);
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --bg-page: #f3f4f7;
+  --bg-sidebar: #ffffff;
+  --bg-card: #ffffff;
+  --bg-raised: #f6f7f9;
+  --bg-hover: #eef0f4;
+  --line: #e5e7ec;
+  --line-control: #878e9b;
+  --ink: #1d2129;
+  --ink-muted: #5b6270;
+  --primary: #2f62e8;
+  --primary-hover: #2350c8;
+  --on-primary: #ffffff;
+  --primary-text: #2153d4;
+  --primary-soft: #e9effe;
+  --success: #0f7a5a;
+  --on-success: #ffffff;
+  --success-text: #0b6b4e;
+  --success-soft: #e2f5ed;
+  --warning: #f0a020;
+  --on-warning: #1d1405;
+  --warning-text: #8f5300;
+  --warning-soft: #fff3dc;
+  --danger: #d4373d;
+  --on-danger: #ffffff;
+  --danger-text: #b9292f;
+  --danger-soft: #fdeced;
+  --focus: #2f62e8;
+  --chart-grid: #edf0f4;
+  --chart-axis: #c4c9d2;
+  --chart-1: #2f62e8;
+  --chart-2: #0f9a72;
+  --chart-3: #c27406;
+  --chart-4: #7c4ddb;
+  --chart-5: #d9434d;
+  --chart-6: #0b8fae;
+  --chart-total: #1d2129;
+  --on-chart: #ffffff;
+  --scrim: rgba(15,20,30,0.45);
+  --shadow-popover: 0 6px 20px rgba(20,30,50,0.12);
+  --shadow-modal: 0 16px 48px rgba(20,30,50,0.18);
+  color-scheme: light;
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --control-h-sm: 28px;
+  --control-h: 32px;
+  --control-h-lg: 40px;
+  --sidebar-w: 200px;
+  --topbar-h: 48px;
+  --font-sans: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+.t-kpi { font-family: var(--font-sans); font-size: 28px; line-height: 34px; font-weight: 600; }
+.t-chart-center { font-family: var(--font-sans); font-size: 20px; line-height: 26px; font-weight: 600; }
+.t-card-title { font-family: var(--font-sans); font-size: 16px; line-height: 24px; font-weight: 600; }
+.t-modal-title { font-family: var(--font-sans); font-size: 15px; line-height: 22px; font-weight: 600; }
+.t-body { font-family: var(--font-sans); font-size: 13px; line-height: 20px; font-weight: 400; }
+.t-table { font-family: var(--font-sans); font-size: 12px; line-height: 18px; font-weight: 400; }
+.t-caption { font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 400; }
+.t-axis { font-family: var(--font-sans); font-size: 11px; line-height: 14px; font-weight: 400; }
+.t-mono { font-family: var(--font-mono); font-size: 12px; line-height: 18px; font-weight: 400; }

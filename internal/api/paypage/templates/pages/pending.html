@@ -1,0 +1,15 @@
+{{define "content"}}
+<section class="card center" aria-labelledby="pending-title">
+  <div class="spinner spinner-lg" aria-hidden="true" id="pending-spin"></div>
+  <h1 id="pending-title" class="title">支付结果确认中</h1>
+  <p class="lead" id="status" role="status" aria-live="polite"><span id="status-text">正在等待支付渠道确认，通常只需几秒钟，请不要关闭页面。</span></p>
+  <dl class="detail">
+    <div><dt>金额</dt><dd>¥{{yuan .D.Order.Amount}}</dd></div>
+    <div><dt>订单号</dt><dd class="mono">{{.D.Order.TradeNo}}</dd></div>
+  </dl>
+  <div class="actions">
+    <a class="btn btn-ghost" href="">刷新结果</a>
+    <a class="btn btn-ghost" href="{{.D.ReturnPath}}">尚未支付，返回继续</a>
+  </div>
+</section>
+{{end}}

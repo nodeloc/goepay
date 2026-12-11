@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>商户列表</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 960px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></symbol>
+<symbol id="i-chevl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></symbol>
+<symbol id="i-chevr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></symbol>
+<symbol id="i-export" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M4 17v3h16v-3"></path></symbol>
+<symbol id="i-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="merchants" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="merchants" crumb1="商户管理" crumb2="商户列表" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-direction: column; gap: 16px">
+
+<form class="pa-filter">
+<label class="pa-field"><span class="pa-label">商户</span><span class="pa-input"><input placeholder="商户号 / 名称 / 域名"></span></label>
+<div class="pa-field"><span class="pa-label">商户状态</span><div class="pa-select"><button type="button" class="pa-select-trigger">全部<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></div>
+<div class="pa-field"><span class="pa-label">用户组</span><div class="pa-select"><button type="button" class="pa-select-trigger">全部<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></div>
+<div class="pa-filter-actions"><button type="reset" class="pa-btn">重置</button><button type="button" class="pa-btn pa-btn--primary">查询</button></div>
+</form>
+
+<div class="pa-card">
+<div class="pa-table-tools">
+<button class="pa-btn pa-btn--sm pa-btn--primary"><svg class="pa-icon" aria-hidden="true"><use href="#i-plus"></use></svg>新增商户</button>
+<button class="pa-btn pa-btn--sm pa-btn--success"><svg class="pa-icon" aria-hidden="true"><use href="#i-export"></use></svg>导出</button>
+<div class="pa-segmented" role="group" aria-label="状态" style="margin-left: 8px"><button aria-pressed="true">全部 8</button><button aria-pressed="false">待审核 3</button><button aria-pressed="false">已冻结 1</button></div>
+</div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th><div class="pa-two"><span>商户号</span><span>商户名称</span></div></th><th><div class="pa-two"><span>联系人</span><span>手机号</span></div></th><th>网站域名</th><th>用户组</th><th class="pa-c-num"><div class="pa-two"><span>可用余额</span><span>冻结金额</span></div></th><th class="pa-c-num">费率</th><th class="pa-c-num"><div class="pa-two"><span>今日交易</span><span>笔数</span></div></th><th>注册时间</th><th>状态</th><th>启用</th><th class="pa-c-act">操作</th></tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
+<tr>
+<td><div class="pa-two"><a class="pa-link pa-mono" href="MerchantDetail.dc.html">{{r.id}}</a><span>{{r.name}}</span></div></td>
+<td><div class="pa-two"><span>{{r.contact}}</span><span class="pa-mono">{{r.phone}}</span></div></td>
+<td>{{r.site}}</td>
+<td>{{r.group}}</td>
+<td class="pa-c-num"><div class="pa-two"><span class="pa-money">{{r.balance}}</span><span>{{r.frozen}}</span></div></td>
+<td class="pa-c-num">{{r.rate}}</td>
+<td class="pa-c-num"><div class="pa-two"><span class="pa-money">{{r.today}}</span><span>{{r.count}}</span></div></td>
+<td class="pa-num">{{r.reg}}</td>
+<td><span class="{{r.tagClass}}">{{r.status}}</span></td>
+<td><label class="pa-switch"><input type="checkbox" role="switch" checked="{{r.on}}" aria-label="启用商户"></label></td>
+<td class="pa-c-act"><sc-if value="{{r.review}}" hint-placeholder-val="{{false}}"><button class="pa-btn pa-btn--sm pa-btn--primary">审核</button></sc-if><sc-if value="{{r.normal}}" hint-placeholder-val="{{true}}"><button class="pa-icon-btn pa-icon-btn--more" aria-label="更多操作"><svg class="pa-icon" aria-hidden="true"><use href="#i-more"></use></svg></button></sc-if></td>
+</tr>
+</sc-for>
+</tbody></table></div>
+<div class="pa-table-foot"><span>共 8 个商户</span><nav class="pa-pager" aria-label="分页"><button class="pa-page" disabled aria-label="上一页"><svg class="pa-icon" aria-hidden="true"><use href="#i-chevl"></use></svg></button><button class="pa-page" aria-current="page">1</button><button class="pa-page" disabled aria-label="下一页"><svg class="pa-icon" aria-hidden="true"><use href="#i-chevr"></use></svg></button></nav></div>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+renderVals() {
+const S = { ok: ['正常', 'success'], review: ['待审核', 'warning'], frozen: ['已冻结', 'danger'], off: ['已停用', 'neutral'] };
+const D = [
+['1005', '思迈邮件', '陈立', '138****2046', 'shop-a.example.com', 'VIP', '¥18,420.36', '¥1,200.00', '3.0%', '¥4,820.00', '62 笔', '2026-03-14', 'ok'],
+['1012', '云邮科技', '王珊', '139****7715', 'cloudmail.example.com', 'VIP', '¥26,903.80', '¥0.00', '2.8%', '¥3,615.50', '41 笔', '2026-05-02', 'ok'],
+['1008', 'VPS 优选', '赵凯', '186****0931', 'vpsdeal.example.net', '标准', '¥7,215.40', '¥0.00', '3.2%', '¥2,290.00', '23 笔', '2026-06-18', 'ok'],
+['1021', '快商城', '刘洋', '135****4420', 'shop.kuai.example.com', '标准', '¥3,108.12', '¥2,050.00', '3.2%', '¥1,140.00', '17 笔', '2026-08-09', 'frozen'],
+['1003', '媒体汇', '孙悦', '137****6602', 'mediahub.example.com', '标准', '¥1,982.00', '¥0.00', '3.5%', '¥680.00', '9 笔', '2026-02-27', 'ok'],
+['1017', 'Notes 笔记', '周宁', '150****3317', 'notes.app', '标准', '¥906.50', '¥0.00', '3.5%', '¥296.00', '4 笔', '2026-09-21', 'ok'],
+['1024', '轻量云', '何帆', '188****5108', 'lightcloud.example.com', '标准', '¥0.00', '¥0.00', '3.5%', '¥0.00', '0 笔', '2026-11-26', 'review'],
+['1025', '学而课堂', '吴敏', '159****2287', 'xueer.example.edu', '标准', '¥0.00', '¥0.00', '3.5%', '¥0.00', '0 笔', '2026-11-27', 'review']
+];
+const rows = D.map((d) => ({ id: d[0], name: d[1], contact: d[2], phone: d[3], site: d[4], group: d[5], balance: d[6], frozen: d[7], rate: d[8], today: d[9], count: d[10], reg: d[11], status: S[d[12]][0], tagClass: 'pa-tag pa-tag--' + S[d[12]][1], on: d[12] === 'ok', review: d[12] === 'review', normal: d[12] !== 'review' }));
+return { rows };
+}
+}
+</script>
+</body>
+</html>

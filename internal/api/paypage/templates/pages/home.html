@@ -1,0 +1,43 @@
+{{define "content"}}
+<section class="hero" aria-labelledby="hero-title">
+  <div class="hero-logo">
+    <svg viewBox="54 4 112 112" width="72" height="72" role="img" aria-label="{{.SiteName}} 标识"><circle cx="110" cy="60" r="54" fill="#3A63FF"/><path d="M70 44h18M64 60h26M70 76h14" stroke="#4BE3A6" stroke-width="5" stroke-linecap="round"/><path d="M135 43C131 33 101 31 100 46c-1 13 33 11 32 27-1 15-33 16-37 4M116 25v70" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </div>
+  <h1 id="hero-title" class="hero-title">{{if eq .SiteName "GoePay"}}<span class="wordmark"><b>go</b>epay</span>{{else}}{{.SiteName}}{{end}}</h1>
+  <p class="hero-lead">开源的聚合支付系统。一次接入，统一收款、退款、结算与对账；兼容易支付接口协议。</p>
+  <div class="hero-cta">
+    <a class="btn btn-primary btn-lg" href="/merchant/">商户登录</a>
+    {{if .D.RegOpen}}<a class="btn btn-ghost btn-lg" href="/merchant/register">注册商户</a>{{end}}
+    <a class="btn btn-ghost btn-lg" href="/doc">开发文档</a>
+  </div>
+</section>
+
+<section class="features" aria-label="主要能力">
+  <article class="feature">
+    <h2>协议兼容</h2>
+    <p>同时提供 MD5 签名的 V1 接口与 RSA 签名的 V2 接口，参数、返回与回调格式与易支付一致。</p>
+  </article>
+  <article class="feature">
+    <h2>通道插件化</h2>
+    <p>支付宝、微信支付等上游以插件形式接入，可按支付方式、金额、时段配置路由与轮询。</p>
+  </article>
+  <article class="feature">
+    <h2>资金有账可查</h2>
+    <p>余额的每一次变动都记入流水；支付入账、退款、结算、代付全部幂等处理。</p>
+  </article>
+  <article class="feature">
+    <h2>部署简单</h2>
+    <p>单个可执行文件，运行时只依赖 PostgreSQL 与 Redis。</p>
+  </article>
+</section>
+
+<section class="steps" aria-labelledby="steps-title">
+  <h2 id="steps-title">三步接入</h2>
+  <ol>
+    <li><b>获取密钥</b><span>在商户中心查看商户 ID，并配置 MD5 密钥或 RSA 公钥。</span></li>
+    <li><b>发起支付</b><span>用页面跳转或统一下单接口创建订单，把买家带到收银台。</span></li>
+    <li><b>处理通知</b><span>在服务端校验签名后更新订单，并返回 <code>success</code>。</span></li>
+  </ol>
+  <p><a class="more" href="/doc">阅读完整的开发文档</a></p>
+</section>
+{{end}}

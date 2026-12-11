@@ -1,0 +1,57 @@
+{{define "doc"}}
+<p class="lede">查询商户自身的状态、余额与订单统计，以及分页拉取订单列表用于对账。</p>
+
+<h2 id="info">查询商户信息</h2>
+<pre class="code"><code>POST {{.API}}api/merchant/info</code></pre>
+<h3>请求参数</h3>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+<h3>返回参数</h3>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 成功，其它值失败
+提示信息|msg|String||
+商户 ID|pid|Int|1001|
+商户状态|status|Int|1|^0^ 已封禁，^1^ 正常，^2^ 待审核
+收款状态|pay_status|Int|1|^0^ 关闭，^1^ 开启
+结算状态|settle_status|Int|1|^0^ 关闭，^1^ 开启
+余额|money|String|50.00|单位元
+结算方式|settle_type|Int|1|^1^ 支付宝，^2^ 微信，^3^ QQ 钱包，^4^ 银行卡
+结算账户|settle_account|String|pay@example.com|
+结算账户姓名|settle_name|String|张三|
+订单总数|order_num|Int|10|
+今日订单数|order_num_today|Int|3|
+昨日订单数|order_num_lastday|Int|2|
+今日收入|order_money_today|String|45.00|单位元
+昨日收入|order_money_lastday|String|35.00|单位元
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+
+<h2 id="orders">查询订单列表</h2>
+<pre class="code"><code>POST {{.API}}api/merchant/orders</code></pre>
+<h3>请求参数</h3>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+偏移量|offset|是|Int|0|从 0 开始
+条数|limit|是|Int|50|最大 50
+订单状态|status|否|Int|1|^0^ 未支付，^1^ 已支付；不传返回全部
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+<h3>返回参数</h3>
+{{table "字段|变量名|类型|说明" `
+状态码|code|Int|^0^ 成功，其它值失败
+提示信息|msg|String|
+订单列表|data|Array|每一项的字段与订单查询接口的返回一致
+时间戳|timestamp|String|
+签名|sign|String|
+签名类型|sign_type|String|
+`}}
+<p>翻页时把 <code>offset</code> 每次增加 <code>limit</code>，直到返回的条数少于 <code>limit</code>。对账期间如果有新订单产生，相邻两页可能出现重复，请按订单号去重。</p>
+{{end}}

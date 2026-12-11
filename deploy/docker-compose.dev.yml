@@ -1,0 +1,30 @@
+# GoePay 本地开发依赖。只绑定 127.0.0.1，端口避开本机其它项目。
+name: goepay-dev
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: goepay
+      POSTGRES_PASSWORD: goepay_dev
+      POSTGRES_DB: goepay
+    ports:
+      - "127.0.0.1:5546:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U goepay -d goepay"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6391:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+volumes:
+  pgdata:

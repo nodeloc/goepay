@@ -1,0 +1,17 @@
+{
+  "name": "goepay-sdk",
+  "version": "0.1.0",
+  "description": "GoePay 商户接入 SDK（兼容易支付协议的 V1 MD5 / V2 RSA 接口）",
+  "license": "Apache-2.0",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "lib/"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

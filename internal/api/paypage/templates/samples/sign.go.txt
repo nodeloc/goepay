@@ -1,0 +1,108 @@
+package main
+
+import (
+	"crypto"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// SignContent 生成待签名串：去掉 sign、sign_type 与空值，按参数名升序，
+// 以 k=v 的形式用 & 连接（值保持原样，不做 URL 编码）。
+func SignContent(params map[string]string) string {
+	keys := make([]string, 0, len(params))
+	for k, v := range params {
+		if k == "sign" || k == "sign_type" || v == "" {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = k + "=" + params[k]
+	}
+	return strings.Join(parts, "&")
+}
+
+// MD5Sign 计算 V1 签名：md5(待签名串 + 商户密钥)，小写十六进制。
+func MD5Sign(params map[string]string, key string) string {
+	sum := md5.Sum([]byte(SignContent(params) + key))
+	return hex.EncodeToString(sum[:])
+}
+
+// MD5Verify 校验 V1 通知里的 sign（常数时间比较）。
+func MD5Verify(params map[string]string, key string) bool {
+	return subtle.ConstantTimeCompare([]byte(MD5Sign(params, key)), []byte(params["sign"])) == 1
+}
+
+// RSASign 计算 V2 签名：用商户私钥做 SHA256WithRSA，结果为 Base64。
+// privateKey 是 Base64 编码的 PKCS#8 DER（不带 PEM 头尾）。
+func RSASign(params map[string]string, privateKey string) (string, error) {
+	der, err := base64.StdEncoding.DecodeString(privateKey)
+	if err != nil {
+		return "", err
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(der)
+	if err != nil {
+		return "", err
+	}
+	key, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return "", errors.New("不是 RSA 私钥")
+	}
+	digest := sha256.Sum256([]byte(SignContent(params)))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(sig), nil
+}
+
+// RSAVerify 用平台公钥校验平台的响应或通知。
+// platformPublicKey 是 Base64 编码的 X.509 DER（不带 PEM 头尾）。
+func RSAVerify(params map[string]string, platformPublicKey string) bool {
+	der, err := base64.StdEncoding.DecodeString(platformPublicKey)
+	if err != nil {
+		return false
+	}
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return false
+	}
+	key, ok := parsed.(*rsa.PublicKey)
+	if !ok {
+		return false
+	}
+	sig, err := base64.StdEncoding.DecodeString(params["sign"])
+	if err != nil {
+		return false
+	}
+	digest := sha256.Sum256([]byte(SignContent(params)))
+	return rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], sig) == nil
+}
+
+func main() {
+	params := map[string]string{
+		"pid":          "1001",
+		"type":         "alipay",
+		"out_trade_no": "20260101120000001",
+		"notify_url":   "https://shop.example.com/pay/notify",
+		"return_url":   "https://shop.example.com/pay/return",
+		"name":         "VIP会员",
+		"money":        "1.00",
+	}
+	params["sign"] = MD5Sign(params, "DocsExampleKey000000000000000001")
+	params["sign_type"] = "MD5"
+	fmt.Println(params["sign"])
+	// 把 params 作为表单提交到 https://pay.example.com/submit.php
+}

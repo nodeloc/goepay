@@ -1,0 +1,190 @@
+/* 商户中心自有的少量布局样式（前缀 mc-）。只引用 @goepay/ui 的设计令牌，不写死颜色。 */
+
+/* 表单：纵向排列 */
+.mc-form { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.mc-form--narrow { max-width: 520px; }
+.mc-form p { margin: 0; font-size: 13px; line-height: 20px; color: var(--ink); }
+.mc-form-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.mc-hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--ink-muted); }
+
+/* 详情页页头 */
+.mc-detail-head { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+.mc-detail-head-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 240px; }
+.mc-detail-head-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.mc-detail-head-title h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.mc-detail-head-sub { font-size: 12px; color: var(--ink-muted); overflow-wrap: anywhere; }
+.mc-detail-head-actions { margin-left: auto; display: flex; gap: var(--space-2); flex-wrap: wrap; }
+
+/* 两栏：主栏 + 侧栏，窄屏自动堆叠 */
+.mc-cols { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.mc-cols > .mc-col-main { flex: 3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.mc-cols > .mc-col-side { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.mc-cols--even > * { flex: 1 1 420px; min-width: 0; }
+.mc-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-4); align-items: start; }
+
+/* 表格工具条里的汇总文字 */
+.mc-summary { font-size: 12px; color: var(--ink-muted); display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.mc-summary b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* 进度步骤（订单进度） */
+.mc-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: var(--space-3); }
+.mc-step { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.mc-step-rail { display: flex; align-items: center; gap: var(--space-2); }
+.mc-step-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-content: center; flex: none; font-size: 12px; font-weight: 600; box-sizing: border-box; border: 2px solid var(--line-control); color: var(--ink-muted); }
+.mc-step-dot .pa-icon { width: 14px; height: 14px; }
+.mc-step-line { flex: 1; height: 2px; background: var(--line-control); }
+.mc-step--done .mc-step-dot { background: var(--success); border-color: var(--success); color: var(--on-success); }
+.mc-step--done .mc-step-line { background: var(--success); }
+.mc-step--current .mc-step-dot { border-color: var(--primary-text); color: var(--primary-text); }
+.mc-step--warn .mc-step-dot { border-color: var(--warning-text); color: var(--warning-text); }
+.mc-step--fail .mc-step-dot { border-color: var(--danger-text); color: var(--danger-text); }
+.mc-step-name { font-size: 13px; font-weight: 600; }
+.mc-step-meta { font-size: 12px; color: var(--ink-muted); overflow-wrap: anywhere; }
+
+/* 概览：余额卡片、待办、公告 */
+.mc-balance { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-6); }
+.mc-balance-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 220px; }
+.mc-balance-label { font-size: 13px; color: var(--ink-muted); display: inline-flex; align-items: center; gap: var(--space-2); }
+.mc-balance-value { font-size: 32px; line-height: 40px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.5px; overflow-wrap: anywhere; }
+.mc-balance-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.mc-todo { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.mc-todo li { display: flex; align-items: center; gap: var(--space-3); padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; min-width: 0; }
+.mc-todo li:first-child { border-top: 0; padding-top: 0; }
+.mc-todo li:last-child { padding-bottom: 0; }
+.mc-todo li > .pa-icon { flex: none; width: 16px; height: 16px; }
+.mc-todo li > span { flex: 1; min-width: 0; }
+.mc-todo a { flex: none; text-decoration: none; font-size: 13px; }
+.mc-todo a:hover { text-decoration: underline; }
+.mc-tone-danger { color: var(--danger-text); }
+.mc-tone-warning { color: var(--warning-text); }
+.mc-tone-info { color: var(--primary-text); }
+.mc-tone-success { color: var(--success-text); }
+.mc-ann { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.mc-ann li { display: flex; flex-direction: column; gap: 2px; padding-left: var(--space-3); border-left: 3px solid var(--line-control); min-width: 0; }
+.mc-ann p { margin: 0; font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mc-ann time { font-size: 12px; color: var(--ink-muted); }
+.mc-mini-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--space-3); }
+.mc-mini-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mc-mini-stat > span:first-child { font-size: 12px; color: var(--ink-muted); }
+.mc-mini-stat > span:last-child { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* 键值块：密钥、公钥等长文本 */
+.mc-secret { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
+.mc-secret code { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.mc-pre { max-height: 180px; }
+.mc-kv { display: flex; flex-direction: column; gap: var(--space-3); }
+.mc-kv-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-3) 0; border-top: 1px solid var(--line); min-width: 0; }
+.mc-kv-row:first-child { border-top: 0; padding-top: 0; }
+.mc-kv-row:last-child { padding-bottom: 0; }
+.mc-kv-text { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mc-kv-title { font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.mc-kv-desc { font-size: 12px; color: var(--ink-muted); overflow-wrap: anywhere; }
+.mc-kv-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+
+/* 投诉时间线 */
+.mc-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.mc-timeline li { display: flex; gap: var(--space-3); min-width: 0; }
+.mc-timeline-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.mc-timeline-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: 12px; color: var(--ink-muted); }
+.mc-timeline-meta b { color: var(--ink); font-size: 13px; font-weight: 500; }
+.mc-timeline-text { margin: 0; font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-raised); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); }
+.mc-timeline-imgs { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.mc-timeline-imgs a { font-size: 12px; }
+
+/* 二维码展示 */
+.mc-qr { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); text-align: center; }
+.mc-qr img { width: min(100%, 240px); height: auto; aspect-ratio: 1; background: #fff; border-radius: var(--radius-md); border: 1px solid var(--line); padding: 8px; box-sizing: border-box; image-rendering: pixelated; }
+.mc-qr--sm img { width: min(100%, 180px); }
+
+/* 支付方式选择（测试支付 / 充值） */
+.mc-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: var(--space-2); }
+.mc-choice label { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); height: 40px; border: 1px solid var(--line-control); border-radius: var(--radius-md); cursor: pointer; font-size: 13px; min-width: 0; }
+.mc-choice label:hover { border-color: var(--ink-muted); }
+.mc-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.mc-choice label:has(input:checked) { border-color: var(--primary-text); background: var(--primary-soft); color: var(--primary-text); }
+.mc-choice label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* 步骤编号列表（TOTP 绑定、接入说明） */
+.mc-ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: var(--space-2); font-size: 13px; line-height: 20px; }
+.mc-ol li { overflow-wrap: anywhere; }
+
+/* 窄屏：表格外层可横向滚动（页面本身不出现横向滚动条） */
+.pa-card > .pa-table-wrap { max-width: 100%; }
+/* 表格的空态 / 错误态固定在可视区域内：表格比屏幕宽时不随横向滚动被裁掉一半 */
+.pa-table-wrap { container-type: inline-size; }
+.gp-table-state > * { position: sticky; left: 0; width: 100cqw; box-sizing: border-box; }
+/* 顶栏搜索入口：文案与快捷键不折行 */
+@media (min-width: 901px) {
+  .pa-search-trigger { width: auto; min-width: 150px; white-space: nowrap; }
+}
+/* 卡片标题栏的工具（分段切换等）不逐字折行 */
+.pa-segmented button { white-space: nowrap; }
+@media (max-width: 560px) {
+  /* 窄屏：卡片标题栏放不下时把工具按钮换到下一行，说明文字保持整行宽度 */
+  .pa-card-head { flex-wrap: wrap; }
+  .pa-card-head > div:first-child { flex: 1 1 200px; min-width: 0; }
+  .pa-card-tools { flex-wrap: wrap; }
+}
+@media (max-width: 480px) {
+  .mc-balance-value { font-size: 26px; line-height: 34px; }
+  .mc-detail-head-actions { margin-left: 0; width: 100%; }
+}
+
+/* 表格单元格里的长文本：单行省略 */
+.mc-ellipsis { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-ellipsis--wide { max-width: 360px; }
+.mc-amount-range { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.mc-amount-range > .pa-input { flex: 1; min-width: 0; }
+
+/* 以文字（而非金额大数字）作为数值的统计卡片 */
+.mc-stat-text .pa-stat-value { font-size: 16px; line-height: 24px; overflow-wrap: anywhere; }
+.mc-linkbtn { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; text-align: left; }
+.mc-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.mc-fieldset > legend { padding: 0; margin-bottom: var(--space-2); }
+.mc-fieldset:disabled { opacity: .55; }
+.mc-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: var(--space-4); align-items: stretch; }
+.mc-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+
+/* ---------- 第二批扩展页面 ---------- */
+.mc-plain-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.mc-hint-inline { color: var(--ink-muted); font-size: 12px; margin-left: 4px; }
+.mc-subtitle { margin: 0; font-size: 14px; line-height: 22px; font-weight: 600; display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+
+/* 扫码登录 / 绑定：过期遮罩 */
+.mc-qr-expired { position: relative; }
+.mc-qr-expired > svg { opacity: .12; }
+.mc-qr-mask { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); font-size: 13px; font-weight: 600; }
+
+/* 登录页：其它登录方式 */
+.mc-auth-others { display: flex; flex-direction: column; gap: var(--space-3); }
+.mc-auth-divider { display: flex; align-items: center; gap: var(--space-3); font-size: 12px; color: var(--ink-muted); }
+.mc-auth-divider::before, .mc-auth-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.mc-auth-oauth { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: var(--space-2); }
+.mc-auth-oauth .pa-btn { gap: var(--space-2); }
+
+/* 站内转账：收款方确认 */
+.mc-payee { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-raised); }
+.mc-payee > :first-child { flex: 1; min-width: 0; }
+
+/* 会员等级 */
+.mc-level-current { display: flex; flex-direction: column; gap: var(--space-2); }
+.mc-level-current > .mc-kv-text { flex: none; }
+.mc-level-name { font-size: 18px; line-height: 26px; font-weight: 600; display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.mc-plan { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--line-control); border-radius: var(--radius-md); min-width: 0; }
+.mc-plan--current { border-color: var(--primary-text); background: var(--primary-soft); }
+.mc-plan-head { display: flex; align-items: center; gap: var(--space-2); font-size: 15px; }
+.mc-plan-price { display: flex; align-items: baseline; gap: 6px; font-size: 13px; color: var(--ink-muted); }
+.mc-plan-price .pa-money { font-size: 22px; line-height: 30px; font-weight: 600; }
+.mc-plan-rates { font-size: 13px; }
+.mc-plan-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--ink-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mc-plan-foot { margin-top: auto; }
+
+/* 邀请链接 */
+.mc-invite { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; }
+.mc-invite > svg { flex: none; border: 1px solid var(--line); padding: 4px; box-sizing: border-box; }
+.mc-invite-text { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+
+/* 消息通知：订阅行 */
+.mc-sub-row { align-items: flex-start; }
+.mc-check-list { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding-top: var(--space-1, 4px); }
+.mc-sub-params { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); align-items: center; }

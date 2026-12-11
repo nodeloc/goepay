@@ -1,0 +1,57 @@
+# GoePay 反向代理示例（Caddy 2）。把 pay.example.com 换成你的域名；证书由 Caddy 自动申请与续期。
+#
+# 对应的 GoePay 配置：
+#   GOEPAY_SITE_URL=https://pay.example.com/
+#   GOEPAY_TRUSTED_PROXIES=127.0.0.1,::1        # Caddy 与 GoePay 在同一台机器上；用 docker compose 部署时见 deploy/.env.example
+
+pay.example.com {
+	encode zstd gzip
+
+	# 请求体上限：GoePay 自身的上限是 1MB（证书等内容以文本形式提交），这里略放宽，超限的请求在入口就被拒绝
+	request_body {
+		max_size 2MB
+	}
+
+	# 可选：只允许指定来源访问管理后台（办公网 / VPN 出口）。去掉注释并改成你的网段。
+	# @admin_denied {
+	# 	path /admin /admin/*
+	# 	not remote_ip 192.0.2.0/24 2001:db8::/32
+	# }
+	# respond @admin_denied 403
+
+	# Caddy 会设置 X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host，
+	# 并且默认丢弃客户端自带的同名请求头（未配置 trusted_proxies 时），GoePay 据此取得真实来源 IP。
+	reverse_proxy 127.0.0.1:8190 {
+		header_up X-Real-IP {remote_host}
+
+		# 下单接口会同步请求上游支付机构，超时要留足
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 65s
+		}
+
+		# 健康检查：后端不可用时返回 503，而不是把连接错误透给用户
+		health_uri /healthz
+		health_interval 10s
+		health_timeout 3s
+	}
+
+	log {
+		output file /var/log/caddy/goepay-access.log {
+			roll_size 50MiB
+			roll_keep 10
+		}
+		# 查询串里可能带有签名等参数，访问日志里不记录
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete sign
+					delete key
+				}
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+			}
+		}
+	}
+}

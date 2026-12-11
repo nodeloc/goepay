@@ -1,0 +1,50 @@
+{{define "doc"}}
+<p class="lede">让买家的浏览器带着签名参数跳转到平台，由平台展示收银台并完成支付。这是最省事的接入方式：你不需要自己展示二维码或判断买家的设备。</p>
+
+<h2 id="endpoint">接口地址</h2>
+<pre class="code"><code>{{.API}}api/pay/submit</code></pre>
+<p>请求方式：<code>POST</code> 或 <code>GET</code>。建议用表单 POST，参数不会出现在地址栏与浏览器历史里。</p>
+
+<h2 id="params">请求参数</h2>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+支付方式|type|否|String|alipay|见支付方式列表；不传则由买家在收银台选择
+商户订单号|out_trade_no|是|String|20260101120000001|你的系统里唯一的订单号
+异步通知地址|notify_url|是|String|https://shop.example.com/pay/notify|平台服务器通知支付结果的地址
+跳转通知地址|return_url|是|String|https://shop.example.com/pay/return|支付完成后买家浏览器跳回的地址
+商品名称|name|是|String|VIP会员|超过 127 字节的部分会被截断
+金额|money|是|String|1.00|单位元，最多两位小数
+业务扩展参数|param|否|String||通知时原样带回
+手续费承担方|fee_mode|否|Int|0|^0^ 商户承担，^1^ 买家承担；不传按商户中心的设置
+时间戳|timestamp|是|String|1767240000|10 位秒级时间戳
+签名|sign|是|String||见签名规则
+签名类型|sign_type|是|String|RSA|固定为 ^RSA^
+`}}
+
+<h2 id="result">处理结果</h2>
+<p>这个接口没有 JSON 返回值。参数校验通过后，买家的浏览器会停留在平台的支付页面：</p>
+<ul>
+  <li>没有传 <code>type</code>：展示收银台，买家选择支付方式；</li>
+  <li>电脑浏览器：展示二维码，页面会自动检测支付结果；</li>
+  <li>手机浏览器：跳转到支付 App 或上游的支付页面；</li>
+  <li>微信、支付宝内：直接调起对应的支付。</li>
+</ul>
+<p>支付成功后，平台先向 <code>notify_url</code> 发送<a href="/doc/notify">支付结果通知</a>，再把买家带回 <code>return_url</code>。参数有误（签名错误、商户被停用、金额超出范围等）时页面会显示原因。</p>
+
+<h2 id="example">示例</h2>
+<p>在你的页面里输出一个自动提交的表单，字段的值由服务端计算：</p>
+<pre class="code"><code>&lt;form id="pay" method="post" action="{{.API}}api/pay/submit"&gt;
+  &lt;input type="hidden" name="pid" value="1001"&gt;
+  &lt;input type="hidden" name="type" value="alipay"&gt;
+  &lt;input type="hidden" name="out_trade_no" value="20260101120000001"&gt;
+  &lt;input type="hidden" name="notify_url" value="https://shop.example.com/pay/notify"&gt;
+  &lt;input type="hidden" name="return_url" value="https://shop.example.com/pay/return"&gt;
+  &lt;input type="hidden" name="name" value="VIP会员"&gt;
+  &lt;input type="hidden" name="money" value="1.00"&gt;
+  &lt;input type="hidden" name="timestamp" value="1767240000"&gt;
+  &lt;input type="hidden" name="sign" value="（服务端计算出的签名）"&gt;
+  &lt;input type="hidden" name="sign_type" value="RSA"&gt;
+  &lt;button type="submit"&gt;去支付&lt;/button&gt;
+&lt;/form&gt;</code></pre>
+<p class="note">签名必须在服务端计算。把私钥放进网页脚本等于把它公开。</p>
+{{end}}

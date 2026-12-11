@@ -1,0 +1,117 @@
+# GoePay 生产部署示例（单机）：HTTP 服务 + 后台任务 + PostgreSQL + Redis。
+#
+# 用法（在本目录下）：
+#   cp .env.example .env && 编辑 .env          # 至少填写主密钥、两个数据库口令、站点地址
+#   docker compose build                        # 或者把 image 改成你自己推送的镜像后 docker compose pull
+#   docker compose up -d postgres redis
+#   docker compose run --rm app migrate         # 建表 / 升级表结构
+#   docker compose run --rm app admin create --username <用户名> --super   # 首次部署：创建管理员
+#   docker compose up -d
+#
+# 只有 app 对宿主机开放端口，并且默认只绑定 127.0.0.1：请在前面放一层反向代理（见 caddy/、nginx/）负责 HTTPS。
+# PostgreSQL 与 Redis 只在 compose 的内部网络里可达。
+
+name: goepay
+
+x-goepay: &goepay
+  image: ${GOEPAY_IMAGE:-goepay:latest}
+  build:
+    context: ..
+    dockerfile: Dockerfile
+    args:
+      VERSION: ${GOEPAY_VERSION:-dev}
+  restart: unless-stopped
+  environment: &goepay-env
+    GOEPAY_ENV: ${GOEPAY_ENV:-prod}
+    GOEPAY_HTTP_ADDR: 0.0.0.0:8190
+    GOEPAY_DATABASE_URL: postgres://goepay:${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}@postgres:5432/goepay?sslmode=disable
+    GOEPAY_REDIS_URL: redis://:${REDIS_PASSWORD:?请在 .env 中设置 REDIS_PASSWORD}@redis:6379/0
+    GOEPAY_MASTER_KEY: ${GOEPAY_MASTER_KEY:?请在 .env 中设置 GOEPAY_MASTER_KEY（goepay keygen 生成）}
+    GOEPAY_SITE_URL: ${GOEPAY_SITE_URL:?请在 .env 中设置 GOEPAY_SITE_URL，例如 https://pay.example.com/}
+    GOEPAY_TRUSTED_PROXIES: ${GOEPAY_TRUSTED_PROXIES:-}
+    GOEPAY_LOG_LEVEL: ${GOEPAY_LOG_LEVEL:-info}
+    GOEPAY_LOG_FORMAT: ${GOEPAY_LOG_FORMAT:-json}
+    GOEPAY_DB_MAX_CONNS: ${GOEPAY_DB_MAX_CONNS:-20}
+    GOEPAY_NOTIFY_WORKERS: ${GOEPAY_NOTIFY_WORKERS:-16}
+    GOEPAY_SHUTDOWN_TIMEOUT_SECONDS: ${GOEPAY_SHUTDOWN_TIMEOUT_SECONDS:-20}
+    TZ: Asia/Shanghai
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  # 加固：只读根文件系统、去掉全部 capability、禁止提权
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  # 优雅退出需要的时间要大于 GOEPAY_SHUTDOWN_TIMEOUT_SECONDS
+  stop_grace_period: 30s
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  app:
+    <<: *goepay
+    command: ["server"]
+    ports:
+      # 只绑定本机，由宿主机上的反向代理转发；如果反向代理也在容器里，删掉这一段改用同一个网络
+      - "${GOEPAY_BIND:-127.0.0.1:8190}:8190"
+
+  worker:
+    <<: *goepay
+    command: ["worker"]
+    # worker 不监听 HTTP，镜像自带的健康检查对它没有意义
+    healthcheck:
+      disable: true
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: goepay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: goepay
+      TZ: Asia/Shanghai
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U goepay -d goepay"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    # 必须设置口令；REDISCLI_AUTH 供容器内的 redis-cli（健康检查）使用。
+    # 开启 AOF（每秒刷盘）：登录会话、限流计数、通道轮询计数等状态在重启后不丢
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --appendfsync everysec --save 900 1 --save 300 100
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 .env 中设置 REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pgdata:
+  redisdata:

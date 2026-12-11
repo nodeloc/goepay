@@ -1,0 +1,51 @@
+# GoePay 后台任务进程：商户回调投递、订单超时关闭、自动结算、统计汇总等。
+# 与 goepay-server.service 使用同一份 /etc/goepay/goepay.env；安装步骤见 goepay-server.service 顶部的说明。
+# 可以运行多个实例（任务之间用 Redis 锁与数据库行锁互斥），一般一个就够。
+
+[Unit]
+Description=GoePay background worker
+After=network-online.target postgresql.service redis.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=goepay
+Group=goepay
+EnvironmentFile=/etc/goepay/goepay.env
+ExecStart=/usr/local/bin/goepay worker
+Restart=on-failure
+RestartSec=3
+# 收到 SIGTERM 后等在途任务结束；要大于 GOEPAY_SHUTDOWN_TIMEOUT_SECONDS
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+# ---- 沙箱加固：进程不需要写本地磁盘，也不需要任何特权
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

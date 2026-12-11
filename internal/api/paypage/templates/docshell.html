@@ -1,0 +1,23 @@
+{{define "content"}}
+<div class="doc">
+  <p class="doc-jump"><a href="#doc-nav">文档目录</a></p>
+  <article class="doc-body prose">
+    <p class="doc-crumb">开发文档 / {{.D.Current.Group}}</p>
+    <h1>{{.D.Current.Title}}</h1>
+    {{template "doc" .D}}
+    <nav class="doc-pager" aria-label="上一篇与下一篇">
+      {{if .D.Prev}}<a class="pager prev" href="{{.D.Prev.Href}}"><span>上一篇</span>{{.D.Prev.Title}}</a>{{else}}<span></span>{{end}}
+      {{if .D.Next}}<a class="pager next" href="{{.D.Next.Href}}"><span>下一篇</span>{{.D.Next.Title}}</a>{{end}}
+    </nav>
+  </article>
+  <nav class="doc-nav" id="doc-nav" aria-label="文档目录">
+    {{range .D.Nav}}
+    <p class="doc-group">{{.Name}}</p>
+    <ul>
+      {{range .Items}}<li><a href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Title}}</a></li>
+      {{end}}
+    </ul>
+    {{end}}
+  </nav>
+</div>
+{{end}}

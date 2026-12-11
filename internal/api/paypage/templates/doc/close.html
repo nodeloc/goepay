@@ -1,0 +1,33 @@
+{{define "doc"}}
+<p class="lede">关闭一笔尚未支付的订单，买家之后无法再对它付款。常用于买家取消订单、库存释放等场景。</p>
+
+<h2 id="endpoint">接口地址</h2>
+<pre class="code"><code>POST {{.API}}api/pay/close</code></pre>
+
+<h2 id="params">请求参数</h2>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+平台订单号|trade_no|二选一|String|2026010112000012345|
+商户订单号|out_trade_no|二选一|String|20260101120000001|
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+
+<h2 id="response">返回参数</h2>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 成功，其它值失败
+提示信息|msg|String||
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+
+<h2 id="notes">说明</h2>
+<ul>
+  <li>只能关闭未支付的订单；已支付的订单请走<a href="/doc/refund">退款</a>。</li>
+  <li>平台会同时尝试关闭上游的订单，但不是每个通道都支持。极少数情况下，买家可能在关闭的同时完成了付款——这笔钱仍会按正常流程入账并通知你，请保留处理这种通知的能力（例如自动退款）。</li>
+  <li>不主动关闭也可以：订单超过有效期后会被平台自动关闭。</li>
+  <li>关闭后的订单在查询接口中的状态仍是 <code>0</code>（未支付）。</li>
+</ul>
+{{end}}

@@ -1,0 +1,225 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go（构建 / vet / 测试）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: goepay
+          POSTGRES_PASSWORD: goepay_ci
+          POSTGRES_DB: goepay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U goepay -d goepay"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # 测试为每个用例创建独立的 schema；数据库不可达时用例会被跳过，所以下面先显式确认连得上
+      GOEPAY_TEST_DATABASE_URL: postgres://goepay:goepay_ci@127.0.0.1:5432/goepay?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 依赖校验
+        run: go mod verify
+
+      - name: 格式检查
+        run: |
+          out="$(gofmt -l cmd internal migrations)"
+          if [ -n "$out" ]; then
+            echo "以下文件需要 gofmt："
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: 构建
+        run: CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=ci-${GITHUB_SHA::7}" -o bin/goepay ./cmd/goepay
+
+      - name: 确认测试数据库可用
+        run: |
+          for i in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U goepay -d goepay; then exit 0; fi
+            sleep 1
+          done
+          echo "测试数据库不可达：依赖数据库的用例会被跳过，这里直接判失败"
+          exit 1
+
+      - name: 测试
+        run: go test -race -count=1 ./...
+
+      - name: 冒烟：迁移 + 启动 + 健康检查
+        env:
+          GOEPAY_ENV: test
+          GOEPAY_HTTP_ADDR: 127.0.0.1:8190
+          GOEPAY_DATABASE_URL: postgres://goepay:goepay_ci@127.0.0.1:5432/goepay?sslmode=disable
+          GOEPAY_REDIS_URL: redis://127.0.0.1:6379/0
+          GOEPAY_SITE_URL: http://127.0.0.1:8190/
+        run: |
+          export GOEPAY_MASTER_KEY="$(openssl rand -base64 32)"
+          ./bin/goepay version
+          ./bin/goepay migrate
+          ./bin/goepay migrate --status
+          ./bin/goepay server --with-worker &
+          pid=$!
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8190/healthz; then ok=1; break; fi
+            sleep 1
+          done
+          kill -TERM "$pid"
+          wait "$pid" || true
+          [ "$ok" = 1 ]
+
+  web:
+    name: Web（类型检查 / lint / 构建）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+
+      # pnpm 版本取自 web/package.json 的 packageManager 字段
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm typecheck
+
+      - name: lint
+        run: pnpm lint
+
+      - name: 构建
+        run: pnpm build
+
+  sdk:
+    name: SDK（Go / Python / Node / PHP）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: sdk/go/go.mod
+          cache: false
+
+      - name: Go SDK
+        working-directory: sdk/go
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Python SDK
+        working-directory: sdk/python
+        run: |
+          pip install cryptography
+          python -m unittest discover -s tests -t .
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Node SDK
+        working-directory: sdk/node
+        run: node --test
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: openssl, curl
+
+      - name: PHP SDK
+        working-directory: sdk/php
+        run: php tests/run.php
+
+  docker:
+    name: Docker 镜像构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 构建镜像（不推送）
+        run: docker build --build-arg "VERSION=ci-${GITHUB_SHA::7}" -t goepay:ci .
+
+      - name: 镜像自检
+        run: |
+          docker run --rm goepay:ci version
+          # 以非 root 身份运行
+          test "$(docker run --rm --entrypoint id goepay:ci -u)" != "0"
+
+      - name: 校验 compose 示例
+        working-directory: deploy
+        env:
+          GOEPAY_MASTER_KEY: placeholder
+          GOEPAY_SITE_URL: https://pay.example.com/
+          POSTGRES_PASSWORD: placeholder
+          REDIS_PASSWORD: placeholder
+        run: docker compose -f docker-compose.yml config -q
+
+  vuln:
+    name: govulncheck（可选，不阻塞合并）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

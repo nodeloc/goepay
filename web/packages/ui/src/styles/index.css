@@ -1,0 +1,5 @@
+/* 顺序不可调换：令牌 → 设计系统组件（原样拷贝自 design/admin/ds/payadmin）→ 品牌常量 → 基座补充 */
+@import "./tokens.css";
+@import "./bundle.css";
+@import "./brand.css";
+@import "./extra.css";

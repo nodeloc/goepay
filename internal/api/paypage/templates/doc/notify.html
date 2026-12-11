@@ -1,0 +1,52 @@
+{{define "doc"}}
+<p class="lede">买家付款成功后，平台用两种方式把结果告诉你：服务器到服务器的异步通知，以及买家浏览器的同步跳转。两者参数相同，可靠程度不同。</p>
+
+<h2 id="kinds">两种通知</h2>
+{{table "|异步通知（notify_url）|同步跳转（return_url）" `
+发起方|平台服务器|买家的浏览器
+请求方式|GET|GET
+是否重试|是|否
+能否作为发货依据|能，验签通过即可|不能，只用于向买家展示结果
+`}}
+
+<h2 id="params">通知参数（V2 接口创建的订单）</h2>
+{{table "字段|变量名|类型|示例|说明" `
+商户 ID|pid|Int|1001|
+平台订单号|trade_no|String|2026010112000012345|
+商户订单号|out_trade_no|String|20260101120000001|
+上游订单号|api_trade_no|String|4200001234202601011234567890|支付宝、微信等上游返回的单号
+支付方式|type|String|alipay|
+交易状态|trade_status|String|TRADE_SUCCESS|固定为 ^TRADE_SUCCESS^
+创建时间|addtime|String|2026-01-01 12:00:00|
+完成时间|endtime|String|2026-01-01 12:00:35|
+商品名称|name|String|VIP会员|
+金额|money|String|1.00|
+业务扩展参数|param|String||下单时传入的内容
+买家标识|buyer|String||一般是 openid 或上游的用户号
+时间戳|timestamp|String|1767240035|
+签名|sign|String||用平台公钥校验
+签名类型|sign_type|String|RSA|
+`}}
+<p>通过 V1 接口创建的订单，通知使用 MD5 签名，字段为 <code>pid</code>、<code>trade_no</code>、<code>out_trade_no</code>、<code>type</code>、<code>name</code>、<code>money</code>、<code>trade_status</code>、<code>param</code>、<code>sign</code>、<code>sign_type</code>。</p>
+
+<h2 id="handle">处理步骤</h2>
+<ol>
+  <li><strong>验签。</strong>对收到的全部参数（除 <code>sign</code>、<code>sign_type</code> 与空值）生成待签名串并校验。平台今后可能增加字段，不要写死字段列表。</li>
+  <li><strong>确认状态。</strong><code>trade_status</code> 等于 <code>TRADE_SUCCESS</code> 才表示支付成功。</li>
+  <li><strong>核对订单。</strong>用 <code>out_trade_no</code> 找到你的订单，确认 <code>money</code> 与订单金额一致。</li>
+  <li><strong>幂等地更新订单。</strong>同一笔订单的通知可能到达多次，已处理过的直接跳到下一步。</li>
+  <li><strong>返回 <code>success</code>。</strong>建议响应体只包含这 7 个字母。平台判定时会忽略前后空白，并接受以 <code>success</code> 开头的应答（不区分大小写）。</li>
+</ol>
+{{sample .API "notify.go.txt"}}
+
+<h2 id="retry">重试规则</h2>
+<p>你的服务器没有返回 <code>success</code>（包括超时、连接失败、返回了其它内容）时，平台会重新通知，默认最多 5 次：第一次在支付成功后立即发送，之后的间隔依次约为 1 分钟、9 分钟、40 分钟、1 小时。全部失败后不再自动重试，你可以在商户中心的订单详情里手动重发，或者主动<a href="/doc/query">查询订单</a>。</p>
+<ul>
+  <li>每次通知的等待时间默认是 10 秒，请尽快返回，把耗时的工作放到后台执行。</li>
+  <li><code>notify_url</code> 必须是公网可访问的 <code>http</code> 或 <code>https</code> 地址；指向内网、本机地址的通知不会发出。</li>
+  <li><code>notify_url</code> 与 <code>return_url</code> 建议不要自带查询参数（<code>?a=b</code>）：平台的签名只覆盖通知参数，自带的参数会让「对全部参数验签」失败。需要透传数据请使用 <code>param</code>。</li>
+</ul>
+
+<h2 id="return">同步跳转</h2>
+<p>买家在平台的支付页完成付款后，浏览器会跳到 <code>return_url</code>，并带上与异步通知相同的参数。建议的做法是：验签通过后展示「支付成功」页面，订单状态以你自己的数据库为准——它由异步通知更新。如果此时异步通知还没到，可以提示买家稍候并<a href="/doc/query">查询订单</a>。</p>
+{{end}}

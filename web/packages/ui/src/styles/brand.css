@@ -1,0 +1,10 @@
+/* GoePay 品牌常量（来自 design/logo 的 VI：VIColor / StaticDark）。只用于 Logo 与登录页品牌面板，不随主题变化。 */
+:root {
+  --brand-blue: #3A63FF;
+  --brand-green: #4BE3A6;
+  --brand-night: #0A0F1F;
+  --brand-cloud: #F5F7FC;
+  --brand-on-night: #F4F6FB;
+  --brand-on-night-soft: #D5DAE6;
+  --brand-on-night-muted: #A9B1C7;
+}

@@ -1,0 +1,73 @@
+/* 仪表盘与交易统计（design/admin/Main.dc.html、Analytics.dc.html）。前缀 db-，只用 tokens 变量。 */
+
+.db-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-4); }
+.db-row { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.db-row > .db-wide { flex: 2 1 560px; min-width: 0; }
+.db-row > .db-narrow { flex: 1 1 300px; min-width: 0; }
+.db-row > .db-table { flex: 2 1 640px; min-width: 0; }
+.db-row > .db-side { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.db-grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: var(--space-4); }
+.db-title-help { display: inline-flex; align-items: center; gap: 6px; }
+.db-title-help .pa-icon { width: 16px; height: 16px; color: var(--ink-muted); }
+
+/* 快捷操作：待办数字 */
+.db-todo { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); text-align: center; }
+.db-todo a, .db-todo span.db-todo-item { text-decoration: none; display: flex; flex-direction: column; gap: 2px; border-radius: var(--radius-sm); padding: 2px 0; }
+.db-todo a:hover { background: var(--bg-hover); }
+.db-todo b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+.db-todo small { font-size: 12px; color: var(--ink-muted); }
+.db-todo .db-danger { color: var(--danger-text); }
+.db-todo .db-warning { color: var(--warning-text); }
+.db-quick { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* 成功率下方三列 */
+.db-gauge-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); text-align: center; font-size: 12px; }
+.db-gauge-stats > div { display: flex; flex-direction: column; gap: 2px; }
+.db-gauge-stats b { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.db-gauge-stats span { color: var(--ink-muted); }
+
+/* 服务器信息 */
+.db-info { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.db-info .pa-info-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-info-ic1 { color: var(--chart-1); } .db-info-ic2 { color: var(--chart-2); } .db-info-ic3 { color: var(--chart-3); } .db-info-ic4 { color: var(--chart-4); }
+.db-health { display: flex; align-items: flex-start; gap: var(--space-3); }
+.db-health-ring { width: 40px; height: 40px; flex: none; border-radius: 50%; display: grid; place-content: center; border: 2px solid currentColor; }
+.db-health-ring .pa-icon { width: 20px; height: 20px; }
+.db-health--ok .db-health-ring { color: var(--success-text); }
+.db-health--bad .db-health-ring { color: var(--warning-text); }
+.db-health-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: var(--ink-muted); }
+.db-health-body p { margin: 0; }
+.db-health-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+.db-health--bad .db-health-title { color: var(--warning-text); }
+
+.db-empty-chart { min-height: 200px; display: grid; place-content: center; }
+
+/* 交易统计页头 */
+.an-head { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.an-head h1 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
+.an-head .pa-date-range { width: 260px; flex: none; }
+.an-head .an-filter { width: 140px; flex: none; }
+.an-head .an-actions { margin-left: auto; display: flex; gap: var(--space-2); flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .an-head .pa-date-range, .an-head .an-filter { width: 100%; flex: 1 1 100%; }
+  .an-head .an-actions { margin-left: 0; }
+}
+
+/* 条形占比（支付方式构成、商户排行） */
+.an-bars { display: flex; flex-direction: column; gap: 14px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.an-bar { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.an-bar-row { display: flex; gap: var(--space-2); align-items: baseline; min-width: 0; }
+.an-bar-row > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-bar-row > .an-bar-val { margin-left: auto; flex: none; }
+.an-bar-row .an-rank { width: 16px; flex: none; color: var(--ink-muted); }
+.an-bar-row small { font-size: 12px; color: var(--ink-muted); }
+.an-bar-track { height: 18px; border-radius: var(--radius-xs); background: var(--bg-raised); overflow: hidden; }
+.an-bar-track > i { display: block; height: 100%; border-radius: var(--radius-xs); background: var(--chart-1); }
+.an-bar-track--thin { height: 8px; border-radius: 4px; margin-left: 24px; }
+.an-bar-track--thin > i { border-radius: 4px; }
+
+/* 窄屏：卡片工具区（分段选择）换到标题下一行，按钮文字不折行 */
+.db-row .pa-card-head, .an-page .pa-card-head { flex-wrap: wrap; row-gap: var(--space-2); }
+.db-row .pa-segmented button, .an-page .pa-segmented button { white-space: nowrap; }
+.an-page .pa-card-tools { flex-wrap: wrap; }
+.db-ellipsis { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>结算记录</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 1120px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></symbol>
+<symbol id="i-chevl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></symbol>
+<symbol id="i-chevr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></symbol>
+<symbol id="i-cal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></symbol>
+<symbol id="i-export" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M4 17v3h16v-3"></path></symbol>
+<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></symbol>
+<symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5.5M12 7.5v.5"></path></symbol>
+<symbol id="i-wallet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="2"></rect><path d="M3 10h18"></path><circle cx="16.5" cy="15" r="1.2"></circle></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="settlements" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="settlements" crumb1="结算管理" crumb2="结算记录" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-direction: column; gap: 16px">
+
+<section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px">
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">待审核结算(元)</span><span class="pa-stat-value" style="color: var(--warning-text)">¥3,180.00</span><span class="pa-stat-foot"><b>5</b> 笔，来自 3 个商户</span></div><span class="pa-stat-icon"><svg class="pa-icon" aria-hidden="true"><use href="#i-wallet"></use></svg></span></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">今日已结算(元)</span><span class="pa-stat-value">¥9,420.00</span><span class="pa-stat-foot">14 笔 · 手续费 <b>¥28.00</b></span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">本月已结算(元)</span><span class="pa-stat-value">¥284,316.20</span><span class="pa-stat-foot">较上月同期 <span class="pa-delta pa-delta--up">+9.6%</span></span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">打款失败</span><span class="pa-stat-value" style="color: var(--danger-text)">1</span><span class="pa-stat-foot">账户名与开户名不一致</span></div></div>
+</section>
+
+<div class="pa-alert pa-alert--info"><svg class="pa-icon" aria-hidden="true"><use href="#i-info"></use></svg><div class="pa-alert-body"><p class="pa-alert-title">结算规则</p><p>每日 02:00 按 T+1 自动生成结算单，单笔满 ¥100.00 起结，每笔收取 ¥2.00 手续费。手动申请的结算需要审核后打款。</p></div></div>
+
+<form class="pa-filter">
+<label class="pa-field"><span class="pa-label">商户号</span><span class="pa-input"><input placeholder="商户号"></span></label>
+<div class="pa-field"><span class="pa-label">结算状态</span><div class="pa-select"><button type="button" class="pa-select-trigger">全部<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></div>
+<div class="pa-field"><span class="pa-label">申请时间</span><div class="pa-date-range" style="flex: 1"><svg class="pa-icon" aria-hidden="true"><use href="#i-cal"></use></svg><span>2026-11-21</span><span class="pa-sep">至</span><span>2026-11-27</span></div></div>
+<div class="pa-filter-actions"><button type="reset" class="pa-btn">重置</button><button type="button" class="pa-btn pa-btn--primary">查询</button></div>
+</form>
+
+<div class="pa-card">
+<div class="pa-table-tools">
+<button class="pa-btn pa-btn--sm pa-btn--primary"><svg class="pa-icon" aria-hidden="true"><use href="#i-check"></use></svg>批量通过 (2)</button>
+<button class="pa-btn pa-btn--sm pa-btn--success"><svg class="pa-icon" aria-hidden="true"><use href="#i-export"></use></svg>导出对账单</button>
+<div class="pa-card-tools"><div class="pa-segmented" role="group" aria-label="状态"><button aria-pressed="true">全部</button><button aria-pressed="false">待审核 5</button><button aria-pressed="false">处理中 2</button><button aria-pressed="false">失败 1</button></div></div>
+</div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th class="pa-c-check"><label class="pa-check"><input type="checkbox" aria-label="全选"></label></th><th>结算单号</th><th>商户</th><th>结算周期</th><th class="pa-c-num">交易金额</th><th class="pa-c-num">手续费</th><th class="pa-c-num">应结金额</th><th>收款账户</th><th>方式</th><th>申请时间</th><th>状态</th><th>操作</th></tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="9">
+<tr aria-selected="{{r.sel}}">
+<td class="pa-c-check"><label class="pa-check"><input type="checkbox" checked="{{r.checked}}" aria-label="选择结算单"></label></td>
+<td class="pa-mono">{{r.no}}</td>
+<td><a class="pa-link" href="MerchantDetail.dc.html">{{r.merchant}}</a></td>
+<td>{{r.period}}</td>
+<td class="pa-c-num">{{r.gross}}</td>
+<td class="pa-c-num">{{r.fee}}</td>
+<td class="pa-c-num pa-money">{{r.net}}</td>
+<td>{{r.account}}</td>
+<td>{{r.mode}}</td>
+<td class="pa-num">{{r.time}}</td>
+<td><span class="{{r.tagClass}}">{{r.status}}</span></td>
+<td><sc-if value="{{r.pending}}" hint-placeholder-val="{{false}}"><span style="display: flex; gap: 6px"><button class="pa-btn pa-btn--sm pa-btn--primary">通过</button><button class="pa-btn pa-btn--sm">驳回</button></span></sc-if><sc-if value="{{r.failed}}" hint-placeholder-val="{{false}}"><button class="pa-btn pa-btn--sm">重新打款</button></sc-if><sc-if value="{{r.other}}" hint-placeholder-val="{{true}}"><button class="pa-btn pa-btn--sm pa-btn--text">查看</button></sc-if></td>
+</tr>
+</sc-for>
+</tbody></table></div>
+<div class="pa-table-foot"><span>第 1–9 条，共 214 条</span><nav class="pa-pager" aria-label="分页"><button class="pa-page" disabled aria-label="上一页"><svg class="pa-icon" aria-hidden="true"><use href="#i-chevl"></use></svg></button><button class="pa-page" aria-current="page">1</button><button class="pa-page">2</button><button class="pa-page">3</button><span class="pa-page pa-page--ellipsis">…</span><button class="pa-page">24</button><button class="pa-page" aria-label="下一页"><svg class="pa-icon" aria-hidden="true"><use href="#i-chevr"></use></svg></button></nav></div>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1120}}'>
+class Component extends DCLogic {
+renderVals() {
+const S = { pending: ['待审核', 'warning'], doing: ['处理中', 'info'], done: ['已到账', 'success'], failed: ['打款失败', 'danger'] };
+const D = [
+['ST2026112700231', '1012 云邮科技', '手动申请', '¥1,288.00', '¥2.00', '¥1,286.00', '建设银行 尾号 0937', '手动', '2026-11-27 20:41:08', 'pending', true],
+['ST2026112700230', '1008 VPS 优选', '手动申请', '¥960.00', '¥2.00', '¥958.00', '支付宝 zhao***@example.com', '手动', '2026-11-27 18:12:44', 'pending', true],
+['ST2026112700229', '1012 云邮科技', '手动申请', '¥520.00', '¥2.00', '¥518.00', '建设银行 尾号 0937', '手动', '2026-11-27 15:03:19', 'pending', false],
+['ST2026112700228', '1003 媒体汇', '手动申请', '¥260.00', '¥2.00', '¥258.00', '工商银行 尾号 2281', '手动', '2026-11-27 11:47:52', 'pending', false],
+['ST2026112700227', '1003 媒体汇', '手动申请', '¥162.00', '¥2.00', '¥160.00', '工商银行 尾号 2281', '手动', '2026-11-27 09:30:05', 'pending', false],
+['ST2026112700105', '1005 思迈邮件', '11-26', '¥4,984.40', '¥2.00', '¥4,982.40', '招商银行 尾号 6612', '自动', '2026-11-27 02:00:00', 'done', false],
+['ST2026112700106', '1017 Notes 笔记', '11-26', '¥612.00', '¥2.00', '¥610.00', '微信 周宁', '自动', '2026-11-27 02:00:00', 'doing', false],
+['ST2026112700107', '1021 快商城', '11-26', '¥1,094.00', '¥2.00', '¥1,092.00', '农业银行 尾号 5530', '自动', '2026-11-27 02:00:00', 'failed', false],
+['ST2026112700108', '1008 VPS 优选', '11-26', '¥2,318.00', '¥2.00', '¥2,316.00', '支付宝 zhao***@example.com', '自动', '2026-11-27 02:00:00', 'doing', false]
+];
+const rows = D.map((d) => ({ no: d[0], merchant: d[1], period: d[2], gross: d[3], fee: d[4], net: d[5], account: d[6], mode: d[7], time: d[8], status: S[d[9]][0], tagClass: 'pa-tag pa-tag--' + S[d[9]][1], pending: d[9] === 'pending', failed: d[9] === 'failed', other: d[9] === 'done' || d[9] === 'doing', checked: d[10], sel: d[10] ? 'true' : 'false' }));
+return { rows };
+}
+}
+</script>
+</body>
+</html>

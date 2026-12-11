@@ -1,0 +1,22 @@
+{
+    "name": "goepay/sdk",
+    "description": "GoePay 商户接入 SDK（兼容易支付协议的 V1 MD5 / V2 RSA 接口）",
+    "type": "library",
+    "license": "Apache-2.0",
+    "require": {
+        "php": ">=7.4",
+        "ext-json": "*",
+        "ext-openssl": "*"
+    },
+    "suggest": {
+        "ext-curl": "有 cURL 扩展时用它发请求；没有则使用 PHP 自带的 HTTP 流（需要 allow_url_fopen=On）"
+    },
+    "autoload": {
+        "psr-4": {
+            "GoePay\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "php tests/run.php"
+    }
+}

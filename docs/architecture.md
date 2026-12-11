@@ -1,0 +1,239 @@
+# GoePay 架构说明
+
+本文介绍 GoePay 的整体结构、数据模型要点、关键业务流程，以及安全与性能方面的设计。它面向想要理解、部署评估或参与开发 GoePay 的读者；接口逐字段的说明见 [openapi.yaml](openapi.yaml) 与 [CONSOLE_API_ADMIN.md](CONSOLE_API_ADMIN.md)、[CONSOLE_API_MERCHANT.md](CONSOLE_API_MERCHANT.md)。
+
+> 第 4 节各小节的编号（4.1–4.6）在源码注释里被引用，修改本文时请保持编号稳定。
+
+## 目录
+
+1. [总体结构](#1-总体结构)
+2. [分层与目录](#2-分层与目录)
+3. [数据模型要点](#3-数据模型要点)
+4. [关键流程](#4-关键流程)
+5. [安全设计](#5-安全设计)
+6. [性能设计](#6-性能设计)
+7. [接口约定](#7-接口约定)
+8. [扩展点](#8-扩展点)
+
+---
+
+## 1. 总体结构
+
+```
+                     ┌──────────────── goepay server ────────────────┐
+  商户服务器 ──API──▶ │ gateway   V1/V2 商户接口、上游异步回调          │
+  买家浏览器 ───────▶ │ paypage   收银台、扫码页、JSAPI 页、结果页、/doc │──▶ PostgreSQL（唯一事实来源）
+  管理员 ──────────▶ │ admin     /admin/api + 内嵌管理后台 SPA         │
+  商户 ────────────▶ │ merchant  /merchant/api + 内嵌商户中心 SPA      │──▶ Redis（会话 / 限流 / 锁 / 计数 / 失效广播）
+                     └────────────────────────────────────────────────┘
+                     ┌──────────────── goepay worker ────────────────┐──▶ 商户 notify_url（防 SSRF 客户端）
+                     │ 回调投递、订单关闭与补单、退款/代付/分账收敛、   │──▶ 上游支付机构
+                     │ 自动结算、统计、投诉同步、消息投递、数据清理    │
+                     └────────────────────────────────────────────────┘
+```
+
+- **单一二进制**。前端构建产物与数据库迁移脚本都内嵌在程序里。子命令：`server`（`--with-worker` 可在同一进程内运行后台任务）、`worker`、`migrate`、`admin`、`keygen`、`import-epay`、`version`。
+- **PostgreSQL 是唯一事实来源**。Redis 只承载会话、限流计数、任务互斥锁、日限额计数与缓存失效广播；Redis 数据丢失不影响资金正确性（后果是会话失效、限流计数归零，后台任务靠 PostgreSQL 轮询兜底）。
+- **`server` 无本地状态**，可以横向扩展多个实例；`worker` 也可以运行多个实例，任务之间通过 Redis 锁与数据库行锁互斥。
+- 进程不向本地磁盘写文件，可在只读根文件系统中运行；日志为 `log/slog` 结构化日志，输出到标准输出。
+
+## 2. 分层与目录
+
+依赖只能自上而下：
+
+```
+api/*  （HTTP 适配：解析参数、鉴权、序列化）
+  └─▶ service/*  （业务规则与事务）
+        └─▶ store（SQL） / channel（上游） / cache（Redis）
+```
+
+- handler 里不写 SQL、不写业务规则；`store` 里不写业务规则；通道插件不访问数据库。
+- 所有余额变更只能经过 `service/ledger`（见 [3](#3-数据模型要点)）。
+
+| 目录 | 职责 |
+| --- | --- |
+| `cmd/goepay` | 入口、子命令、路由装配 |
+| `internal/config` | 环境变量配置（`GOEPAY_*`）与 `.env` 读取、启动时校验 |
+| `internal/app` | 依赖装配：连接池、缓存、全部 service；server 与 worker 共用 |
+| `internal/db` | pgxpool、事务助手、内嵌迁移的执行器 |
+| `internal/cache` | Redis 封装：分布式锁、限流、计数器、Pub/Sub 失效广播 |
+| `internal/secret` | AES-256-GCM 字段加密（`enc:v1:` 前缀）与用途隔离的 HMAC |
+| `internal/money` | 金额（分）与费率（万分比）的定点运算 |
+| `internal/sign` | MD5 / RSA-SHA256 签名、验签、待签名串 |
+| `internal/idgen` | 平台订单号、退款单号、业务单号生成 |
+| `internal/model` | 领域结构体、状态枚举、业务错误、权限点 |
+| `internal/store` | 全部 SQL，按表分文件；接受连接池或事务 |
+| `internal/httpx` | 中间件（请求 ID、恢复、访问日志、限流、真实 IP、安全头、请求体上限）、响应助手、防 SSRF 的 HTTP 客户端 |
+| `internal/channel` | 通道插件接口与注册表；`alipay`、`wxpay`（APIv2）、`wxpayn`（APIv3）、`epay`、`paypal`、`stripe`、`mock`；公共工具 `chutil` |
+| `internal/service/*` | `trade`（下单、选路、入账、退款、关单、补单、商户回调）、`payout`（结算、代付）、`risk`、`stats`、`complaint`、`account`（商户注册、资料、密钥、域名）、`auth`（口令、会话、TOTP、CSRF、审计）、`sysconf`、`ledger`、`subchannel`、`profitshare`、`growth`（站内转账、用户组、保证金、邀请返利、实名审核）、`notice`（消息通知）、`smssend`、`oauthlogin` |
+| `internal/api/*` | `gateway`（商户接口与上游回调）、`paypage`（买家页面，`html/template`）、`admin`、`merchant` |
+| `internal/worker` | 任务调度器与各后台任务 |
+| `internal/importer` | 从易支付 MySQL 库导入 |
+| `internal/sms`、`internal/wechat` | 短信服务商适配、微信公众号接口 |
+| `internal/webui` | 内嵌前端产物（`dist/admin`、`dist/merchant`），带 SPA 回退与缓存策略 |
+| `internal/testutil` | 测试助手：每个测试独立 PG schema、miniredis、模拟商户服务器 |
+| `migrations/` | SQL 迁移，只追加不修改 |
+| `web/` | pnpm workspace：`packages/ui`（共享组件与设计系统）、`apps/admin`、`apps/merchant`（React + TypeScript + Vite） |
+| `sdk/` | 商户 SDK：Go、PHP、Python、Node.js，以及共用的签名测试向量 |
+| `deploy/` | docker compose、systemd、Caddy / Nginx 示例 |
+
+技术选型：Go（`net/http` + chi）、pgx（手写 SQL，不用 ORM）、go-redis、argon2id、TOTP、服务端生成二维码（支付页不依赖外部 CDN）；前端 React + TanStack Query，样式来自自有设计系统，不引入重型 UI 库。依赖从严，能用标准库的不引入第三方。
+
+## 3. 数据模型要点
+
+权威定义见 `migrations/` 下的 SQL 文件（`0001_init.sql` 为核心表，后续文件为分账、商户增值、消息等扩展）。
+
+- **金额与费率**：金额一律 `BIGINT`，单位为分；费率一律 `INT`，单位为万分比（`9850` = 98.50%）。程序内用 `money.Amount` / `money.BP` 定点运算，禁止浮点；对外 JSON 和表单使用元字符串（`"12.30"`）与百分比字符串。
+- **余额与账本**：`merchants.balance` 只能经 `ledger.Change` 修改——事务内 `SELECT … FOR UPDATE` 锁住商户行，更新余额，同时写入一条带变更前后余额的 `balance_records`。代码里任何其它 `UPDATE merchants SET balance` 都视为缺陷。
+- **订单状态**：`0` 未支付、`1` 已支付、`2` 已退款（含部分退款，看 `refunded` 列）、`3` 已冻结。订单关闭用 `closed_at` 表达，对外仍显示为未支付，与易支付协议一致。
+- **幂等键**（数据库唯一约束兜底）：订单 `(merchant_id, out_trade_no)`；退款 `(merchant_id, out_refund_no)`；代付 `(merchant_id, out_biz_no)`。同一商户重复提交同一 `out_trade_no`：未支付且参数一致时复用原订单，已支付则拒绝，参数不同也拒绝。
+- **敏感字段密文存储**：商户 API 密钥、通道参数、TOTP 密钥、公众号 AppSecret、子通道参数、消息渠道凭据，以及系统配置中标记为机密的项（平台 RSA 私钥、SMTP 口令等），均由主密钥 `GOEPAY_MASTER_KEY` 以 AES-256-GCM 加密后落库。`store` 只存取密文原值，加解密统一在 service 层完成。
+- **业务日**：订单的 `trade_date`、统计表的日期、通道日限额的计数键，一律按 Asia/Shanghai 计算，由应用显式写入，不依赖数据库默认时区。
+- **统计聚合表**：`stats_daily` 在入账、退款时增量更新，仪表盘和报表只读聚合表，不扫描订单表。
+
+## 4. 关键流程
+
+### 4.1 下单与选路
+
+1. **验签**。按 `sign_type` 选择 MD5 或 RSA（SHA256withRSA）。待签名串：去掉 `sign`、`sign_type` 和空值，按参数名 ASCII 升序，`k=v` 以 `&` 连接，值不做 URL 编码。RSA 请求必须带 `timestamp`，与服务器时间相差不超过 300 秒。签名比较为常数时间。设置为「仅 RSA」的商户拒绝 MD5 请求。
+2. **校验**。商户状态与收款开关、金额范围（商户级、通道级）、`notify_url` / `return_url` 必须是 http(s)、商品名违禁词、授权域名（开启时）、买家 IP 黑名单、下单限速。
+3. **选路**。先看商户所在商户组对该支付方式的规则（关闭 / 自动 / 指定通道 / 轮询组），再过滤掉不可用的通道（停用、金额区间、可用时段、日限额、日笔数）。自动模式在可用通道中随机选择；轮询组按顺序或权重。日限额与日笔数用 Redis 计数（键带日期），支付成功后累加。商户在该通道下配置了已启用的子通道时，按权重与金额区间选择子通道，并用子通道参数覆盖平台通道的同名参数。
+4. **计费**。费率取商户组规则费率，没有则取通道费率。商户承担手续费时：实付 = 订单金额，商户应得 = 金额 × 费率；买家承担时：实付 = 金额 ÷ 费率，商户应得 = 金额。平台利润 = 实付 − 商户应得 − 实付 × 通道成本费率。全部为定点运算。
+5. **发起支付**。订单落库后调用通道插件的 `Submit`，把结果映射为协议要求的形状：V1 `mapi.php` 的 `payurl` / `qrcode` / `urlscheme`，V2 `create` 的 `pay_type` / `pay_info`；页面跳转类接口渲染平台支付页（扫码页带状态轮询）。未指定支付方式时进入收银台，由买家选择后再选路。微信内 JSAPI 支付先经公众号网页授权取得 openid。
+
+### 4.2 支付成功入账（资金核心，必须幂等）
+
+在**单个事务**内完成：
+
+1. `UPDATE orders SET status=1, … WHERE trade_no=$1 AND status=0 RETURNING …`——这是幂等闸门，0 行表示已处理过，直接按成功返回。
+2. 核对上游实付金额：上游提供了金额时必须等于订单实付，否则记录风控事件并拒绝入账。
+3. `ledger.Change` 记账：平台代收通道记「订单收入 +商户应得」；商户直清通道记「订单服务费 −(实付 − 商户应得)」；充值订单记「余额充值」。分账、邀请返利等扩展在同一事务内通过钩子挂接。
+4. 更新 `stats_daily`，插入商户回调任务 `notify_tasks`（没有 `notify_url` 的充值、测试订单不插）。
+
+事务提交后：Redis 累加通道日计数，发布唤醒消息让 worker 立即投递回调。上游异步通知、同步跳转、主动查单补单、后台手动补单最终都走这一个入口，重复调用只会有一次生效。
+
+为避免高并发下大量事务同时等待同一商户的行锁而占满连接池，入账与退款确认前会先在进程内按商户排队（`internal/service/trade/keylock.go`），排到之后才开启事务。这只是削峰手段，正确性仍由数据库行锁保证。
+
+### 4.3 商户回调（outbox）
+
+商户回调采用 outbox 模式：回调任务与入账在同一事务里写入 `notify_tasks`，提交后才可能被投递，因此「入账成功但回调丢失」「回调发出但入账回滚」都不会发生。
+
+- **取任务**：`SELECT … FROM notify_tasks WHERE status=0 AND next_at<=now() ORDER BY next_at LIMIT n FOR UPDATE SKIP LOCKED`，多个 worker 并发安全。投递并发数由 `GOEPAY_NOTIFY_WORKERS` 控制（默认 16）。
+- **投递**：GET 请求商户的 `notify_url`，参数拼在地址后，字段集合与签名方式跟随下单时的接口版本。响应体去掉空白后等于 `success` 视为成功。
+- **重试**：立即、1 分钟、9 分钟、40 分钟、1 小时，共 5 次；仍失败标记为放弃，管理后台与商户中心可以手动重发。
+- **防 SSRF**：只允许 http/https；拨号前校验解析出的 IP，拒绝回环、内网、链路本地、组播与保留地址（`GOEPAY_ALLOW_PRIVATE_NOTIFY=true` 时放行，仅供本地联调，生产环境禁止开启）；不跟随跳转到内网；固定超时；响应体只读取前若干 KB。
+
+### 4.4 退款（三态）
+
+- 幂等键 `(merchant_id, out_refund_no)`；可退金额 = 实付 − 已退。同一退款单号换了金额会被拒绝。
+- 扣款规则：冻结订单与商户直清通道不扣余额；全额退款时扣「商户应得」还是「实付」由系统设置决定；部分退款扣退款额。余额不足时拒绝。
+- 步骤：
+  1. **事务 A**：锁订单 → 校验 → 扣余额 → 插入退款单（处理中）→ 更新订单 `refunded` / `status`。
+  2. 调用通道插件的 `Refund`。
+  3. **事务 B** 按结果收敛，插件的返回值是**三态**的：
+     - 上游明确答复成功 → 置成功并写统计；
+     - 上游明确答复失败，或请求根本没有发出（`*channel.Error`）→ 补偿：退回余额、回滚 `refunded`、置失败；
+     - 其它错误（超时、5xx、验签失败、未知状态值等）视为**结果未知** → 保持处理中，由 `refund_query` 任务用 `RefundQuery` 向上游查询收敛，绝不在未知时判失败，避免重复退款。
+- 代付与分账遵循同样的三态约定。
+
+### 4.5 结算与代付
+
+- **结算配置**：结算模式（关闭 / 自动日结 / 手动申请 / 二者皆可）、最低结算金额、手续费率及上下限、允许的收款方式。
+- **自动结算**：`settle_auto` 任务每天为余额达到门槛且填写了结算账户的商户生成结算单，在同一事务内扣减余额。**手动申请**：商户在商户中心发起。
+- **后台处理**：结算列表、生成批次、导出 CSV、标记完成、驳回（退回余额）、调用支持代付的通道一键打款。
+- **代付**：幂等键 `(merchant_id, out_biz_no)`；发起时先扣余额（金额 + 手续费），明确失败时退回；结果未知的保持处理中，由 `transfer_query` 任务收敛。
+- **站内转账**：商户之间转账在一个事务内按商户 ID 顺序加锁，双方各记一条流水。
+
+### 4.6 后台任务
+
+所有周期任务由 worker 的调度器执行：每个任务经 Redis 锁保证同一时刻只有一个实例在跑，运行状态写入 `jobs` 表，可在管理后台查看与手动触发。
+
+| 任务 | 作用 |
+| --- | --- |
+| `notify` | 常驻循环：投递商户回调（被入账唤醒，另有轮询兜底） |
+| `order_expire` | 关闭超时未支付的订单（有效期可配置） |
+| `order_query` | 对近期未支付订单向支持查单的通道主动查询并补单 |
+| `refund_query` / `transfer_query` | 收敛处理中的退款 / 代付 |
+| `settle_auto` | 每日自动结算 |
+| `stats_rollup` | 回填下单数、校准统计 |
+| `complaint_sync` | 从支持投诉接口的通道同步交易投诉 |
+| `ps_submit` / `ps_query` / `ps_alarm` | 发起分账、收敛分账结果、超时告警 |
+| `group_expire` / `invite_rebate` / `growth_gate` | 用户组到期回落、邀请返利入账、实名与保证金门禁对账 |
+| `notice_collect` / `notice_deliver` | 采集业务事件、分发与投递消息通知 |
+| `cleanup` / `messaging_clean` | 清理过期订单、过期黑名单、旧日志与消息记录（保留期可配置） |
+
+### 4.7 缓存与失效
+
+下单热路径上的只读数据走进程内缓存：
+
+- 商户（含解密后的密钥与解析好的 RSA 公钥）按 ID 缓存；
+- 路由快照（通道、商户组规则、支付方式、轮询组、公众号、子通道）整体载入；
+- 系统配置整体快照。
+
+缓存 TTL 为 30 秒。后台修改数据后，service 清掉本进程缓存，并通过 Redis Pub/Sub 广播失效消息，其它进程收到后清掉各自的缓存。Pub/Sub 断线期间的消息会丢失，此时由 TTL 兜底：最坏情况下改动在 30 秒后生效。缓存里的商户余额可能是旧值，所有资金判断一律以事务内加锁读到的值为准。不存在的商户只做短暂的负缓存，防止用无效 `pid` 反复打库。
+
+## 5. 安全设计
+
+1. **输入与输出**：所有 SQL 参数化；HTML 用 `html/template` 输出；控制台 JSON 接口严格校验长度、格式、枚举与金额；请求体上限 1 MB；服务端设置读写超时。
+2. **商户接口签名**：常数时间比较；RSA 请求校验时间戳；「仅 RSA」商户拒绝 MD5；`/api.php` 的 pid + 密钥鉴权保留兼容但限速，且对「仅 RSA」商户禁用。
+3. **资金**：余额只经账本变更；支付成功、退款、结算、代付、分账全部幂等且在事务内完成；并发场景由唯一约束与行锁兜底；对上游结果未知的操作保持处理中，由查询任务收敛。
+4. **登录**：口令用 argon2id（导入的旧哈希以 bcrypt 校验，登录成功后升级）；按账号与按 IP 的失败限速与阶梯锁定，并写审计日志；可选 TOTP 两步验证；会话令牌为 256 位随机数，Redis 只保存其 SHA-256；Cookie 为 `HttpOnly; SameSite=Lax`，生产环境加 `Secure`；修改口令、权限或停用账号后吊销全部会话。
+5. **CSRF**：管理后台与商户中心的所有非 GET 请求必须带 `X-CSRF-Token` 头，并与会话内的令牌一致。
+6. **权限**：管理员按权限点（RBAC）授权，路由级中间件校验；只有超级管理员能管理管理员与查看密钥类配置；调余额、改通道参数、退款、打款、改商户密钥等敏感操作写审计日志。
+7. **密钥**：敏感字段密文落库；接口从不回显通道密钥、平台私钥的完整值，商户密钥只在本人二次验证后查看；日志中不出现密钥、签名串、完整证书或带密钥的 URL。
+8. **HTTP 安全头**：CSP（默认 `script-src 'self'`，需要内联脚本的页面使用 nonce）、`X-Frame-Options`、`X-Content-Type-Options`、`Referrer-Policy`，生产环境下发 HSTS。来源 IP 只在请求来自 `GOEPAY_TRUSTED_PROXIES` 内的代理时才采信 `X-Forwarded-For` / `X-Real-IP`。
+9. **出站请求**：商户回调与可配置地址的 Webhook 使用防 SSRF 客户端；请求上游使用固定超时；XML 用安全的扁平解析器。
+10. **安全的默认值**：没有默认账号与默认口令，第一个管理员必须用 CLI 创建；`mock` 测试通道只在显式开启时注册；`GOEPAY_ENV=prod` 时若开启测试通道或内网回调、站点地址不是 https，进程拒绝启动；主密钥没有默认值，缺失时拒绝启动。
+
+漏洞报告方式见 [SECURITY.md](../SECURITY.md)。
+
+## 6. 性能设计
+
+- **下单热路径**：商户、路由快照、系统配置都走进程内缓存（见 4.7），一次下单只有少量 PostgreSQL 往返。
+- **入账**：单个事务完成；统计走增量聚合表，仪表盘与报表不扫订单表。
+- **同一商户的串行点**：每笔入账都要锁该商户的余额行，同一商户的入账天然串行，不同商户之间并行。进程内按商户排队（4.2）避免等待行锁的事务占满连接池。
+- **列表接口**：带时间范围、命中索引，`page_size` 最大 100；导出使用流式 CSV。
+- **资源复用**：数据库连接池与 HTTP 客户端复用；回调投递并发可配置。
+
+### 6.1 本机压测参考
+
+以下数字来自开发机上的一次压测，**只作量级参考，不代表生产环境性能**：
+
+- 环境：单机 16 核（AMD Ryzen 9 5950X，WSL2），PostgreSQL 18 与 Redis 8 运行在本机 Docker 中；单个 goepay 进程，数据库连接池 20；压测客户端在同一台机器上，机器上同时有其它负载。
+- 通道：`mock` 测试通道（不访问任何真实上游）。
+
+| 场景 | 并发 | 吞吐 | 延迟 |
+| --- | --- | --- | --- |
+| V1 `/mapi.php` 下单（MD5 验签 + 选路 + 落库） | 8 | 约 2,270 单/秒 | p50 3.2 ms，p99 6.0 ms |
+| 同上 | 64 | 约 7,300 单/秒 | p50 8.5 ms，p99 13 ms |
+| **同一商户**「下单 + 支付入账 + 登记回调」全流程 | 48 | 约 180 笔/秒 | p50 269 ms，p99 293 ms |
+| 同上 | 128 | 吞吐不下降 | 排队变长，无超时、无错误 |
+
+同一商户全流程的瓶颈是该商户余额行的串行更新，多个商户的负载可以并行。压测期间共入账 10,893 笔，余额、流水与回调任务数量完全一致，没有重复入账，商户模拟端收到了全部回调。
+
+仓库里有签名、网关下单与交易核心的基准测试，可用 `go test -run '^$' -bench . ./internal/sign ./internal/api/gateway ./internal/service/trade` 在本机复现（后两者需要可用的 PostgreSQL）。
+
+## 7. 接口约定
+
+### 7.1 商户接口（gateway）
+
+与易支付协议兼容：路径、参数名、返回字段、错误时的 `code` / `msg` 形状一致。V1 成功 `code=1`；V2 成功 `code=0`，且响应带平台 RSA 签名（`timestamp`、`sign`、`sign_type`）。平台 RSA 密钥对保存在系统配置中（私钥加密），首次启动时自动生成；从易支付迁移时导入器会带入原有密钥对，商户无需更换平台公钥。
+
+兼容性的细节与有意不同之处见 [api-compat.md](api-compat.md)；逐字段定义见 [openapi.yaml](openapi.yaml)。
+
+### 7.2 控制台接口（admin / merchant）
+
+- 前缀：`/admin/api/*`、`/merchant/api/*`；前端 SPA 分别挂在 `/admin/`、`/merchant/`（`/user/` 301 到 `/merchant/`，兼容旧书签）。
+- 响应信封：`{"code":0,"msg":"ok","data":…}`；失败时使用相应的 HTTP 状态码（400 参数错误、401 未登录、403 无权限或 CSRF 校验失败、404、409 冲突、422 业务拒绝、429 限速、500）以及 `{"code":非0,"msg":"可展示的中文提示"}`。
+- 列表：查询参数 `page`（从 1 开始）、`page_size`（默认 20，最大 100）；返回 `{"items":[],"total":n,"page":1,"page_size":20}`。
+- 字段：snake_case，与数据库列名一致；金额为元字符串，费率为百分比字符串，时间为 RFC 3339，状态为整数。
+- 会话：`POST …/auth/login` 设置 Cookie；`GET …/auth/session` 返回当前用户、权限与 `csrf_token`。
+
+完整路由见 [CONSOLE_API_ADMIN.md](CONSOLE_API_ADMIN.md) 与 [CONSOLE_API_MERCHANT.md](CONSOLE_API_MERCHANT.md)。
+
+## 8. 扩展点
+
+- **通道插件**：实现 `channel.Plugin`（`Info` / `Submit` / `Notify`），按需实现可选能力 `Returner`、`Querier`、`Closer`、`Refunder`、`RefundQuerier`、`Transferer`、`Complainer`、`ProfitSharer`，在 `internal/channel/plugins` 注册即可。插件不访问数据库，出站请求统一走注入的 HTTP 客户端。详见 [plugin-development.md](plugin-development.md)。
+- **短信服务商**：`internal/sms` 定义发送接口，内置阿里云、腾讯云、短信宝。
+- **消息通知渠道**：`service/notice` 内置邮件（SMTP）、企业微信机器人、钉钉机器人、Telegram Bot、通用 Webhook（HMAC 签名）。
+- **数据导入**：`internal/importer` 把易支付 MySQL 库导入 GoePay，见 [migration-from-epay.md](migration-from-epay.md)。

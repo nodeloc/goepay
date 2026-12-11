@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>投诉处理</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 1000px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></symbol>
+<symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"></path><path d="M14 3v4h4"></path></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="complaints" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="complaints" crumb1="交易投诉" crumb2="投诉处理" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+
+<section class="pa-card" style="flex: 1 1 340px; min-width: 0; padding: 16px; gap: 12px" aria-label="投诉列表">
+<div style="display: flex; align-items: center; gap: 8px"><h2 style="margin: 0; font-size: 16px; font-weight: 600">投诉列表</h2><span class="pa-tag pa-tag--danger" style="margin-left: auto">2 未处理</span></div>
+<label class="pa-input"><svg class="pa-icon" aria-hidden="true"><use href="#i-search"></use></svg><input placeholder="投诉单号 / 订单号 / 商户"></label>
+<div class="pa-segmented" role="group" aria-label="状态"><button aria-pressed="true">全部</button><button aria-pressed="false">未处理</button><button aria-pressed="false">处理中</button><button aria-pressed="false">已完结</button></div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{items}}" as="c" hint-placeholder-count="5">
+<button type="button" onClick="{{c.pick}}" aria-pressed="{{c.selStr}}" style="all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--radius-md); border: 1px solid {{c.border}}; background: {{c.bg}}">
+<span style="display: flex; align-items: center; gap: 8px"><span style="font-size: 13px; font-weight: 600">{{c.title}}</span><span class="{{c.tagClass}}" style="margin-left: auto">{{c.status}}</span></span>
+<span style="font-size: 12px; color: var(--ink-muted)">{{c.merchant}} · {{c.amount}}</span>
+<span style="font-size: 12px; color: var(--ink-muted); display: flex; align-items: center; gap: 4px"><svg class="pa-icon" style="width: 12px; height: 12px" aria-hidden="true"><use href="#i-clock"></use></svg>{{c.time}} · {{c.deadline}}</span>
+</button>
+</sc-for>
+</div>
+</section>
+
+<section class="pa-card" style="flex: 2 1 520px; min-width: 0" aria-label="投诉详情">
+<div class="pa-card-head"><div><h2 class="pa-card-title">{{d.title}}</h2><p class="pa-card-sub pa-mono">{{d.no}} · 来源 {{d.source}}</p></div><div class="pa-card-tools"><span class="{{d.tagClass}}">{{d.status}}</span></div></div>
+<dl class="pa-dl" style="grid-template-columns: auto 1fr auto 1fr; gap: 12px 20px">
+<dt>关联订单</dt><dd><a class="pa-link pa-mono" href="OrderDetail.dc.html">{{d.order}}</a></dd><dt>商户</dt><dd><a class="pa-link" href="MerchantDetail.dc.html">{{d.merchant}}</a></dd>
+<dt>投诉金额</dt><dd class="pa-num">{{d.amount}}</dd><dt>用户诉求</dt><dd>{{d.ask}}</dd>
+<dt>投诉时间</dt><dd class="pa-num">{{d.time}}</dd><dt>处理期限</dt><dd style="color: var(--warning-text)">{{d.deadline}}</dd>
+</dl>
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: var(--radius-md); background: var(--bg-raised)"><span style="font-size: 12px; color: var(--ink-muted)">用户描述</span><p style="margin: 0; font-size: 13px; line-height: 1.7">{{d.text}}</p><span style="display: flex; gap: 8px; margin-top: 4px"><span class="pa-chip"><svg class="pa-icon" style="width: 12px; height: 12px" aria-hidden="true"><use href="#i-file"></use></svg>付款截图.png</span><span class="pa-chip"><svg class="pa-icon" style="width: 12px; height: 12px" aria-hidden="true"><use href="#i-file"></use></svg>聊天记录.png</span></span></div>
+<div style="display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--line)"><span style="font-size: 12px; color: var(--ink-muted)">商户回复</span><p style="margin: 0; font-size: 13px; line-height: 1.7">{{d.reply}}</p></div>
+</div>
+<label class="pa-field pa-field--stack"><span class="pa-label">回复用户</span><textarea rows="3" placeholder="说明处理结果，用户会在支付凭证页看到" style="font: inherit; font-size: 13px; color: var(--ink); background: var(--bg-card); border: 1px solid var(--line-control); border-radius: var(--radius-sm); padding: 8px 12px; resize: vertical"></textarea></label>
+<div style="display: flex; gap: 8px; flex-wrap: wrap; padding-top: 16px; border-top: 1px solid var(--line)">
+<button class="pa-btn pa-btn--primary">退款给用户</button>
+<button class="pa-btn">要求商户处理</button>
+<button class="pa-btn">冻结订单金额</button>
+<button class="pa-btn pa-btn--danger" style="margin-left: auto">驳回投诉</button>
+</div>
+</section>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+renderVals() {
+const sel = (this.state && this.state.sel) ?? 0;
+const S = { open: ['未处理', 'danger'], doing: ['处理中', 'warning'], done: ['已完结', 'success'], rejected: ['已驳回', 'neutral'] };
+const D = [
+{ no: 'TS2026112721104', title: '已付款未收到服务', merchant: '1005 思迈邮件', amount: '¥49.00', time: '2026-11-27 21:10', deadline: '剩余 47 小时', st: 'open', order: '2026112720440218863', source: '支付宝投诉', ask: '全额退款', text: '20:44 用支付宝付了 49 元，页面一直显示等待支付，邮箱也没有开通专业版。联系网站客服没有回复。', reply: '尚未回复。' },
+{ no: 'TS2026112718320', title: '重复扣款两次', merchant: '1021 快商城', amount: '¥49.00', time: '2026-11-27 18:32', deadline: '剩余 44 小时', st: 'open', order: '2026112720155039902', source: '银联投诉', ask: '退还多扣的一笔', text: '同一个订单银行卡被扣了两次 49 元，银行流水里能看到两笔。', reply: '尚未回复。' },
+{ no: 'TS2026112614051', title: '商品与描述不符', merchant: '1008 VPS 优选', amount: '¥120.00', time: '2026-11-26 14:05', deadline: '剩余 17 小时', st: 'doing', order: '2026112618330945581', source: '微信投诉', ask: '部分退款', text: '购买的云服务器配置是 2 核 4G，实际只有 2 核 2G。', reply: '已核实为开通错误，已为用户升级到 4G，并补偿 7 天时长，等待用户确认。' },
+{ no: 'TS2026112509233', title: '扣款后订单关闭', merchant: '1012 云邮科技', amount: '¥199.00', time: '2026-11-25 09:23', deadline: '已完结', st: 'done', order: '2026112509120387715', source: '支付宝投诉', ask: '全额退款', text: '付款成功后订单显示已关闭。', reply: '已全额原路退款，退款单号 RF20261125101422。' },
+{ no: 'TS2026112321447', title: '恶意投诉', merchant: '1003 媒体汇', amount: '¥68.00', time: '2026-11-23 21:44', deadline: '已完结', st: 'rejected', order: '2026112320015561320', source: '微信投诉', ask: '全额退款', text: '流量包不好用。', reply: '流量包已使用 92.4G，提供了使用记录，平台驳回。' }
+];
+const items = D.map((c, i) => ({ title: c.title, merchant: c.merchant, amount: c.amount, time: c.time, deadline: c.deadline, status: S[c.st][0], tagClass: 'pa-tag pa-tag--' + S[c.st][1], selStr: i === sel ? 'true' : 'false', border: i === sel ? 'var(--primary-text)' : 'var(--line)', bg: i === sel ? 'var(--primary-soft)' : 'transparent', pick: () => this.setState({ sel: i }) }));
+const c = D[sel];
+const d = Object.assign({}, c, { status: S[c.st][0], tagClass: 'pa-tag pa-tag--' + S[c.st][1] });
+return { items, d };
+}
+}
+</script>
+</body>
+</html>

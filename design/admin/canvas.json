@@ -1,0 +1,31 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-11-27T13:10:00Z"},
+  "title": "GoePay 支付管理后台",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1440, "h": 1400, "title": "01 仪表盘", "expand": "fill", "is_interactive": true},
+    "Login.dc.html": {"x": 1520, "y": 0, "w": 1440, "h": 900, "title": "00 登录", "expand": "fill", "is_interactive": true},
+    "Orders.dc.html": {"x": 0, "y": 1520, "w": 1440, "h": 1120, "title": "02 订单管理", "expand": "fill", "is_interactive": true},
+    "OrderDetail.dc.html": {"x": 1520, "y": 1520, "w": 1440, "h": 1120, "title": "03 订单详情", "expand": "fill", "is_interactive": true},
+    "Refunds.dc.html": {"x": 0, "y": 2760, "w": 1440, "h": 960, "title": "04 退款记录", "expand": "fill", "is_interactive": true},
+    "Merchants.dc.html": {"x": 1520, "y": 2760, "w": 1440, "h": 960, "title": "05 商户列表", "expand": "fill", "is_interactive": true},
+    "MerchantDetail.dc.html": {"x": 0, "y": 3840, "w": 1440, "h": 1120, "title": "06 商户详情", "expand": "fill", "is_interactive": true},
+    "Settlements.dc.html": {"x": 1520, "y": 3840, "w": 1440, "h": 1120, "title": "07 结算记录", "expand": "fill", "is_interactive": true},
+    "Channels.dc.html": {"x": 0, "y": 5080, "w": 1440, "h": 1120, "title": "08 支付通道", "expand": "fill", "is_interactive": true},
+    "Analytics.dc.html": {"x": 1520, "y": 5080, "w": 1440, "h": 1320, "title": "09 交易统计", "expand": "fill", "is_interactive": true},
+    "Complaints.dc.html": {"x": 0, "y": 6520, "w": 1440, "h": 1000, "title": "10 投诉处理", "expand": "fill", "is_interactive": true},
+    "Settings.dc.html": {"x": 1520, "y": 6520, "w": 1440, "h": 1000, "title": "11 系统设置", "expand": "fill", "is_interactive": true},
+    "Sidebar.dc.html": {"x": 0, "y": 7900, "w": 200, "h": 900, "title": "组件 · 侧边栏"},
+    "Topbar.dc.html": {"x": 280, "y": 7900, "w": 1240, "h": 96, "title": "组件 · 顶栏与页签"}
+  },
+  "order": ["Main.dc.html", "Login.dc.html", "Orders.dc.html", "OrderDetail.dc.html", "Refunds.dc.html", "Merchants.dc.html", "MerchantDetail.dc.html", "Settlements.dc.html", "Channels.dc.html", "Analytics.dc.html", "Complaints.dc.html", "Settings.dc.html", "Sidebar.dc.html", "Topbar.dc.html"],
+  "notes": {
+    "pages": {"x": 0, "y": -300, "text": "GoePay 支付管理后台 · 全部页面", "kind": "title1", "maxW": 2960},
+    "parts": {"x": 0, "y": 7640, "text": "共用组件", "kind": "title1", "maxW": 1520}
+  },
+  "designSystems": [
+    {"title": "Payment Admin", "namespace": "payadmin", "artifact": "", "version": "1795784371-db3d", "copiedAt": "2026-11-27T13:10:00Z"}
+  ]
+}

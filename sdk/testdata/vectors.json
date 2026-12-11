@@ -1,0 +1,281 @@
+{
+  "note": "GoePay SDK 签名测试向量，由 generate.mjs 生成。其中的密钥、商户号、域名全部是虚构的测试值，仅供测试，切勿用于任何真实环境。",
+  "md5_key": "SdkTestOnlyKey0000000000000000Z9",
+  "rsa": {
+    "note": "仅供测试的 RSA 密钥对（2048 位）。merchant 模拟商户密钥，platform 模拟平台密钥；*_key 为 Base64(DER)：私钥 PKCS#8、公钥 X.509；*_pem 为等价的 PEM，*_pkcs1 为同一把密钥的 PKCS#1 DER（Base64）。",
+    "merchant": {
+      "private_key": "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC3Iq8J3174lZuGPSzsEbZ5fABHD4R6cWmNx1KD4CggdkunpeOLvlvt450FN5+YtHPK5SsBQAaCvQs5leUQCMAa3cuFCjpw0eLO2O/O2A9uu3IB4RX893mF9f/iE2poR9Z/Bde2QLZYChlfiXYtk1B/nyDroTUsaDOEDPGLZwSHi3n7/M0QIbAFgNrYedgUp7mxlfiI01KmOFWeVW5pflMYdyaLhqYEKSMAKkRD70WFidabNWPRbGlbtslvTEtpkIaVfxOpyt+6wEBXE2y1R7/6D+6oIAbFZ3r+My5JlRBFk/G+ik14BcM/uxOToNGsSOfxQJOhM1qtmw27znHFUmvdAgMBAAECggEAAK3eZmpStMs0C7QnE79AEdf4In6H/P7cYTQTr5039BQRCHYVlgA9FCPtNYAxwkdfC5BWHIsGflshn/nML7pJYUztX/J8NrL/xPxQeimnRJk2dvo4LBs/cxP8IJqph4MtF2tn4KTn5QOXX8xhQnhPcUQfkBTyhWLjvmuTqyYhzrff1qYctBs5XuT7j/d2gMQCaaItyX7sWb2F9yxvnr+mL1edp22CF1Mz6eHRFh5pbAWJEhfio6YASyUt5900g64wywT9ocR0o2s8jj9F/CCr7X6aW9+POedeU31PP7Ywx+BTafVuP5QBXTB3WrC7xGMGcVRlQqDHHOqeQJ5Bi7C2EQKBgQDviGpoF9grO92Kf8npd7Xj/bSpO76cRwOyHtrnWjTJfEIMxUHgpaEPo49UJ4llViSMN097CSgt5HOjd3d3X2WiXIYfAsXsTWqp48AFPauQYqy3yT0xpEUhYQp5jKQwmzX6zxT+z1Vd7umSiBsM0iOZuEnIfGJbWFe9wEccp/8osQKBgQDDubhB4EvBOfeEOKQP3d3K6fmebeE19m6Co41IWl2sKrcvUiGtRE+vNer3wy/aJW8zFRs5RSSkbd0wj34Pgzyqzt8YnQa8QxJPUYmdSfGMeUi4gH4jsLO5WUpD6MS/yTii2N7/IH7z1I1PliWzqYt+04uh/QPT5CkQ2knpXiXA7QKBgHti+uT5+2lx4hH496pi9vgldU2DsBFSZ232hO6NwglUD7YCWof86bVjnG5OG3Fu6U6tIy0Or3rMZmD7JjgAlRsIrDIHPKsXye0Pm5dXiCvNGIlniTUsGEw0b6/jKaS8Hxc+WuNTK/dCHWFU6RI2oQ4LJz62C/hfznq5NChnxYFRAoGBALcCTe6S6mKXb//a8lS/sKYOFtBzj5Rkgzp18SIJFPNp0XVWx5R6fkOnF7hpcrH4NLy/7H+lTjjNXXgNg+K/ZJeV7XbXRLf9wv4VkKZYwJoHwd56jveSPsp9WfqbiHSHkwR54jEN0obtZOBY1ZHjY0LITRS/Prf+7AMNCPVDieuVAoGBAJlVEWcj2GEAMHh074PASJnSRna3BhBufXAYnkNYPtgutqCRHxBp29BIe+0fqb9fcmLzWHGEW+u/RoDm+e2+k41w9MmWoGgBzH0gNb+gDbK3/00jDL1/T9fWPW1Ff5HZeU7wTW0Yxp3jDJfjOy6CJT75qSK5sUzWoUogZ7QR4kns",
+      "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtyKvCd9e+JWbhj0s7BG2eXwARw+EenFpjcdSg+AoIHZLp6Xji75b7eOdBTefmLRzyuUrAUAGgr0LOZXlEAjAGt3LhQo6cNHiztjvztgPbrtyAeEV/Pd5hfX/4hNqaEfWfwXXtkC2WAoZX4l2LZNQf58g66E1LGgzhAzxi2cEh4t5+/zNECGwBYDa2HnYFKe5sZX4iNNSpjhVnlVuaX5TGHcmi4amBCkjACpEQ+9FhYnWmzVj0WxpW7bJb0xLaZCGlX8TqcrfusBAVxNstUe/+g/uqCAGxWd6/jMuSZUQRZPxvopNeAXDP7sTk6DRrEjn8UCToTNarZsNu85xxVJr3QIDAQAB"
+    },
+    "platform": {
+      "private_key": "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCbZnQkjFx+si7HEbvPSx6h34kdQcZdiZx0yqIdHhfpMFGhZB0bR+WF6RG/JfbWa9k8gBCtfzvkKCd+Gv4DlinWqZvtjFOYDdJVC0ahZyeS30CtjIy9BVlbTXzlar+jGgsKuTTxxr2z/SamdhMVmwFja0ltmj9JgF/gt/BzpK2DTOylchy96iKNw8cXlsgV2CgeVu7sq5d5MUNq3Ahxw6f2/w7YoU/2tFwR7BEC+lGMT4kmVlVhQFt7m7KnIqhPl1PcSxSg3ZoDtKV0diY0HHmQDZ7Ehs65K7VCwGzAe7kdx0d5GWNft0PnQzpkVIalvHwvf7JJFnhgul3MJ055arerAgMBAAECggEAFCvXgzpQSUZ3XvH/gbf7qRcFym0+wpEkZLPmw3EkDmnuC/fISsG+2m53QMC8n8w4/arr6fFcL1CXq71KNTdOhVAtGXJqaWV7OfxwNcQuNVjS9ulfCAFuk1+QCOFzMEh8SsSL9EmQAecoF1m36XPeLsRUMCy3mU1XZKkg8N8yge/hoIXfLgT/y2bjJM56hl4F2r4R8XvMPkjC5h/9zKHC7HMpmCWAgfwz94qcwJeMzQl4PjjRDZwZ6gr5+CK0cTg5zF6niKAR9GP7GKyj9wPOPv7Jch1eHVwjoUn+3iCtkFrCuW5EwNqlBVwyBh3Pr0d5UDOc6RMgV8kOEqpuHBOydQKBgQDKjet3690bTSh2+dMfqQB/94xpYudzBbzt0HGDk28qHlAYuMbEESsCqnGIexdGVfuRxjYFLYeDCBYaFSheYJXfBvtqNVZZpmS3PH1QAbrG9+1Eo2/kI2K/L1Sq2o1E6bSUfpNtszV9VfpBb7UZEKAI/FRtTOmQdGHQRQXtmn5hBQKBgQDEZ2EEEc77MWECsez8fvEzEzKQbOOnR6IZ3G80siA+H0e0VfqYq/OM6/9v7uw8TVOIFED5+fpkso0GD9flCFRMUIZ2ueIvuVhP3Ln/VHMGC1u1SlFyPAnnOM2htFnjBYYUgC7+e4ckHOWpnWROL+/rP1bKkHMkO7C8ZtwuJJ7U7wKBgANbQrGkCO/w4WDHVwZJSKbWNU9xwiAX0j+mmprxkIAELJOcTD7ngezzYho+3+3ccuTBghen33z+X09jVl3p/9HITdY+uAWYSkb3C6SNwsiVRytCAhKnu3UrlZ2XLYwcy09CobLJq3M+P31iGoAl1GERvVxqT9yC8TQAUM7VJo75AoGAR0MHRXW8txHElDjAtyDMHW8Swqpvs4tfOqjrxJ/46PFqj/k+UtTZKsGaTh/PoVWhQFew98KG4rCSUKfA+v4ZsBLrpvptIknKzDdXWVhn38KRROcxRBSat0W5/rk0gBXJ/3g/FOD3ONgvUGqmMWRdVesGb7sXvAbYapObwjZRVwsCgYAWSDqL7ltChtau4uxdL06TqEgnain7PjGZ9UNLEZzCHdmgyCBPGRMnSu3eb5Dgkt69CzaOshA0dYlQ6GB4ThIJtZ0p8JBBunQoi/KzWa9GrN1zkXLGfHZdj40UVY+OzEjmB0PFF22mVq8Moq/jokGyblvWiygkKlF415+WvlvLuQ==",
+      "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAm2Z0JIxcfrIuxxG7z0seod+JHUHGXYmcdMqiHR4X6TBRoWQdG0flhekRvyX21mvZPIAQrX875Cgnfhr+A5Yp1qmb7YxTmA3SVQtGoWcnkt9ArYyMvQVZW0185Wq/oxoLCrk08ca9s/0mpnYTFZsBY2tJbZo/SYBf4Lfwc6Stg0zspXIcveoijcPHF5bIFdgoHlbu7KuXeTFDatwIccOn9v8O2KFP9rRcEewRAvpRjE+JJlZVYUBbe5uypyKoT5dT3EsUoN2aA7SldHYmNBx5kA2exIbOuSu1QsBswHu5HcdHeRljX7dD50M6ZFSGpbx8L3+ySRZ4YLpdzCdOeWq3qwIDAQAB"
+    },
+    "merchant_private_pem": "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC3Iq8J3174lZuG\nPSzsEbZ5fABHD4R6cWmNx1KD4CggdkunpeOLvlvt450FN5+YtHPK5SsBQAaCvQs5\nleUQCMAa3cuFCjpw0eLO2O/O2A9uu3IB4RX893mF9f/iE2poR9Z/Bde2QLZYChlf\niXYtk1B/nyDroTUsaDOEDPGLZwSHi3n7/M0QIbAFgNrYedgUp7mxlfiI01KmOFWe\nVW5pflMYdyaLhqYEKSMAKkRD70WFidabNWPRbGlbtslvTEtpkIaVfxOpyt+6wEBX\nE2y1R7/6D+6oIAbFZ3r+My5JlRBFk/G+ik14BcM/uxOToNGsSOfxQJOhM1qtmw27\nznHFUmvdAgMBAAECggEAAK3eZmpStMs0C7QnE79AEdf4In6H/P7cYTQTr5039BQR\nCHYVlgA9FCPtNYAxwkdfC5BWHIsGflshn/nML7pJYUztX/J8NrL/xPxQeimnRJk2\ndvo4LBs/cxP8IJqph4MtF2tn4KTn5QOXX8xhQnhPcUQfkBTyhWLjvmuTqyYhzrff\n1qYctBs5XuT7j/d2gMQCaaItyX7sWb2F9yxvnr+mL1edp22CF1Mz6eHRFh5pbAWJ\nEhfio6YASyUt5900g64wywT9ocR0o2s8jj9F/CCr7X6aW9+POedeU31PP7Ywx+BT\nafVuP5QBXTB3WrC7xGMGcVRlQqDHHOqeQJ5Bi7C2EQKBgQDviGpoF9grO92Kf8np\nd7Xj/bSpO76cRwOyHtrnWjTJfEIMxUHgpaEPo49UJ4llViSMN097CSgt5HOjd3d3\nX2WiXIYfAsXsTWqp48AFPauQYqy3yT0xpEUhYQp5jKQwmzX6zxT+z1Vd7umSiBsM\n0iOZuEnIfGJbWFe9wEccp/8osQKBgQDDubhB4EvBOfeEOKQP3d3K6fmebeE19m6C\no41IWl2sKrcvUiGtRE+vNer3wy/aJW8zFRs5RSSkbd0wj34Pgzyqzt8YnQa8QxJP\nUYmdSfGMeUi4gH4jsLO5WUpD6MS/yTii2N7/IH7z1I1PliWzqYt+04uh/QPT5CkQ\n2knpXiXA7QKBgHti+uT5+2lx4hH496pi9vgldU2DsBFSZ232hO6NwglUD7YCWof8\n6bVjnG5OG3Fu6U6tIy0Or3rMZmD7JjgAlRsIrDIHPKsXye0Pm5dXiCvNGIlniTUs\nGEw0b6/jKaS8Hxc+WuNTK/dCHWFU6RI2oQ4LJz62C/hfznq5NChnxYFRAoGBALcC\nTe6S6mKXb//a8lS/sKYOFtBzj5Rkgzp18SIJFPNp0XVWx5R6fkOnF7hpcrH4NLy/\n7H+lTjjNXXgNg+K/ZJeV7XbXRLf9wv4VkKZYwJoHwd56jveSPsp9WfqbiHSHkwR5\n4jEN0obtZOBY1ZHjY0LITRS/Prf+7AMNCPVDieuVAoGBAJlVEWcj2GEAMHh074PA\nSJnSRna3BhBufXAYnkNYPtgutqCRHxBp29BIe+0fqb9fcmLzWHGEW+u/RoDm+e2+\nk41w9MmWoGgBzH0gNb+gDbK3/00jDL1/T9fWPW1Ff5HZeU7wTW0Yxp3jDJfjOy6C\nJT75qSK5sUzWoUogZ7QR4kns\n-----END PRIVATE KEY-----\n",
+    "platform_public_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAm2Z0JIxcfrIuxxG7z0se\nod+JHUHGXYmcdMqiHR4X6TBRoWQdG0flhekRvyX21mvZPIAQrX875Cgnfhr+A5Yp\n1qmb7YxTmA3SVQtGoWcnkt9ArYyMvQVZW0185Wq/oxoLCrk08ca9s/0mpnYTFZsB\nY2tJbZo/SYBf4Lfwc6Stg0zspXIcveoijcPHF5bIFdgoHlbu7KuXeTFDatwIccOn\n9v8O2KFP9rRcEewRAvpRjE+JJlZVYUBbe5uypyKoT5dT3EsUoN2aA7SldHYmNBx5\nkA2exIbOuSu1QsBswHu5HcdHeRljX7dD50M6ZFSGpbx8L3+ySRZ4YLpdzCdOeWq3\nqwIDAQAB\n-----END PUBLIC KEY-----\n",
+    "merchant_private_pkcs1": "MIIEpAIBAAKCAQEAtyKvCd9e+JWbhj0s7BG2eXwARw+EenFpjcdSg+AoIHZLp6Xji75b7eOdBTefmLRzyuUrAUAGgr0LOZXlEAjAGt3LhQo6cNHiztjvztgPbrtyAeEV/Pd5hfX/4hNqaEfWfwXXtkC2WAoZX4l2LZNQf58g66E1LGgzhAzxi2cEh4t5+/zNECGwBYDa2HnYFKe5sZX4iNNSpjhVnlVuaX5TGHcmi4amBCkjACpEQ+9FhYnWmzVj0WxpW7bJb0xLaZCGlX8TqcrfusBAVxNstUe/+g/uqCAGxWd6/jMuSZUQRZPxvopNeAXDP7sTk6DRrEjn8UCToTNarZsNu85xxVJr3QIDAQABAoIBAACt3mZqUrTLNAu0JxO/QBHX+CJ+h/z+3GE0E6+dN/QUEQh2FZYAPRQj7TWAMcJHXwuQVhyLBn5bIZ/5zC+6SWFM7V/yfDay/8T8UHopp0SZNnb6OCwbP3MT/CCaqYeDLRdrZ+Ck5+UDl1/MYUJ4T3FEH5AU8oVi475rk6smIc6339amHLQbOV7k+4/3doDEAmmiLcl+7Fm9hfcsb56/pi9XnadtghdTM+nh0RYeaWwFiRIX4qOmAEslLefdNIOuMMsE/aHEdKNrPI4/Rfwgq+1+mlvfjznnXlN9Tz+2MMfgU2n1bj+UAV0wd1qwu8RjBnFUZUKgxxzqnkCeQYuwthECgYEA74hqaBfYKzvdin/J6Xe14/20qTu+nEcDsh7a51o0yXxCDMVB4KWhD6OPVCeJZVYkjDdPewkoLeRzo3d3d19lolyGHwLF7E1qqePABT2rkGKst8k9MaRFIWEKeYykMJs1+s8U/s9VXe7pkogbDNIjmbhJyHxiW1hXvcBHHKf/KLECgYEAw7m4QeBLwTn3hDikD93dyun5nm3hNfZugqONSFpdrCq3L1IhrURPrzXq98Mv2iVvMxUbOUUkpG3dMI9+D4M8qs7fGJ0GvEMST1GJnUnxjHlIuIB+I7CzuVlKQ+jEv8k4otje/yB+89SNT5Yls6mLftOLof0D0+QpENpJ6V4lwO0CgYB7Yvrk+ftpceIR+PeqYvb4JXVNg7ARUmdt9oTujcIJVA+2AlqH/Om1Y5xuThtxbulOrSMtDq96zGZg+yY4AJUbCKwyBzyrF8ntD5uXV4grzRiJZ4k1LBhMNG+v4ymkvB8XPlrjUyv3Qh1hVOkSNqEOCyc+tgv4X856uTQoZ8WBUQKBgQC3Ak3ukupil2//2vJUv7CmDhbQc4+UZIM6dfEiCRTzadF1VseUen5Dpxe4aXKx+DS8v+x/pU44zV14DYPiv2SXle1210S3/cL+FZCmWMCaB8Heeo73kj7KfVn6m4h0h5MEeeIxDdKG7WTgWNWR42NCyE0Uvz63/uwDDQj1Q4nrlQKBgQCZVRFnI9hhADB4dO+DwEiZ0kZ2twYQbn1wGJ5DWD7YLragkR8QadvQSHvtH6m/X3Ji81hxhFvrv0aA5vntvpONcPTJlqBoAcx9IDW/oA2yt/9NIwy9f0/X1j1tRX+R2XlO8E1tGMad4wyX4zsugiU++akiubFM1qFKIGe0EeJJ7A==",
+    "platform_public_pkcs1": "MIIBCgKCAQEAm2Z0JIxcfrIuxxG7z0seod+JHUHGXYmcdMqiHR4X6TBRoWQdG0flhekRvyX21mvZPIAQrX875Cgnfhr+A5Yp1qmb7YxTmA3SVQtGoWcnkt9ArYyMvQVZW0185Wq/oxoLCrk08ca9s/0mpnYTFZsBY2tJbZo/SYBf4Lfwc6Stg0zspXIcveoijcPHF5bIFdgoHlbu7KuXeTFDatwIccOn9v8O2KFP9rRcEewRAvpRjE+JJlZVYUBbe5uypyKoT5dT3EsUoN2aA7SldHYmNBx5kA2exIbOuSu1QsBswHu5HcdHeRljX7dD50M6ZFSGpbx8L3+ySRZ4YLpdzCdOeWq3qwIDAQAB"
+  },
+  "sign_cases": [
+    {
+      "name": "文档示例（MD5 密钥与期望值取自开发文档「签名规则」页）",
+      "params": {
+        "pid": "1001",
+        "type": "alipay",
+        "out_trade_no": "20260101120000001",
+        "notify_url": "https://shop.example.com/pay/notify",
+        "return_url": "https://shop.example.com/pay/return",
+        "name": "VIP会员",
+        "money": "1.00",
+        "param": ""
+      },
+      "content": "money=1.00&name=VIP会员&notify_url=https://shop.example.com/pay/notify&out_trade_no=20260101120000001&pid=1001&return_url=https://shop.example.com/pay/return&type=alipay",
+      "md5": "97349d875342edb89cd7543794cf9c1f",
+      "rsa": "tFtrEBcOqUKUqhKORoi1QqUs2SmlfT8yeVUARgLXKLMryo0aShjWoSym3G+NjiQDA33re1UBE3iNdsExPN37NoONkumX38Caj1RulTl7FV8A5iTOpKXOC+I1kFpZoH/wCbO9VE6ONsL+OQeJMSxs+7939V7WcWEZQeQKyGQ2fc3ZNC6tvalIJZRm0ypq3AM4Au+uAjipJc9s2CDdZaUhKytOnnRjk6XIg2GWLt+NIreyqZaZwEw7rVU+8wrvOu5vTzRvMdIeyTE747qD+O42dDKHCEdQMvMKiy65OaUi0SeL24Sk91eYBYRMT3ir01AKoYP5oE8vTlOUqlwx7aFT3A==",
+      "md5_key": "DocsExampleKey000000000000000001"
+    },
+    {
+      "name": "剔除 sign、sign_type 与空值",
+      "params": {
+        "pid": "1000",
+        "money": "9.90",
+        "param": "",
+        "sign": "ignored",
+        "sign_type": "MD5",
+        "name": "测试商品"
+      },
+      "content": "money=9.90&name=测试商品&pid=1000",
+      "md5": "9fbf54cf3c2e6f7359db8b6b19df824e",
+      "rsa": "TfwIwayprmS6fHOJh2KldcSiUcMndrXTvmAAkkefR/K8LRl5jx8GXr8zsTqoZV5C3c0Gw/s6R0RXJyK8noY4jJO8azyALRDT8v0Rj9j4a3jhqX20L9HPZqeysdxQteixbmDVyjKtJAkLfl+/AvCxVt2lyxlykagRzDpyI6pM4mCbBxOHTiNadmhgdd2OXV4flM3hbdsgTvXQ+/WiPdMWVM0D0GysYdS4enSR89hFEx3rEsIYUVf1QrJV+g6E1plDU37w4p6kWiOjE9Ij+SkT5S7bmcb0iQCEFuLkWzvpf7K42lz5VEVVTdff1nxZPhfUyoQ5oKciEvOtlM+NheUn/A=="
+    },
+    {
+      "name": "0、0.00 与单个空格不是空值",
+      "params": {
+        "a": "0",
+        "b": "0.00",
+        "c": " ",
+        "d": ""
+      },
+      "content": "a=0&b=0.00&c= ",
+      "md5": "f250d68f58d769819ed7740ce6dc63b7",
+      "rsa": "dFNwFQZZz//nkiMoxNWNy5rkkBMuorEVw3+3nbij331WlXFZ4MmNEI591mZOeWhTQLSa8GJIVjpfn/SFdh9TBJjD/h2FzYhi7nQJawGjIUSyXUyA08jqO9dkbIpp0FX11EbZ1yD71BqK9aSCJ/ns2A/y9HblXKuOWdmqiMQrvovkQ89Gs23UDwBLzU6MWhUlgOuAY/ZbNzkkX9t20xOArxmBJKOdSX9IOL7bIFSdrIx1lTNlS62jGSgC9kScJfmIgM5Iu3YUGG00olXPP+Nvb44nTFNhELpEzNXqYYxf99WlImpACxXiCuUYtu3KNTy/uNKjrPmqiKmlujkZQc3t4w=="
+    },
+    {
+      "name": "值不做 URL 编码",
+      "params": {
+        "name": "加购 A+B 100% & more",
+        "notify_url": "https://shop.example.com/n?x=1&y=2",
+        "param": "uid=42&from=首页",
+        "pid": "1000"
+      },
+      "content": "name=加购 A+B 100% & more&notify_url=https://shop.example.com/n?x=1&y=2&param=uid=42&from=首页&pid=1000",
+      "md5": "db30a327e16714d1099437cadb5708d6",
+      "rsa": "QzeYUCHWwa20FgxKxbCy0znSI65Az2po936alGxwUUtwuW3EBif3M88S+0/v7Z0oipdwOMZAly9qXu3lcby6U5qA/cRT3kO4q0v7KRybkSizLtDeX9DDq0jUFIFPij/27KEPChwwydmi9DYdgYZljLVpV10D2YfCztd9dePxlAOpNHX5g8CjsoG0Rba0FtnwOiYwVJwRxShVY9jtRx2AD6jbVcrE/f2AYu9dJnDAWuwfPoeKOxlLWBeavCieLWuEWRtqlubPatS6RxWodvc41UEE1RKQ7D89Kkl4nySg1jKGeQjr5Ugo8GJhcmKd37OGGgdTWqYbwjM9Fu/JKyTcdQ=="
+    },
+    {
+      "name": "键名按字节序：大写 < 下划线 < 小写，前缀短者在前",
+      "params": {
+        "b": "1",
+        "B": "2",
+        "_x": "3",
+        "a": "4",
+        "ab": "5",
+        "abc": "6",
+        "A1": "7"
+      },
+      "content": "A1=7&B=2&_x=3&a=4&ab=5&abc=6&b=1",
+      "md5": "dce0e4b8b8418e02975e3153083e43da",
+      "rsa": "cazWIQTisR5tbSsfRnHL92ZJp8AUmFCxuu2fUvNxZt9fokhhwXrGXV6ArTeZTUzblGhh/ERjrt5QNhoJTO/3/7JDmWQbyQl+1qsqnvu3vmRzHEqvSUZB4Qerv+jelDfz0foE+6g7xO/gyosTBuv0k9BEwTEJ9HCxQ+p6WmSdzwkbmzIgjEU8TUXhjkb2JgY7jqk15e/Zf1Zx1VaTUSwP09X8xWeBEjEofTNDMuzMINcOdF083KhrjVtFBV35ue/mc3MtqsGB8hTtKi60ruepSzbra3HEQaE27JjfGs9U4O5v4IINton4C+cv4at5zv5BCXokgONFVwkvRiy8oJzDtw=="
+    },
+    {
+      "name": "纯数字键名同样按字节序（不是数值序）",
+      "params": {
+        "9": "nine",
+        "10": "ten",
+        "1a": "x",
+        "pid": "1000"
+      },
+      "content": "10=ten&1a=x&9=nine&pid=1000",
+      "md5": "b54e4e04f68f2ce306706a41659b88ec",
+      "rsa": "KljV+VS8bkyIKY9+zZ4RY16CdqEdXQ4E7KqnY8QFI6MUYw5624XtqQJBKGSsc/HlfcbQjO+f2LJ3X7MqCvkFMxRvkLNXWzLwJZB5AKmRElya8aEcut+oyzNuuYNqBbHAdnWj16Tr+8KT3CxIp2YipCYTqPklKYaljfdSv9J9aGK95JaKDHTARc09nyFd6HmC40bsPABWDtaOJBBiE9wfXudPSj2sEnXyAxdUsy+Y3ojxUXsZNJhizswvpfLIaY/1LaYt1bKsHZN5Y3sGjiZJBDTrYkfBAjJAB0jRl1SCPyp3frctcKfJB96JVIxCsV8mrx6x9uVhiKXIQjuiImLccg=="
+    },
+    {
+      "name": "数组型键名（带 [）不参与签名",
+      "params": {
+        "a[]": "1",
+        "b[k]": "2",
+        "c": "3"
+      },
+      "content": "c=3",
+      "md5": "cafddb1e75528e9a4367289d3d2bb1ab",
+      "rsa": "i6nq9g8GCgDlDt2VU8adoSvXc4K4GVqTognSbzMDa0V2u9jy29yjlGb1Ic0pn8opKmzYQKSpAfKFu78+V73VU64m86KCV5w7wJMwBSvZMVQipex+S8Df/VgXhlRrP6UdJgsRjdZxj4hr8ENhmvGu6FCJsj63HEwI1QJdXyky51DXAzXd1QkVTVsurwfRfY/94HT4h94CdMm/QYPdSQuBmRZ5Jqz1VX8+tqmxgauvNBJPvqWIFOOO+4JcKDWtWKN6MDfV9PsQRq0Jg298xGMpSqGEFlQ5I9mprHJ140mLtsfQ4szUwQtrKfVv4NGCZZObBJk5wiYyVfOSU+pMEXs8JQ=="
+    },
+    {
+      "name": "Sign 等大小写不同的键名照常参与",
+      "params": {
+        "Sign": "x",
+        "SIGN_TYPE": "y",
+        "sign": "z",
+        "sign_type": "RSA"
+      },
+      "content": "SIGN_TYPE=y&Sign=x",
+      "md5": "617003f40e28e8e7bc1e92608c1cdcdd",
+      "rsa": "esjEjoveeND6ulSIuHNQxFzWqVNKIqfZwzZm9Y/xXg/RixqbMx7x4HLGuQCB+hrFrXcKyCA30hj4Gd4uNHu/NDqJfsC2MNgFOjp/AufdfKHE0Fapbndc23YPR5zTOv9KKENLyLZKzW2n9IGnerQSnsZn4+5C3e/6n/uuyK8ZxiNrPXU1Tl+qvPS7p1jLf7Xq/H2neLFD+gKYVBqPuXHk3pv0KTA1u5OlfW71VXdIYgld0Nnr83CTN3FHX5C2CRt5RYRG7+POLnulr4n8Hb8W5bCw4oXZj+uTB3Qfraye9ocKXl63KyDBU6Zn4vD0Ezs3nLXff3xuywn8oAlbBVvM4w=="
+    },
+    {
+      "name": "全部被剔除时待签名串为空",
+      "params": {
+        "sign": "abc",
+        "sign_type": "MD5",
+        "empty": ""
+      },
+      "content": "",
+      "md5": "5e4bc241c1f588be66030a3181d74c77",
+      "rsa": "NKLANtIPETvKMLWIvMBGBKGV11boHCam6Hm7+4Ueik68xMhR9IHPwHAwExxAF03HofSofoqXtFjz3xvppnT/dfWTd/m21LRRk8LUufs9jyJ6YcGcKYmBxS5FQv61/0gwTfW+ixXI0PgQ9o/rifoze2WyXost8o/ADyN76IPUMvNIbYXPj/W2iSrVkPt6g/ybs4qzgmolT6falXm0t1tutdvzT/NWXXwU91YCrvLDG2zC2zSLlKdiSGPJIsQVqZ3vDibvtMOMqVgOXXQ7lzI+xTtpHUdIneIXd0rR+c4p7phcWdO7bsuuNLzxh2w1T1K5Ds6jk8DJer7+Z41Qlkolqw=="
+    },
+    {
+      "name": "四字节 UTF-8 字符与换行",
+      "params": {
+        "name": "礼包🎁",
+        "remark": "line1\nline2",
+        "pid": "1000"
+      },
+      "content": "name=礼包🎁&pid=1000&remark=line1\nline2",
+      "md5": "13340e6b7c796f24c5afb74f693cdcaf",
+      "rsa": "hEsUkth7Aat+i8KkmZ4ED8+TmVAoQAgcdlyN2/CoueSPmiANsVe+LNHWh78e3LjEq5IU02lZaTSSHqoBevaiI+uVCfE4iUVgnYKFylRZxh0B86buPrnAq5zB+NcAbAZZjYcwvaOP0/My4QcH0Ymg9V/hnKKLjt1VVdQr8l46czifqRdLrUhvBxEPTdTD3C7JHj8Mq3TA7WY7IkOdZ9+q9YFF4MsP9IN4Ilw29xpDcNsG+fPBsdh6T4aBA6wX066GJUPoW6x6T00zruAtuOaa6ovyPhcCzhxZFdhTdfU9nH7Z4ugNVxME6yFFsePcNkoyz1KRsyvdnvB9x3T7tXdbwQ=="
+    },
+    {
+      "name": "V2 统一下单请求",
+      "params": {
+        "pid": "1000",
+        "method": "web",
+        "device": "pc",
+        "type": "alipay",
+        "out_trade_no": "SDK20260101120000001",
+        "notify_url": "https://shop.example.com/pay/notify",
+        "return_url": "https://shop.example.com/pay/return",
+        "name": "测试商品",
+        "money": "10.00",
+        "clientip": "192.0.2.10",
+        "param": "uid=42",
+        "timestamp": "1767240000"
+      },
+      "content": "clientip=192.0.2.10&device=pc&method=web&money=10.00&name=测试商品&notify_url=https://shop.example.com/pay/notify&out_trade_no=SDK20260101120000001&param=uid=42&pid=1000&return_url=https://shop.example.com/pay/return&timestamp=1767240000&type=alipay",
+      "md5": "8a4db09281d7f819139fcf40cce80bd1",
+      "rsa": "PdOqbkoMabbGXv8BLYTzYsWpE6XxoN5ae3gkIsdbKUJvTJMyPUc/N5Kl/8heoE1jRRBS9CvzXFGmpr50htMiXzlwYRgjNbYml4R1jDxoFhUNN0q6sn6+zQ0Q5z13L8aZE8fD+KW8ZCttqo/zjki1i6eyI5/lpkztNgc3FzxH/Zl8sRM84tqhHQGS2hTB2oLDjcp/wbqZOmoPGoTN0wtBacWPO5BL5KcJOSic0qoUHiJORTjnnlltRQi86IIoJTBARz4WoyQgwHPL6VmoxiBaB0AjtnS3L/zzEFUdRkUscOQuDh2qjft1/2j2s6FMvUf8LYwKc1S6gxzBP8c9giKydA=="
+    },
+    {
+      "name": "V2 退款请求",
+      "params": {
+        "pid": "1000",
+        "trade_no": "2026010112000012345",
+        "money": "3.00",
+        "out_refund_no": "R-0001",
+        "timestamp": "1767240100"
+      },
+      "content": "money=3.00&out_refund_no=R-0001&pid=1000&timestamp=1767240100&trade_no=2026010112000012345",
+      "md5": "9ba5cb9d358a52dddf0a45cf20ef467c",
+      "rsa": "bEuvhOjpmcDN2qqtq63KpVvdnVsT0ITmoHD0fhE+4J1wfTKwt/DQDc+cM9EBm6W7Hl7J6vHlsNBjVx2RIuZlXLzn+PDal+v75twJcvTNAi1XTTM2tesUyFJC36BXEceK7kP5FYhunuir4Ptkm3/cm44UCG8YbCClewuun0Kzaxqob86xKJDG2Z2hf7adIvjXO9f1VjkMrTyiT9t2aqR1eZ9yDXBn8kjtOgL9IK8hv5TLFZqhsucidOMvcZDsKcfhlVZAI8a0fpvNgBfqZG0ir4yWwDJK/Pi2KUofvCjZsB5acTbacL22G1S8Sv3uHbUx8I5JKZ66EUpbEXRvUHK/wg=="
+    }
+  ],
+  "notify_cases": [
+    {
+      "name": "V1 通知",
+      "query": "money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fb84554dde449d1c073ce6601509ea9d&sign_type=MD5&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": true
+    },
+    {
+      "name": "V1 通知：金额被篡改",
+      "query": "money=0.01&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fb84554dde449d1c073ce6601509ea9d&sign_type=MD5&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "V1 通知：多出一个未签名的参数",
+      "query": "extra=1&money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fb84554dde449d1c073ce6601509ea9d&sign_type=MD5&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "V1 通知：签名为大写（协议约定小写）",
+      "query": "money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=FB84554DDE449D1C073CE6601509EA9D&sign_type=MD5&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "V1 通知：缺少 sign",
+      "query": "money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign_type=MD5&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "V2 通知",
+      "query": "addtime=2026-01-01+12%3A00%3A00&api_trade_no=MOCK2026010112000012345&buyer=buyer%40example.com&endtime=2026-01-01+12%3A00%3A35&money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fXq%2BkdEzUU%2FJWQQHkIquf1wDVBJkTT7UWp4SeNmf4NEnOn%2BrNfxjJKnTFzP3eagZhbhdxPV8Gpw8%2FsY5QO8E2aktDnibx99MJ8ll5VKHiXy0iRBQtv8Y2MrkVHkTockgv0IqaTDvX8x%2BijMjpPyRD7rv9%2FBZbfLNHpLS5hR05n%2B7qRH%2F6KjjnxcjUKp2sWU7yfjI6yAgD7pmyb9hOnWTaoT8KYELs7TOuswTFf8h9vIhbzK2JkU5%2B8oom6Bn4kMtVxg6baiUnq%2FAudlT5p%2FUIoUSnZsrLG2oKRenLZZtf2NX%2BBqkYhD2A8cMj13PIcsfYXBjgitFJ%2BjhvQhOUNtyCw%3D%3D&sign_type=RSA&timestamp=1767240036&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": true
+    },
+    {
+      "name": "V2 通知：sign 里的 + 未编码，被解析成了空格",
+      "query": "addtime=2026-01-01+12%3A00%3A00&api_trade_no=MOCK2026010112000012345&buyer=buyer%40example.com&endtime=2026-01-01+12%3A00%3A35&money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fXq+kdEzUU%2FJWQQHkIquf1wDVBJkTT7UWp4SeNmf4NEnOn+rNfxjJKnTFzP3eagZhbhdxPV8Gpw8%2FsY5QO8E2aktDnibx99MJ8ll5VKHiXy0iRBQtv8Y2MrkVHkTockgv0IqaTDvX8x+ijMjpPyRD7rv9%2FBZbfLNHpLS5hR05n+7qRH%2F6KjjnxcjUKp2sWU7yfjI6yAgD7pmyb9hOnWTaoT8KYELs7TOuswTFf8h9vIhbzK2JkU5+8oom6Bn4kMtVxg6baiUnq%2FAudlT5p%2FUIoUSnZsrLG2oKRenLZZtf2NX+BqkYhD2A8cMj13PIcsfYXBjgitFJ+jhvQhOUNtyCw%3D%3D&sign_type=RSA&timestamp=1767240036&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": true
+    },
+    {
+      "name": "V2 通知：金额被篡改",
+      "query": "addtime=2026-01-01+12%3A00%3A00&api_trade_no=MOCK2026010112000012345&buyer=buyer%40example.com&endtime=2026-01-01+12%3A00%3A35&money=0.01&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fXq%2BkdEzUU%2FJWQQHkIquf1wDVBJkTT7UWp4SeNmf4NEnOn%2BrNfxjJKnTFzP3eagZhbhdxPV8Gpw8%2FsY5QO8E2aktDnibx99MJ8ll5VKHiXy0iRBQtv8Y2MrkVHkTockgv0IqaTDvX8x%2BijMjpPyRD7rv9%2FBZbfLNHpLS5hR05n%2B7qRH%2F6KjjnxcjUKp2sWU7yfjI6yAgD7pmyb9hOnWTaoT8KYELs7TOuswTFf8h9vIhbzK2JkU5%2B8oom6Bn4kMtVxg6baiUnq%2FAudlT5p%2FUIoUSnZsrLG2oKRenLZZtf2NX%2BBqkYhD2A8cMj13PIcsfYXBjgitFJ%2BjhvQhOUNtyCw%3D%3D&sign_type=RSA&timestamp=1767240036&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "V2 通知：sign_type 被改成 MD5",
+      "query": "addtime=2026-01-01+12%3A00%3A00&api_trade_no=MOCK2026010112000012345&buyer=buyer%40example.com&endtime=2026-01-01+12%3A00%3A35&money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fXq%2BkdEzUU%2FJWQQHkIquf1wDVBJkTT7UWp4SeNmf4NEnOn%2BrNfxjJKnTFzP3eagZhbhdxPV8Gpw8%2FsY5QO8E2aktDnibx99MJ8ll5VKHiXy0iRBQtv8Y2MrkVHkTockgv0IqaTDvX8x%2BijMjpPyRD7rv9%2FBZbfLNHpLS5hR05n%2B7qRH%2F6KjjnxcjUKp2sWU7yfjI6yAgD7pmyb9hOnWTaoT8KYELs7TOuswTFf8h9vIhbzK2JkU5%2B8oom6Bn4kMtVxg6baiUnq%2FAudlT5p%2FUIoUSnZsrLG2oKRenLZZtf2NX%2BBqkYhD2A8cMj13PIcsfYXBjgitFJ%2BjhvQhOUNtyCw%3D%3D&sign_type=MD5&timestamp=1767240036&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "V2 通知：用商户私钥（而非平台私钥）签名",
+      "query": "addtime=2026-01-01+12%3A00%3A00&api_trade_no=MOCK2026010112000012345&buyer=buyer%40example.com&endtime=2026-01-01+12%3A00%3A35&money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=WkIT4gFf6xqAGE0a%2BS%2B162hNiKIiEeL0r9H6Z3alrwIGEAyXaniQ70MZmN50NNU%2B%2BsgVX6vWWBcM24CAVpQCl2UXA4KWmzu%2BHh44FH8hCC7%2BSEsZoGWRtpGkjBEheyyOIOVncJ9R%2BwGsLqfLPIibqv6qZZAvPWZ4Mi%2B9A7PlmVB1H%2BfBMbXkc4zM7jtmGoWgYWSx1ao%2BIUZqk%2F%2FI%2FJs5jSm2H3SNFcel6RJOb7dZ1uMQRpBa9sodo8%2Ft5j6yzVXUwebjoqCozH7%2F%2BZgbuPpqQraeY9CrR7T1xzodVPYXOhmmow2lGZw4BLUoZxTNo9u3LsuBtl9xvXugbDNRMhNVsQ%3D%3D&sign_type=RSA&timestamp=1767240036&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "未知的 sign_type",
+      "query": "money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fb84554dde449d1c073ce6601509ea9d&sign_type=SHA1&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "缺少 sign_type",
+      "query": "money=10.00&name=%E6%B5%8B%E8%AF%95%E5%95%86%E5%93%81+A%2BB&out_trade_no=SDK20260101120000001&param=uid%3D42%26from%3D%E9%A6%96%E9%A1%B5&pid=1000&sign=fb84554dde449d1c073ce6601509ea9d&trade_no=2026010112000012345&trade_status=TRADE_SUCCESS&type=alipay",
+      "valid": false
+    }
+  ],
+  "response_cases": [
+    {
+      "name": "订单查询（含 null 与空串）",
+      "body": "{\"code\":0,\"trade_no\":\"2026010112000012345\",\"out_trade_no\":\"SDK20260101120000001\",\"api_trade_no\":null,\"type\":\"alipay\",\"status\":0,\"pid\":1000,\"addtime\":\"2026-01-01 12:00:00\",\"endtime\":null,\"name\":\"测试商品 A+B\",\"money\":\"10.00\",\"param\":null,\"buyer\":\"\",\"clientip\":\"192.0.2.10\",\"timestamp\":\"1767240001\",\"sign_type\":\"RSA\",\"sign\":\"Xu9+Ir3oNx7xA8/weC2EmHPp6nNmEsOdIjcvCpy2cHqT5Tj/FLrRwNAa+QUi/p6cCrG9tlBxZg6RqPZxyjtJ0nzDF0Rq4nRkskySwuDlI4bGlqWQTI7j23XQ1Jd4cqrsmkJ5jzjFAbEWnC6zg2XxN4RmkAzyomKd/Mzm/U+pGj8aI2hhJebDDFWuw7Sp0bR5ABG1XeX2DpIn9/7GUXR2dPRMXERWMEmPQDaTEoIjfK5SaH1aqrDmQZ2L023H3laAK+Y2VrOlP7wj7GWBzBb+1cvIdhPGbsvdDAmd0aOhsRidaZszsZhO5JsXmLzlEuATaJdnaBqL/Zx+SrMvIXDidQ==\"}",
+      "content": "addtime=2026-01-01 12:00:00&clientip=192.0.2.10&code=0&money=10.00&name=测试商品 A+B&out_trade_no=SDK20260101120000001&pid=1000&status=0&timestamp=1767240001&trade_no=2026010112000012345&type=alipay",
+      "valid": true
+    },
+    {
+      "name": "订单列表（数组不参与签名）",
+      "body": "{\"code\":0,\"data\":[{\"trade_no\":\"2026010112000012345\",\"out_trade_no\":\"SDK20260101120000001\",\"status\":1,\"money\":\"10.00\",\"param\":null},{\"trade_no\":\"2026010112000012346\",\"out_trade_no\":\"SDK20260101120000001\",\"status\":1,\"money\":\"10.00\",\"param\":null}],\"timestamp\":\"1767240002\",\"sign_type\":\"RSA\",\"sign\":\"BhWxfC3vCQ+QjaUCFs+DBfeV+cmanhZaqE8vJ9GedlkgncPB396/eniDIXU+Nef0ApHoyWqBq5Uj0jOxSOnqoP/0Or/O8rumXNYEqwvf14/gF5cJyFDtCFsTZDgfPvtyGEBDgNljUouvfRBpcJdsQWhptZ2HvEggtm0HuEWArBQyu1ttrjuxc2M1gxvhvuhxb3ZI6kO5x6bU+oqUFvpYEbKW1etHs/OXkM5WvUti5aAIgkmK4ky1sRDiK7bEAgO2iau2QoFfmNA/1qlvSUbS6imJARWw9A5/yZnzTUb9cArWwaUF0o/vbl/ee2MWal7QcvrJVMF95mbmxWvDmF5ptA==\"}",
+      "content": "code=0&timestamp=1767240002",
+      "valid": true
+    },
+    {
+      "name": "退款",
+      "body": "{\"code\":0,\"msg\":\"退款成功！退款金额¥3.00\",\"refund_no\":\"2026010112300054321\",\"out_refund_no\":\"R-0001\",\"trade_no\":\"2026010112000012345\",\"money\":\"3.00\",\"reducemoney\":\"2.97\",\"timestamp\":\"1767240003\",\"sign_type\":\"RSA\",\"sign\":\"TpXMqdVozmLGSbB/huc6ALb9nBVzv4mkcIaTuVz01bEiiJmyXofanU4zfNsQBYpER1WWsVYBjnwIDH9Cu1jcEL15bhMGavUZrdBLkAtvtalIlZTDqsr02TaskNc49kb6NihiPurg940gxmfB9L3hKZXV3mpOXHAyz6v1/psw6RCi8jY3fr9JVFB7al+sOZiXaVE2jydzg3YqWRQ7oub/jOPb5uqrqFCVLoypPc01IxyB2XwZJl5lMANFPrmtE0D16CzcG7kHD0pzFc5wLb4Kbri51/tqxm0NjpEU1InAuDUczXleFvIxHgapg6R/XYTgpfiup5O4hGoxZTPBrwVG7w==\"}",
+      "content": "code=0&money=3.00&msg=退款成功！退款金额¥3.00&out_refund_no=R-0001&reducemoney=2.97&refund_no=2026010112300054321&timestamp=1767240003&trade_no=2026010112000012345",
+      "valid": true
+    },
+    {
+      "name": "订单查询：status 被篡改",
+      "body": "{\"code\":0,\"trade_no\":\"2026010112000012345\",\"out_trade_no\":\"SDK20260101120000001\",\"api_trade_no\":null,\"type\":\"alipay\",\"status\":1,\"pid\":1000,\"addtime\":\"2026-01-01 12:00:00\",\"endtime\":null,\"name\":\"测试商品 A+B\",\"money\":\"10.00\",\"param\":null,\"buyer\":\"\",\"clientip\":\"192.0.2.10\",\"timestamp\":\"1767240001\",\"sign_type\":\"RSA\",\"sign\":\"Xu9+Ir3oNx7xA8/weC2EmHPp6nNmEsOdIjcvCpy2cHqT5Tj/FLrRwNAa+QUi/p6cCrG9tlBxZg6RqPZxyjtJ0nzDF0Rq4nRkskySwuDlI4bGlqWQTI7j23XQ1Jd4cqrsmkJ5jzjFAbEWnC6zg2XxN4RmkAzyomKd/Mzm/U+pGj8aI2hhJebDDFWuw7Sp0bR5ABG1XeX2DpIn9/7GUXR2dPRMXERWMEmPQDaTEoIjfK5SaH1aqrDmQZ2L023H3laAK+Y2VrOlP7wj7GWBzBb+1cvIdhPGbsvdDAmd0aOhsRidaZszsZhO5JsXmLzlEuATaJdnaBqL/Zx+SrMvIXDidQ==\"}",
+      "content": "addtime=2026-01-01 12:00:00&clientip=192.0.2.10&code=0&money=10.00&name=测试商品 A+B&out_trade_no=SDK20260101120000001&pid=1000&status=1&timestamp=1767240001&trade_no=2026010112000012345&type=alipay",
+      "valid": false
+    },
+    {
+      "name": "退款：金额被篡改",
+      "body": "{\"code\":0,\"msg\":\"退款成功！退款金额¥3.00\",\"refund_no\":\"2026010112300054321\",\"out_refund_no\":\"R-0001\",\"trade_no\":\"2026010112000012345\",\"money\":\"300.00\",\"reducemoney\":\"2.97\",\"timestamp\":\"1767240003\",\"sign_type\":\"RSA\",\"sign\":\"TpXMqdVozmLGSbB/huc6ALb9nBVzv4mkcIaTuVz01bEiiJmyXofanU4zfNsQBYpER1WWsVYBjnwIDH9Cu1jcEL15bhMGavUZrdBLkAtvtalIlZTDqsr02TaskNc49kb6NihiPurg940gxmfB9L3hKZXV3mpOXHAyz6v1/psw6RCi8jY3fr9JVFB7al+sOZiXaVE2jydzg3YqWRQ7oub/jOPb5uqrqFCVLoypPc01IxyB2XwZJl5lMANFPrmtE0D16CzcG7kHD0pzFc5wLb4Kbri51/tqxm0NjpEU1InAuDUczXleFvIxHgapg6R/XYTgpfiup5O4hGoxZTPBrwVG7w==\"}",
+      "content": "code=0&money=300.00&msg=退款成功！退款金额¥3.00&out_refund_no=R-0001&reducemoney=2.97&refund_no=2026010112300054321&timestamp=1767240003&trade_no=2026010112000012345",
+      "valid": false
+    },
+    {
+      "name": "缺少 sign",
+      "body": "{\"code\":0,\"trade_no\":\"2026010112000012345\",\"out_trade_no\":\"SDK20260101120000001\",\"api_trade_no\":null,\"type\":\"alipay\",\"status\":0,\"pid\":1000,\"addtime\":\"2026-01-01 12:00:00\",\"endtime\":null,\"name\":\"测试商品 A+B\",\"money\":\"10.00\",\"param\":null,\"buyer\":\"\",\"clientip\":\"192.0.2.10\",\"timestamp\":\"1767240001\"}",
+      "content": "addtime=2026-01-01 12:00:00&clientip=192.0.2.10&code=0&money=10.00&name=测试商品 A+B&out_trade_no=SDK20260101120000001&pid=1000&status=0&timestamp=1767240001&trade_no=2026010112000012345&type=alipay",
+      "valid": false
+    }
+  ]
+}

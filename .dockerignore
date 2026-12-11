@@ -1,0 +1,21 @@
+# 白名单方式：默认什么都不进构建上下文，只放行构建镜像真正需要的源码。
+# 这样本地的 .env、凭据文件、数据库导出、构建产物等永远不会被打进镜像或发给构建守护进程。
+*
+
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!migrations/
+!web/
+
+# 放行目录里仍需排除的内容
+**/node_modules/
+**/.env
+**/.env.*
+**/*.local
+**/*.log
+**/*_test.go
+web/apps/*/dist/
+# 前端产物由镜像里的 web 阶段重新构建，不使用本机残留的产物
+internal/webui/dist/

@@ -1,0 +1,79 @@
+{{define "doc"}}
+<p class="lede">V1 接口与易支付的旧版协议保持一致，使用 MD5 签名。已经按该协议开发的系统把接口地址换成本站即可使用；新接入的系统建议使用 V2 接口。</p>
+<ul>
+  <li>请求格式：<code>application/x-www-form-urlencoded</code>；返回格式：JSON；编码：UTF-8。</li>
+  <li>签名：<code>md5(待签名串 + 商户密钥)</code>，小写，详见<a href="/doc/sign#md5">签名规则</a>。</li>
+  <li>密钥类型设为「仅 RSA」的商户不能使用本页的接口。</li>
+</ul>
+
+<h2 id="submit">页面跳转支付</h2>
+<pre class="code"><code>{{.API}}submit.php</code></pre>
+<p>请求方式：<code>POST</code> 或 <code>GET</code>。买家的浏览器带着参数访问该地址，随后的流程与 V2 的<a href="/doc/submit">页面跳转支付</a>相同。</p>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+支付方式|type|否|String|alipay|不传则进入收银台
+商户订单号|out_trade_no|是|String|20260101120000001|
+异步通知地址|notify_url|是|String|https://shop.example.com/pay/notify|
+跳转通知地址|return_url|是|String|https://shop.example.com/pay/return|
+商品名称|name|是|String|VIP会员|超过 127 字节的部分会被截断
+金额|money|是|String|1.00|单位元，最多两位小数
+业务扩展参数|param|否|String||通知时原样带回
+签名|sign|是|String|97349d875342edb89cd7543794cf9c1f|
+签名类型|sign_type|是|String|MD5|
+`}}
+
+<h2 id="mapi">接口下单</h2>
+<pre class="code"><code>POST {{.API}}mapi.php</code></pre>
+<p>由服务器调用，返回支付地址或二维码内容。</p>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+支付方式|type|是|String|alipay|
+商户订单号|out_trade_no|是|String|20260101120000001|
+异步通知地址|notify_url|是|String|https://shop.example.com/pay/notify|
+跳转通知地址|return_url|否|String|https://shop.example.com/pay/return|
+商品名称|name|是|String|VIP会员|
+金额|money|是|String|1.00|
+买家 IP|clientip|是|String|203.0.113.8|
+设备类型|device|否|String|pc|默认 ^pc^；另可传 ^jump^ 表示只要跳转地址
+业务扩展参数|param|否|String||
+签名|sign|是|String||
+签名类型|sign_type|是|String|MD5|
+`}}
+<p>返回：</p>
+{{table "字段|变量名|类型|说明" `
+状态码|code|Int|^1^ 成功，其它值失败
+提示信息|msg|String|失败原因
+平台订单号|trade_no|String|
+支付跳转地址|payurl|String|返回该字段时，让买家跳转到这个地址
+二维码内容|qrcode|String|返回该字段时，用它生成二维码
+拉起地址|urlscheme|String|返回该字段时，在手机页面里跳转以拉起 App 或小程序
+`}}
+<p><code>payurl</code>、<code>qrcode</code>、<code>urlscheme</code> 三者只会返回其中一个。</p>
+
+<h2 id="notify">支付结果通知</h2>
+<p>异步通知与同步跳转都是 GET 请求，处理步骤、重试规则与 V2 的<a href="/doc/notify">支付结果通知</a>相同，只是字段更少、签名换成 MD5。</p>
+{{table "字段|变量名|类型|示例|说明" `
+商户 ID|pid|Int|1001|
+平台订单号|trade_no|String|2026010112000012345|
+商户订单号|out_trade_no|String|20260101120000001|
+支付方式|type|String|alipay|
+商品名称|name|String|VIP会员|
+金额|money|String|1.00|
+交易状态|trade_status|String|TRADE_SUCCESS|只有 ^TRADE_SUCCESS^ 表示成功
+业务扩展参数|param|String||
+签名|sign|String||
+签名类型|sign_type|String|MD5|
+`}}
+
+<h2 id="api">查询与退款（api.php）</h2>
+<p class="note">这一组接口用 <code>pid</code> 加商户密钥直接鉴权，密钥会出现在请求参数里。请只从服务器调用并使用 HTTPS，不要把这样的地址放进网页或日志。这些接口有调用频率限制。</p>
+{{table "操作|请求|说明" `
+查询商户信息|^GET api.php?act=query&pid=&key=^|返回商户状态 ^active^、余额 ^money^、结算方式 ^type^、结算账号 ^account^、结算姓名 ^username^，以及订单数 ^orders^、^order_today^、^order_lastday^
+查询结算记录|^GET api.php?act=settle&pid=&key=^|^data^ 为结算记录数组
+查询单个订单|^GET api.php?act=order&pid=&key=&out_trade_no=^|也可以传 ^trade_no^，两者都传时以 ^trade_no^ 为准
+批量查询订单|^GET api.php?act=orders&pid=&key=&limit=&page=^|^limit^ 最大 50，^page^ 从 1 开始；^data^ 为订单数组
+订单退款|^POST api.php?act=refund^|表单参数 ^pid^、^key^、^trade_no^ 或 ^out_trade_no^、^money^
+`}}
+<p>查询单个订单的返回字段：<code>code</code>、<code>msg</code>、<code>trade_no</code>、<code>out_trade_no</code>、<code>api_trade_no</code>、<code>type</code>、<code>pid</code>、<code>addtime</code>、<code>endtime</code>、<code>name</code>、<code>money</code>、<code>status</code>（<code>1</code> 已支付，<code>0</code> 未支付）、<code>param</code>、<code>buyer</code>。</p>
+<p>查询类操作成功时 <code>code</code> 为 <code>1</code>；<strong>退款成功时 <code>code</code> 为 <code>0</code></strong>，这是旧协议的约定。V1 的退款没有退款单号，无法防止重复提交，需要这项保护时请改用 V2 的<a href="/doc/refund">订单退款</a>。</p>
+{{end}}

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GoePay primary logo</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@400;700&amp;display=swap">
+<style>
+body{margin:0}
+.gp-coin{transform-box:fill-box;transform-origin:50% 50%}
+.gp-s{stroke-dasharray:170;stroke-dashoffset:0}
+.gp-bar{transform-box:fill-box}
+.gp-line{transform-box:fill-box}
+.gp-word{display:inline-block}
+@media (prefers-reduced-motion: no-preference){
+.gp-anim .gp-coin{animation:gp-coin var(--dur) cubic-bezier(.3,.7,.2,1) infinite}
+.gp-anim .gp-s{animation:gp-s var(--dur) ease-out infinite}
+.gp-anim .gp-bar{animation:gp-bar var(--dur) cubic-bezier(.5,0,.2,1.4) infinite}
+.gp-anim .gp-line{animation:gp-line var(--dur) cubic-bezier(.2,.8,.2,1) infinite}
+.gp-anim .gp-l2{animation-delay:calc(var(--dur) * .02)}
+.gp-anim .gp-l3{animation-delay:calc(var(--dur) * .04)}
+.gp-anim .gp-word{animation:gp-word var(--dur) cubic-bezier(.2,.8,.2,1) infinite}
+}
+@keyframes gp-coin{0%{transform:scale(.55);opacity:0}9%{transform:scale(1.07);opacity:1}15%{transform:scale(1)}60%{transform:scale(1)}68%{transform:scaleX(.06)}76%{transform:scaleX(1)}100%{transform:scale(1)}}
+@keyframes gp-s{0%,8%{stroke-dashoffset:170}36%{stroke-dashoffset:0}100%{stroke-dashoffset:0}}
+@keyframes gp-bar{0%,28%{transform:translateY(-80px);opacity:0}30%{opacity:1}42%{transform:translateY(0)}100%{transform:translateY(0);opacity:1}}
+@keyframes gp-line{0%,42%{transform:translateX(22px);opacity:0}52%{transform:translateX(0);opacity:1}60%{transform:translateX(0)}66%{transform:translateX(-7px)}76%{transform:translateX(0)}100%{transform:translateX(0);opacity:1}}
+@keyframes gp-word{0%,12%{transform:translateX(-18px);opacity:0}30%{transform:translateX(0);opacity:1}100%{transform:translateX(0);opacity:1}}
+</style>
+</helmet>
+<div class="{{animClass}}" style="width: 1200px; height: 560px; box-sizing: border-box; background: #0A0F1F; display: flex; align-items: center; justify-content: center; gap: 36px; font-family: 'Sora', 'Avenir Next', 'Segoe UI', sans-serif; --dur: {{dur}}">
+<svg width="210" height="210" viewBox="54 4 112 112" role="img" aria-label="GoePay mark: a blue coin with a dollar sign and three speed lines">
+<defs><clipPath id="gp-main-clip"><circle cx="110" cy="60" r="50"></circle></clipPath></defs>
+<g class="gp-coin">
+<circle cx="110" cy="60" r="54" fill="{{coin}}"></circle>
+<g clip-path="url(#gp-main-clip)">
+<line class="gp-line" x1="70" y1="44" x2="88" y2="44" stroke="{{lines}}" stroke-width="5" stroke-linecap="round"></line>
+<line class="gp-line gp-l2" x1="64" y1="60" x2="90" y2="60" stroke="{{lines}}" stroke-width="5" stroke-linecap="round"></line>
+<line class="gp-line gp-l3" x1="70" y1="76" x2="84" y2="76" stroke="{{lines}}" stroke-width="5" stroke-linecap="round"></line>
+</g>
+<path class="gp-s" d="M135 43 C131 33 101 31 100 46 C99 59 133 57 132 73 C131 88 99 89 95 77" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"></path>
+<path class="gp-bar" d="M116 25 V95" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"></path>
+</g>
+</svg>
+<div class="gp-word" style="font-size: 136px; line-height: 1; letter-spacing: -4px; color: #F4F6FB; padding-bottom: 18px"><span style="font-weight: 700">go</span><span style="font-weight: 400">epay</span></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"coin":{"editor":"color","default":"#3A63FF","options":["#3A63FF","#12A06A","#F2A516","#0A0F1F"]},"lines":{"editor":"color","default":"#4BE3A6","options":["#4BE3A6","#FFFFFF","#F2A516","#0A0F1F"]},"animate":{"editor":"boolean","default":true},"seconds":{"editor":"range","default":3.6,"min":1.5,"max":8,"step":0.1,"unit":"s"},"$preview":{"width":1200,"height":560}}'>
+class Component extends DCLogic {
+renderVals() {
+const on = this.props.animate ?? true;
+return { coin: this.props.coin ?? '#3A63FF', lines: this.props.lines ?? '#4BE3A6', animClass: on ? 'gp-anim' : '', dur: (this.props.seconds ?? 3.6) + 's' };
+}
+}
+</script>
+</body>
+</html>

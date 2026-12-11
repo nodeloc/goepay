@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>系统设置</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 1000px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></symbol>
+<symbol id="i-checkc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.5l3 3 5-6"></path></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5M7.5 9.5L12 5l4.5 4.5M4 17v3h16v-3"></path></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="settings" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="settings" crumb1="系统管理" crumb2="系统设置" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+
+<nav class="pa-card" style="flex: 1 1 180px; padding: 8px; gap: 2px" aria-label="设置分类">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="5">
+<button type="button" class="pa-nav-item" onClick="{{t.pick}}" aria-current="{{t.cur}}">{{t.label}}</button>
+</sc-for>
+</nav>
+
+<section class="pa-card" style="flex: 999 1 560px; min-width: 0; gap: 20px">
+<div class="pa-toasts" style="align-items: flex-start"><div class="pa-toast pa-toast--success" role="status"><svg class="pa-icon" aria-hidden="true"><use href="#i-checkc"></use></svg><span>已保存，2026-11-27 21:02 由 admin 修改</span></div></div>
+
+<sc-if value="{{show.basic}}" hint-placeholder-val="{{true}}">
+<div style="display: flex; flex-direction: column; gap: 20px">
+<div><h2 class="pa-card-title" style="margin: 0">基本设置</h2><p class="pa-card-sub">站点信息会显示在收银台和商户后台</p></div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px 24px">
+<label class="pa-field pa-field--stack"><span class="pa-label pa-label--req">站点名称</span><span class="pa-input"><input value="GoePay 支付"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label pa-label--req">站点域名</span><span class="pa-input"><span class="pa-addon">https://</span><input value="pay.example.com"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">客服电话</span><span class="pa-input"><input value="400-800-1234"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">客服邮箱</span><span class="pa-input"><input value="support@example.com"></span></label>
+</div>
+<div class="pa-field pa-field--stack"><span class="pa-label">收银台 Logo</span><div style="display: flex; align-items: center; gap: 16px"><span style="width: 64px; height: 64px; border-radius: var(--radius-md); background: #0A0F1F; display: grid; place-content: center"><svg width="40" height="40" viewBox="54 4 112 112" aria-hidden="true"><circle cx="110" cy="60" r="54" fill="#3A63FF"></circle><g stroke="#4BE3A6" stroke-width="5" stroke-linecap="round"><line x1="70" y1="44" x2="88" y2="44"></line><line x1="64" y1="60" x2="90" y2="60"></line><line x1="70" y1="76" x2="84" y2="76"></line></g><g fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"><path d="M135 43 C131 33 101 31 100 46 C99 59 133 57 132 73 C131 88 99 89 95 77"></path><path d="M116 25 V95"></path></g></svg></span><button class="pa-btn"><svg class="pa-icon" aria-hidden="true"><use href="#i-upload"></use></svg>更换图片</button><span class="pa-help">PNG 或 SVG，正方形，至少 256 × 256 px</span></div></div>
+<label class="pa-field pa-field--stack"><span class="pa-label">网站公告</span><textarea rows="3" style="font: inherit; font-size: 13px; color: var(--ink); background: var(--bg-card); border: 1px solid var(--line-control); border-radius: var(--radius-sm); padding: 8px 12px; resize: vertical">12 月 1 日 02:00–04:00 系统升级，期间暂停结算打款，支付不受影响。</textarea></label>
+<div style="display: flex; flex-direction: column; gap: 12px"><label class="pa-switch"><input type="checkbox" role="switch" checked>开放商户注册</label><label class="pa-switch"><input type="checkbox" role="switch" checked>新商户需人工审核</label><label class="pa-switch"><input type="checkbox" role="switch">维护模式（前台显示维护页，后台仍可登录）</label></div>
+</div>
+</sc-if>
+
+<sc-if value="{{show.pay}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 20px">
+<div><h2 class="pa-card-title" style="margin: 0">支付设置</h2><p class="pa-card-sub">对所有商户生效；单个商户的费率在商户详情里单独设置</p></div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px 24px">
+<label class="pa-field pa-field--stack"><span class="pa-label">默认商户费率</span><span class="pa-input"><input value="3.5"><span class="pa-addon">%</span></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">订单超时关闭</span><span class="pa-input"><input value="15"><span class="pa-addon">分钟</span></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">单笔最低金额</span><span class="pa-input"><span class="pa-addon">¥</span><input value="0.01"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">单笔最高金额</span><span class="pa-input"><span class="pa-addon">¥</span><input value="20,000.00"></span></label>
+<div class="pa-field pa-field--stack"><span class="pa-label">回调重试策略</span><div class="pa-select"><button type="button" class="pa-select-trigger">15s / 1m / 5m / 30m / 2h<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></div>
+<div class="pa-field pa-field--stack"><span class="pa-label">签名方式</span><div style="display: flex; gap: 20px; height: 32px; align-items: center"><label class="pa-radio"><input type="radio" name="sign" checked>MD5</label><label class="pa-radio"><input type="radio" name="sign">RSA2</label><label class="pa-radio"><input type="radio" name="sign">两者都支持</label></div></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 12px"><label class="pa-switch"><input type="checkbox" role="switch" checked>启用通道轮询</label><label class="pa-switch"><input type="checkbox" role="switch" checked>通道连续失败 10 笔自动暂停</label><label class="pa-switch"><input type="checkbox" role="switch">同一 IP 10 分钟内超过 20 单时拦截</label></div>
+</div>
+</sc-if>
+
+<sc-if value="{{show.notify}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 20px">
+<div><h2 class="pa-card-title" style="margin: 0">通知设置</h2><p class="pa-card-sub">选择哪些事件通知管理员</p></div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px 24px">
+<label class="pa-field pa-field--stack"><span class="pa-label">SMTP 服务器</span><span class="pa-input"><input value="smtp.example.com"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">端口</span><span class="pa-input"><input value="465"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">发件邮箱</span><span class="pa-input"><input value="noreply@example.com"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">接收邮箱</span><span class="pa-input"><input value="ops@example.com"></span></label>
+</div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th>事件</th><th>邮件</th><th>后台消息</th><th>短信</th></tr></thead>
+<tbody>
+<tr><td>通道异常、自动暂停</td><td><label class="pa-check"><input type="checkbox" checked aria-label="邮件"></label></td><td><label class="pa-check"><input type="checkbox" checked aria-label="后台消息"></label></td><td><label class="pa-check"><input type="checkbox" checked aria-label="短信"></label></td></tr>
+<tr><td>新投诉</td><td><label class="pa-check"><input type="checkbox" checked aria-label="邮件"></label></td><td><label class="pa-check"><input type="checkbox" checked aria-label="后台消息"></label></td><td><label class="pa-check"><input type="checkbox" aria-label="短信"></label></td></tr>
+<tr><td>新商户待审核</td><td><label class="pa-check"><input type="checkbox" aria-label="邮件"></label></td><td><label class="pa-check"><input type="checkbox" checked aria-label="后台消息"></label></td><td><label class="pa-check"><input type="checkbox" aria-label="短信"></label></td></tr>
+<tr><td>结算打款失败</td><td><label class="pa-check"><input type="checkbox" checked aria-label="邮件"></label></td><td><label class="pa-check"><input type="checkbox" checked aria-label="后台消息"></label></td><td><label class="pa-check"><input type="checkbox" aria-label="短信"></label></td></tr>
+</tbody></table></div>
+</div>
+</sc-if>
+
+<sc-if value="{{show.security}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 20px">
+<div><h2 class="pa-card-title" style="margin: 0">安全设置</h2><p class="pa-card-sub">管理员登录与操作保护</p></div>
+<div style="display: flex; flex-direction: column; gap: 12px"><label class="pa-switch"><input type="checkbox" role="switch" checked>登录需要图形验证码</label><label class="pa-switch"><input type="checkbox" role="switch" checked>登录需要二次验证（TOTP）</label><label class="pa-switch"><input type="checkbox" role="switch" checked>退款、结算打款需再次输入密码</label></div>
+<label class="pa-field pa-field--stack"><span class="pa-label">后台 IP 白名单</span><textarea rows="2" class="pa-mono" style="font-size: 12px; color: var(--ink); background: var(--bg-card); border: 1px solid var(--line-control); border-radius: var(--radius-sm); padding: 8px 12px">198.51.100.0/24
+203.0.113.10</textarea><span class="pa-help">每行一个，留空表示不限制</span></label>
+<div style="display: flex; flex-direction: column; gap: 8px"><span class="pa-label">最近登录</span><div class="pa-table-wrap"><table class="pa-table"><thead><tr><th>时间</th><th>账号</th><th>IP</th><th>地点</th><th>结果</th></tr></thead><tbody>
+<tr><td class="pa-num">2026-11-27 20:31:07</td><td>admin</td><td class="pa-mono">198.51.100.23</td><td>广东 深圳</td><td><span class="pa-tag pa-tag--success">成功</span></td></tr>
+<tr><td class="pa-num">2026-11-27 09:02:44</td><td>admin</td><td class="pa-mono">198.51.100.23</td><td>广东 深圳</td><td><span class="pa-tag pa-tag--success">成功</span></td></tr>
+<tr><td class="pa-num">2026-11-26 03:17:52</td><td>admin</td><td class="pa-mono">192.0.2.44</td><td>境外</td><td><span class="pa-tag pa-tag--danger">密码错误</span></td></tr>
+</tbody></table></div></div>
+</div>
+</sc-if>
+
+<div style="display: flex; gap: 8px; padding-top: 16px; border-top: 1px solid var(--line)"><button class="pa-btn pa-btn--primary">保存设置</button><button class="pa-btn">恢复默认</button></div>
+</section>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+renderVals() {
+const cur = (this.state && this.state.tab) || 'basic';
+const T = [['basic', '基本设置'], ['pay', '支付设置'], ['notify', '通知设置'], ['security', '安全设置']];
+const tabs = T.map(([k, l]) => ({ label: l, cur: k === cur ? 'page' : 'false', pick: () => this.setState({ tab: k }) }));
+const show = { basic: cur === 'basic', pay: cur === 'pay', notify: cur === 'notify', security: cur === 'security' };
+return { tabs, show };
+}
+}
+</script>
+</body>
+</html>

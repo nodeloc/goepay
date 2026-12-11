@@ -1,0 +1,78 @@
+{
+ "_comment": "签名对照向量：由 PHP 8.2 按易支付协议的签名规则生成，全部为虚构数据；RSA 密钥仅用于测试。",
+ "md5_key": "Abc123KEYxyz0987654321qwertyuiop",
+ "sign": {
+  "basic": {
+   "params": {
+    "pid": "1001",
+    "type": "alipay",
+    "out_trade_no": "T202401020001",
+    "notify_url": "https://shop.example.com/pay/notify",
+    "return_url": "https://shop.example.com/pay/return",
+    "name": "VIP会员",
+    "money": "1.00",
+    "sign": "xxx",
+    "sign_type": "MD5"
+   },
+   "content": "money=1.00&name=VIP会员&notify_url=https://shop.example.com/pay/notify&out_trade_no=T202401020001&pid=1001&return_url=https://shop.example.com/pay/return&type=alipay",
+   "md5": "a8a72f444af9c4df1b6275eedc85830a"
+  },
+  "special": {
+   "params": {
+    "b": "a&b=c",
+    "a": "x=y z+%20/?",
+    "param": "{\"k\":\"v\",\"n\":1}",
+    "name": "测试商品 ①",
+    "zero": "0",
+    "empty": "",
+    "space": " ",
+    "sign_type": "RSA",
+    "timestamp": "1721206072"
+   },
+   "content": "a=x=y z+%20/?&b=a&b=c&name=测试商品 ①&param={\"k\":\"v\",\"n\":1}&space= &timestamp=1721206072&zero=0",
+   "md5": "d95c78ff5fda335ac99feb5c330181db"
+  },
+  "order": {
+   "params": {
+    "Z": "1",
+    "a": "2",
+    "_x": "3",
+    "A": "4",
+    "a1": "5",
+    "aa": "6",
+    "a_b": "7",
+    "ab": "8",
+    "0x": "9"
+   },
+   "content": "0x=9&A=4&Z=1&_x=3&a=2&a1=5&a_b=7&aa=6&ab=8",
+   "md5": "42ea2222a4795c32f46040ebc7ddb3a9"
+  },
+  "onlysign": {
+   "params": {
+    "sign": "abc",
+    "sign_type": "MD5",
+    "e": ""
+   },
+   "content": "",
+   "md5": "02a9c58dcab8a460b588972d8a2e7800"
+  },
+  "numlike": {
+   "params": {
+    "money": "0.00",
+    "n": "0",
+    "f": "false",
+    "nul": "null"
+   },
+   "content": "f=false&money=0.00&n=0&nul=null",
+   "md5": "686cd9b69e67fef90a08fe5f1bce5408"
+  }
+ },
+ "rsa": {
+  "private_key": "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDABSvr0IgmSzZyo7LtT2sue64Jzl/F8FcPvTntHcKAxexDNFjS0iyAMHgvbjsopz9ACHufTzKbjxhFS9dqZm/DkFt4YHLa7yR9u1wHUyxLQbCHY+q/SWXge08Z2/RuchFzSIAKi1eLmNAefg3yRz2nhvh2HcWq3iyQznaPqKcNe02g1sRB6wreU0NPVyx7fQudrRQPQRCvos+xn2J5wD40xoW0zHSrxzUl4z+cefSoMHJCUwn/Srtwt8rSFLEnKvAxWXbHdlkUwkY06p6vaflS0lN0AqYBUNUGp3b+Ju4sEfiYkjp5/N29Etjfgb9141XuYOKjw5XMR/MKvkAiqyCZAgMBAAECggEAEWLGfHD39YOngo9jfXd3NxENYSeVkK33VrOljDG+xnsP2RvjE5+NAO734CTaaA67PC3THPRbmthvdE1uy9xKL/T2ReVxsMn9+Ku0pEMkcQyZvQB6ejxdOYs1+RuVu5mfY9vuH/Dy3xmvH6ZT1ppwW3vt1iqm7EF2hoadwdnIL6ul0viGJ1Xmgl968bS/afthXUtQt7g1N8Jaf+iS/+olup+JTSfCBgmINm4vKGao0Jl/OhgSkWZHQiUfImqkr8CHzqj6rGzC2utH4P7vW3f6IP/R0RPcyY4wA/7C41mPoDwnKEYi6j+9G+RqLphaNm/Z2d2Jcf69Bgr78b9yNIp/OwKBgQD3SscEDZ0eOU7A31U3rMEwdEd5dPvIa5sNevj5w2i8/c4Zh16f/0zkNsEOqidmRg2Ef2uBHPyphUY0zai0qbkUOTRa4kaYy9H+lZ/RpPKtI6LAucnyKJK2gF0QR6w0+4WbBcABD9fgHXUhH3Og5nGvEFA4X1RtKGXplPek594EtwKBgQDGyCTT4/iJr4Xzr4FJNodsUGd+llkPALXtiBQELwbDwegGRiH4sS9jdyT/s/fN0Chi9gXBlODMO805DQYhN0dTUIu6/LO0XNX1DNE5htTKTEBtn0dMNStRHZYdMXzjhWtD+pSYJzWmWudO8UPKJ3BucTMznCCujng3YAs/fOTVLwKBgD60fWZvtUl2qpuJhehKK+qHcaBAo5+ceYKfjgZ3IFXb3ajnhHz5lZvAro9zYe4zETZpwO7KVN7/Zl/5TjARYVbZcochHVmdRTBS7GWSd96jTJ+l/Kkk1J7mSbLZGbeNl8FJYfhi9hBkJ9EwUneYN3d2oYDJ23Saa80g8vKjwM5dAoGAL0Ma7n4/c40WDjBmTt/2JtyfHsvkdNq4Zrd5+tyrgROzdPprzVNjbwS++UTy4C5jy9Ou3q3lHOoDC1N7Z55bCQYXkufOWk3QWSko/cJ/CXJDx0ydiRMDL5AXRu2jQf1Q2aLUfbCk4t6uLGjUs1XZN4kWoWi3pIkfMBtX0UqCpeUCgYEAx7pDZg41/9x/QWQ1lrl5bPrwofHwovK1PIJuV5JB6kVyLstQBq/wyYxkZMs/P5KDXAQ3iGKhkIk8GWJyBBAkoSjCj9esDVFIqmHI8DeI0aqKSiQXqQXXvIk12zAC06weMiJip52uc0IW4g7ZTKQLqtETdh+03pH8vfePxF3Uosw=",
+  "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwAUr69CIJks2cqOy7U9rLnuuCc5fxfBXD7057R3CgMXsQzRY0tIsgDB4L247KKc/QAh7n08ym48YRUvXamZvw5BbeGBy2u8kfbtcB1MsS0Gwh2Pqv0ll4HtPGdv0bnIRc0iACotXi5jQHn4N8kc9p4b4dh3Fqt4skM52j6inDXtNoNbEQesK3lNDT1cse30Lna0UD0EQr6LPsZ9iecA+NMaFtMx0q8c1JeM/nHn0qDByQlMJ/0q7cLfK0hSxJyrwMVl2x3ZZFMJGNOqer2n5UtJTdAKmAVDVBqd2/ibuLBH4mJI6efzdvRLY34G/deNV7mDio8OVzEfzCr5AIqsgmQIDAQAB",
+  "private_pem": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDABSvr0IgmSzZy\no7LtT2sue64Jzl/F8FcPvTntHcKAxexDNFjS0iyAMHgvbjsopz9ACHufTzKbjxhF\nS9dqZm/DkFt4YHLa7yR9u1wHUyxLQbCHY+q/SWXge08Z2/RuchFzSIAKi1eLmNAe\nfg3yRz2nhvh2HcWq3iyQznaPqKcNe02g1sRB6wreU0NPVyx7fQudrRQPQRCvos+x\nn2J5wD40xoW0zHSrxzUl4z+cefSoMHJCUwn/Srtwt8rSFLEnKvAxWXbHdlkUwkY0\n6p6vaflS0lN0AqYBUNUGp3b+Ju4sEfiYkjp5/N29Etjfgb9141XuYOKjw5XMR/MK\nvkAiqyCZAgMBAAECggEAEWLGfHD39YOngo9jfXd3NxENYSeVkK33VrOljDG+xnsP\n2RvjE5+NAO734CTaaA67PC3THPRbmthvdE1uy9xKL/T2ReVxsMn9+Ku0pEMkcQyZ\nvQB6ejxdOYs1+RuVu5mfY9vuH/Dy3xmvH6ZT1ppwW3vt1iqm7EF2hoadwdnIL6ul\n0viGJ1Xmgl968bS/afthXUtQt7g1N8Jaf+iS/+olup+JTSfCBgmINm4vKGao0Jl/\nOhgSkWZHQiUfImqkr8CHzqj6rGzC2utH4P7vW3f6IP/R0RPcyY4wA/7C41mPoDwn\nKEYi6j+9G+RqLphaNm/Z2d2Jcf69Bgr78b9yNIp/OwKBgQD3SscEDZ0eOU7A31U3\nrMEwdEd5dPvIa5sNevj5w2i8/c4Zh16f/0zkNsEOqidmRg2Ef2uBHPyphUY0zai0\nqbkUOTRa4kaYy9H+lZ/RpPKtI6LAucnyKJK2gF0QR6w0+4WbBcABD9fgHXUhH3Og\n5nGvEFA4X1RtKGXplPek594EtwKBgQDGyCTT4/iJr4Xzr4FJNodsUGd+llkPALXt\niBQELwbDwegGRiH4sS9jdyT/s/fN0Chi9gXBlODMO805DQYhN0dTUIu6/LO0XNX1\nDNE5htTKTEBtn0dMNStRHZYdMXzjhWtD+pSYJzWmWudO8UPKJ3BucTMznCCujng3\nYAs/fOTVLwKBgD60fWZvtUl2qpuJhehKK+qHcaBAo5+ceYKfjgZ3IFXb3ajnhHz5\nlZvAro9zYe4zETZpwO7KVN7/Zl/5TjARYVbZcochHVmdRTBS7GWSd96jTJ+l/Kkk\n1J7mSbLZGbeNl8FJYfhi9hBkJ9EwUneYN3d2oYDJ23Saa80g8vKjwM5dAoGAL0Ma\n7n4/c40WDjBmTt/2JtyfHsvkdNq4Zrd5+tyrgROzdPprzVNjbwS++UTy4C5jy9Ou\n3q3lHOoDC1N7Z55bCQYXkufOWk3QWSko/cJ/CXJDx0ydiRMDL5AXRu2jQf1Q2aLU\nfbCk4t6uLGjUs1XZN4kWoWi3pIkfMBtX0UqCpeUCgYEAx7pDZg41/9x/QWQ1lrl5\nbPrwofHwovK1PIJuV5JB6kVyLstQBq/wyYxkZMs/P5KDXAQ3iGKhkIk8GWJyBBAk\noSjCj9esDVFIqmHI8DeI0aqKSiQXqQXXvIk12zAC06weMiJip52uc0IW4g7ZTKQL\nqtETdh+03pH8vfePxF3Uosw=\n-----END PRIVATE KEY-----\n",
+  "public_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwAUr69CIJks2cqOy7U9r\nLnuuCc5fxfBXD7057R3CgMXsQzRY0tIsgDB4L247KKc/QAh7n08ym48YRUvXamZv\nw5BbeGBy2u8kfbtcB1MsS0Gwh2Pqv0ll4HtPGdv0bnIRc0iACotXi5jQHn4N8kc9\np4b4dh3Fqt4skM52j6inDXtNoNbEQesK3lNDT1cse30Lna0UD0EQr6LPsZ9iecA+\nNMaFtMx0q8c1JeM/nHn0qDByQlMJ/0q7cLfK0hSxJyrwMVl2x3ZZFMJGNOqer2n5\nUtJTdAKmAVDVBqd2/ibuLBH4mJI6efzdvRLY34G/deNV7mDio8OVzEfzCr5AIqsg\nmQIDAQAB\n-----END PUBLIC KEY-----\n",
+  "content": "a=x=y z+%20/?&b=a&b=c&name=测试商品 ①&param={\"k\":\"v\",\"n\":1}&space= &timestamp=1721206072&zero=0",
+  "sign": "QicnXf797sKq7AtJfC+01GXtJFosK1YytGtxgBGsNspbgjH06z2MAztoEUpnxlcKjUfxa9rI9FEOIipdZuYKewG5z+e8mWAtMWDUhelpnySimTXupUFZBLUJOaR/sigNFDsh5MSIPqZrCGi6bAwFtYh3KrJG6VPneUlx5ZwlgLMwz15Q0AHJl+oKP232PmffnDaVSYIj/LqEgzc60WeQScKsNMCMlMtNqBmdWePQ+BRIQwrgo97mY43EvKSQJwbiHOqb7giWcp8PxlT/OYjxTS6iOLq+4I+20V8EYyzOQ2mGNArlLyalPa9pCKQuiirGd7SIDBqP1/VKbjnNWIpU1w=="
+ }
+}

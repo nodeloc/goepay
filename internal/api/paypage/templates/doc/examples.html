@@ -1,0 +1,24 @@
+{{define "doc"}}
+<p class="lede">四种语言的签名与验签实现，每份都包含待签名串、MD5（V1）与 RSA（V2）。它们只依赖各语言的标准库或最常用的加密库，可以直接复制到项目里。</p>
+<p>每份示例的最后都用<a href="/doc/sign#md5">签名规则</a>里的数据算了一次 MD5 签名，运行后应当输出 <code>97349d875342edb89cd7543794cf9c1f</code>，可以用来确认环境没有问题。</p>
+<p class="note">示例里的密钥参数都是 Base64 编码的 DER（商户中心展示的格式）：私钥为 PKCS#8，公钥为 X.509。</p>
+
+<h2 id="go">Go</h2>
+{{sample .API "sign.go.txt"}}
+
+<h2 id="php">PHP</h2>
+<p>需要 PHP 7.4 或更高版本，并启用 OpenSSL 扩展。</p>
+{{sample .API "sign.php.txt"}}
+
+<h2 id="python">Python</h2>
+<p>需要 Python 3.8 或更高版本。MD5 部分只用标准库，RSA 部分使用 <code>cryptography</code>。</p>
+{{sample .API "sign.py.txt"}}
+
+<h2 id="node">Node.js</h2>
+<p>需要 Node.js 16 或更高版本，只使用内置的 <code>crypto</code> 模块。</p>
+{{sample .API "sign.js.txt"}}
+
+<h2 id="v2">发起一次 V2 请求</h2>
+<p>V2 请求与 V1 的差别只有两处：多一个参与签名的 <code>timestamp</code>，签名函数换成 RSA。以 Python 为例调用订单查询：</p>
+{{sample .API "query.py.txt"}}
+{{end}}

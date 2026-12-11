@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GoePay static logo, dark</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@400;700&amp;display=swap">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1200px; height: 560px; box-sizing: border-box; background: #0A0F1F; display: flex; align-items: center; justify-content: center; gap: 36px; font-family: 'Sora', 'Avenir Next', 'Segoe UI', sans-serif">
+<svg width="210" height="210" viewBox="54 4 112 112" role="img" aria-label="GoePay mark: a blue coin with a dollar sign and three speed lines">
+<circle cx="110" cy="60" r="54" fill="{{coin}}"></circle>
+<line x1="70" y1="44" x2="88" y2="44" stroke="{{lines}}" stroke-width="5" stroke-linecap="round"></line>
+<line x1="64" y1="60" x2="90" y2="60" stroke="{{lines}}" stroke-width="5" stroke-linecap="round"></line>
+<line x1="70" y1="76" x2="84" y2="76" stroke="{{lines}}" stroke-width="5" stroke-linecap="round"></line>
+<path d="M135 43 C131 33 101 31 100 46 C99 59 133 57 132 73 C131 88 99 89 95 77" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"></path>
+<path d="M116 25 V95" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"></path>
+</svg>
+<div style="font-size: 136px; line-height: 1; letter-spacing: -4px; color: #F4F6FB; padding-bottom: 18px"><span style="font-weight: 700">go</span><span style="font-weight: 400">epay</span></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"coin":{"editor":"color","default":"#3A63FF","options":["#3A63FF","#12A06A","#F2A516","#0A0F1F"]},"lines":{"editor":"color","default":"#4BE3A6","options":["#4BE3A6","#FFFFFF","#F2A516","#0A0F1F"]},"$preview":{"width":1200,"height":560}}'>
+class Component extends DCLogic {
+renderVals() {
+return { coin: this.props.coin ?? '#3A63FF', lines: this.props.lines ?? '#4BE3A6' };
+}
+}
+</script>
+</body>
+</html>

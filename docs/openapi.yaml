@@ -1,0 +1,1054 @@
+openapi: 3.1.0
+info:
+  title: GoePay 商户接口
+  version: "1.0.0"
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+  summary: 兼容易支付协议的收单、退款、查询、代付接口与支付结果通知
+  description: |
+    GoePay 对商户开放两代接口，均兼容易支付协议：
+
+    * **V1**（MD5 签名）：`/submit.php`、`/mapi.php`，以及用 `pid` + 商户密钥直接鉴权的 `/api.php`。成功时 `code = 1`（`act=refund` 例外，成功为 `0`）。
+    * **V2**（RSA 签名）：`/api/pay/*`、`/api/merchant/*`、`/api/transfer/*`。成功时 `code = 0`，并且成功响应带平台签名（`timestamp`、`sign_type`、`sign`）。
+
+    本文档以网关实现与其测试为准；官方 SDK（`sdk/go`、`sdk/php`、`sdk/python`、`sdk/node`）已封装签名、验签与全部接口。
+
+    ## 签名规则
+
+    1. 取出全部请求参数，去掉 `sign`、`sign_type`、值为空字符串的参数，以及数组型参数（键名带 `[`）。`"0"`、`"0.00"`、单个空格都不是空值。
+    2. 按键名的字节序（ASCII）升序排列。
+    3. 以 `k=v` 形式用 `&` 连接，**值保持原样，不做 URL 编码**，得到待签名串。
+    4. MD5（V1）：`sign = md5(待签名串 + 商户密钥)`，32 位小写十六进制。网关对请求签名的大小写不敏感，但平台发出的签名始终是小写。
+    5. RSA（V2）：用**商户私钥**对待签名串做 SHA256withRSA（PKCS#1 v1.5），结果为标准 Base64。请求必须带 `timestamp`（Unix 秒），与服务器时间相差不得超过 300 秒。V2 写接口（下单、关单、退款、代付提交）防重放：同一签名在时间窗内只能使用一次，每次请求（含重试）都要重新取 `timestamp` 并重新签名。
+
+    平台在 V2 成功响应与 V2 通知里用**平台私钥**按同样的规则签名，商户用平台公钥验签。响应验签时只取顶层的字符串与数字字段
+    （数字取 JSON 里的原文），`null`、数组、对象、布尔不参与签名。
+
+    算法与接口路径是两回事：V1 接口也接受 `sign_type=RSA` 的请求（订单的通知随之用 V2 签名），V2 接口也接受
+    `sign_type=MD5` 的请求（通知用 V1 签名）。仅 RSA 的商户（商户中心设置）拒绝一切 MD5 请求，也不能使用 `/api.php`。
+
+    ## 请求格式
+
+    * 参数可用 `application/x-www-form-urlencoded`、`multipart/form-data` 或 `application/json`（JSON 对象，数字按原文、布尔转为 `1` / `0`，嵌套对象与数组被忽略）发送。
+    * POST 带了请求体参数时**只取请求体**，查询串里的参数被忽略（`/api.php` 的 `act` 等请求体里没有的参数例外，会从查询串补入）；请求体为空时取查询串。
+    * 请求体上限 1 MB。金额一律是以「元」为单位的字符串，最多两位小数（`"1"`、`"1.5"`、`"1.50"` 都合法，`"1.001"` 被拒绝）；平台返回的金额固定两位小数。
+    * 时间字段格式为 `YYYY-MM-DD HH:MM:SS`，时区 Asia/Shanghai。
+
+    ## 错误
+
+    除限速外，HTTP 状态码固定为 200，结果看 `code`：
+
+    | code | 含义 |
+    | --- | --- |
+    | `1` | V1 成功（`/mapi.php`、`/api.php` 除 `act=refund` 外） |
+    | `0` | V2 成功；`/api.php?act=refund` 成功 |
+    | `-1` | 业务失败：参数不合法、订单不存在、余额不足、商户不存在或已封禁、按商户限速等 |
+    | `-2` | 上游支付通道返回失败；`/api.php?act=refund` 时商户未开启退款接口 |
+    | `-3` | 签名或凭据错误：签名不对、缺少签名、时间戳不正确、不支持的签名类型、商户公钥未登记、`/api.php` 密钥错误；V2 写接口（`/api/pay/create`、`/api/pay/close`、`/api/pay/refund`、`/api/transfer/submit`）在时间窗内重复使用同一签名（`msg` 为「签名已被使用（重复的请求），请更新 timestamp 后重新签名」） |
+    | `-4` | 没有传入任何参数（含用 GET 访问只收 POST 的接口）；`/api/*` 下不存在的路径（`msg` 为 `No Route`）；`/api.php` 的 `act=order` 没有订单号 |
+    | `-5` | `/api.php` 的 `act` 缺失或不认识（`msg` 为 `No Act!`） |
+
+    `msg` 是可以直接展示的中文提示，但其文字可能调整，请不要用来做程序判断。内部错误统一提示「系统繁忙，请稍后再试」。
+
+    ## 限速
+
+    * 按客户端 IP 超限：HTTP **429**，响应头 `Retry-After: 60`。JSON 接口返回 `{"code":-1,"msg":"请求过于频繁，请稍后再试"}`；页面跳转接口返回同样提示的 HTML 页。`/api.php` 有单独、更严格的 IP 限额。
+    * 按商户超限（在验签通过之后计数）：HTTP 200，`code = -1`，`msg` 同上。
+    * 上限由平台在后台配置，0 表示不限。
+
+    ## 支付结果通知
+
+    见 `webhooks`。平台以 GET 请求访问下单时的 `notify_url`（参数拼在地址后面），商户验签成功后原样输出 `success`
+    （网关去掉首尾空白后不区分大小写地比较）。未成功时按「立即、1 分钟、9 分钟、40 分钟、1 小时」重试，共 5 次；
+    每次请求默认超时 10 秒，只读取响应体的前 4 KB，不跟随重定向到内网地址。同步跳转（`return_url`）带同样的参数，只用于展示，不能作为发货依据。
+  x-goepay-signature:
+    md5: md5(待签名串 + 商户密钥)，小写十六进制
+    rsa: SHA256withRSA(待签名串)，Base64；请求用商户私钥，响应与通知用平台私钥
+    content: 去掉 sign、sign_type、空值与数组型参数，按键名字节序升序，k=v 用 & 连接，值不做 URL 编码
+# 鉴权靠请求参数里的签名（见 info.description），不是 HTTP 层的认证方案，因此这里声明为「无 HTTP 认证」。
+security: []
+servers:
+  - url: https://pay.example.com
+    description: 示例地址，请替换为平台提供的接口根地址
+tags:
+  - name: V1 支付
+    description: MD5 签名的下单接口
+  - name: V1 查询
+    description: "`/api.php`：用 pid + 商户密钥直接鉴权（仅 RSA 的商户不可用）"
+  - name: V2 支付
+    description: RSA 签名的下单、查询、退款、关单
+  - name: V2 商户
+    description: 商户信息与订单列表
+  - name: V2 代付
+    description: 代付（转账）到支付宝、微信、QQ 钱包或银行卡；需平台与商户都开启代付
+
+paths:
+  /submit.php:
+    get:
+      tags: [V1 支付]
+      operationId: v1Submit
+      summary: 页面跳转支付（V1）
+      description: |
+        买家浏览器直接访问（GET 拼接地址或 POST 表单）。验签、建单后 302 到平台支付页；未传 `type` 时进入收银台由买家选择支付方式。
+        出错时返回一个中文提示页（HTTP 200）；完全没有 `pid` 时返回纯文本提示。
+      x-goepay-sign: { request: MD5, response: none }
+      parameters:
+        - $ref: '#/components/parameters/Q_pid'
+        - { name: type, in: query, schema: { $ref: '#/components/schemas/PayType' } }
+        - { name: out_trade_no, in: query, required: true, schema: { $ref: '#/components/schemas/OutTradeNo' } }
+        - { name: notify_url, in: query, required: true, schema: { $ref: '#/components/schemas/HttpURL' } }
+        - { name: return_url, in: query, required: true, schema: { $ref: '#/components/schemas/HttpURL' } }
+        - { name: name, in: query, required: true, schema: { $ref: '#/components/schemas/GoodsName' } }
+        - { name: money, in: query, required: true, schema: { $ref: '#/components/schemas/MoneyIn' } }
+        - { name: param, in: query, schema: { type: string, description: 业务扩展参数，支付后原样返回 } }
+        - { name: fee_mode, in: query, schema: { $ref: '#/components/schemas/FeeMode' } }
+        - { name: sign, in: query, required: true, schema: { type: string } }
+        - { name: sign_type, in: query, schema: { type: string, enum: [MD5, RSA], default: MD5 } }
+        - { name: timestamp, in: query, schema: { type: string }, description: 仅 sign_type=RSA 时必填 }
+      responses:
+        '302': { $ref: '#/components/responses/RedirectToPayPage' }
+        '200': { $ref: '#/components/responses/PageError' }
+        '429': { $ref: '#/components/responses/PageRateLimited' }
+    post:
+      tags: [V1 支付]
+      operationId: v1SubmitPost
+      summary: 页面跳转支付（V1，表单提交）
+      x-goepay-sign: { request: MD5, response: none }
+      requestBody:
+        $ref: '#/components/requestBodies/V1Submit'
+      responses:
+        '302': { $ref: '#/components/responses/RedirectToPayPage' }
+        '200': { $ref: '#/components/responses/PageError' }
+        '429': { $ref: '#/components/responses/PageRateLimited' }
+
+  /mapi.php:
+    post:
+      tags: [V1 支付]
+      operationId: v1Create
+      summary: API 接口支付（V1）
+      description: |
+        服务端下单。成功返回 `trade_no` 以及 `payurl`、`qrcode`、`urlscheme` 三者之一。
+        `device=jump` 时只返回 `payurl`（平台支付页）。通道需要网页授权或当前环境无法直接支付时，同样返回平台支付页地址。
+        同一商户重复提交同一 `out_trade_no`：订单未支付且参数一致时返回原订单；已支付、已关闭或参数不一致时返回 `code=-1`。
+        GET 访问返回 `{"code":-4,"msg":"未传入任何参数"}`。
+      x-goepay-sign: { request: MD5, response: none }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V1CreateRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V1CreateRequest' }
+      responses:
+        '200':
+          description: 成功（code=1）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/V1CreateResult'
+                  - $ref: '#/components/schemas/Error'
+              examples:
+                qrcode: { value: { code: 1, trade_no: '2026010112000012345', qrcode: 'https://qr.example.com/abc' } }
+                fail: { value: { code: -3, msg: MD5签名校验失败 } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api.php:
+    parameters:
+      - name: act
+        in: query
+        required: true
+        description: |
+          操作类型。也可以放在请求体里（请求体里没有的参数会从查询串补入）。
+          `query` 商户信息、`settle` 结算记录、`order` 单个订单、`orders` 订单列表、`refund` 退款（仅 POST）。
+        schema: { type: string, enum: [query, settle, order, orders, refund] }
+    get:
+      tags: [V1 查询]
+      operationId: v1ApiGet
+      summary: 商户信息 / 结算记录 / 订单查询（GET）
+      description: |
+        用 `pid` + 商户密钥（明文）鉴权，**不签名**。密钥会出现在访问日志里，建议改用 POST 并把 `key` 放在请求体中。
+        `act=refund` 必须用 POST。
+      x-goepay-sign: { request: none（pid + key 明文）, response: none }
+      parameters:
+        - $ref: '#/components/parameters/Q_pid'
+        - { name: key, in: query, required: true, schema: { type: string }, description: 商户密钥 }
+        - { name: trade_no, in: query, schema: { type: string }, description: act=order 时与 out_trade_no 二选一，都传时以 trade_no 为准 }
+        - { name: out_trade_no, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 10 }, description: act=settle / orders 每页条数，超过 50 按 50 }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 }, description: 传了 offset 时忽略 page }
+      responses:
+        '200': { $ref: '#/components/responses/V1ApiResult' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    post:
+      tags: [V1 查询]
+      operationId: v1ApiPost
+      summary: 商户信息 / 结算记录 / 订单查询 / 退款（POST）
+      description: |
+        `act=refund`：按 `trade_no` 或 `out_trade_no` 退款 `money` 元。成功时 **`code = 0`**。
+        V1 退款没有商户退款单号，不能安全重试；上游仍在处理时同样返回 `code = 0`，`msg` 为「退款已受理，正在处理中……」。
+        需要幂等保护请改用 `/api/pay/refund` 并带 `out_refund_no`。商户未开启退款接口时返回 `code = -2`。
+      x-goepay-sign: { request: none（pid + key 明文）, response: none }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V1ApiRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V1ApiRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/V1ApiResult' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/pay/submit:
+    get:
+      tags: [V2 支付]
+      operationId: v2Submit
+      summary: 页面跳转支付（V2）
+      description: 与 `/submit.php` 相同，默认签名算法为 RSA。签名带 `timestamp`，生成后请在 5 分钟内提交。
+      x-goepay-sign: { request: RSA, response: none }
+      parameters:
+        - $ref: '#/components/parameters/Q_pid'
+        - { name: type, in: query, schema: { $ref: '#/components/schemas/PayType' } }
+        - { name: out_trade_no, in: query, required: true, schema: { $ref: '#/components/schemas/OutTradeNo' } }
+        - { name: notify_url, in: query, required: true, schema: { $ref: '#/components/schemas/HttpURL' } }
+        - { name: return_url, in: query, required: true, schema: { $ref: '#/components/schemas/HttpURL' } }
+        - { name: name, in: query, required: true, schema: { $ref: '#/components/schemas/GoodsName' } }
+        - { name: money, in: query, required: true, schema: { $ref: '#/components/schemas/MoneyIn' } }
+        - { name: param, in: query, schema: { type: string } }
+        - { name: fee_mode, in: query, schema: { $ref: '#/components/schemas/FeeMode' } }
+        - { name: timestamp, in: query, required: true, schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: sign, in: query, required: true, schema: { type: string } }
+        - { name: sign_type, in: query, schema: { type: string, enum: [RSA, MD5], default: RSA } }
+      responses:
+        '302': { $ref: '#/components/responses/RedirectToPayPage' }
+        '200': { $ref: '#/components/responses/PageError' }
+        '429': { $ref: '#/components/responses/PageRateLimited' }
+    post:
+      tags: [V2 支付]
+      operationId: v2SubmitPost
+      summary: 页面跳转支付（V2，表单提交）
+      x-goepay-sign: { request: RSA, response: none }
+      requestBody:
+        $ref: '#/components/requestBodies/V2Submit'
+      responses:
+        '302': { $ref: '#/components/responses/RedirectToPayPage' }
+        '200': { $ref: '#/components/responses/PageError' }
+        '429': { $ref: '#/components/responses/PageRateLimited' }
+
+  /api/pay/create:
+    post:
+      tags: [V2 支付]
+      operationId: v2Create
+      summary: 统一下单
+      description: |
+        按 `method` 返回不同的 `pay_type` / `pay_info`：
+
+        | method | 说明 |
+        | --- | --- |
+        | `web` | 通用网页支付，按 `device` 返回跳转地址、二维码、HTML 表单等；需要网页授权或换环境时返回平台支付页（`pay_type=jump`） |
+        | `jump` | 只返回平台支付页地址（`pay_type=jump`） |
+        | `jsapi` | 返回 JSAPI 调起参数，必须传 `sub_openid`（微信另需 `sub_appid`） |
+        | `app` | 返回 APP 调起参数 |
+        | `scan` | 付款码支付，必须传 `auth_code`；可不传 `type`，按付款码前缀识别。成功时订单已支付，`pay_info` 为订单信息 |
+        | `applet` | 小程序支付，返回小程序跳转 scheme 等 |
+
+        `pay_type` 取值：`jump`、`html`、`qrcode`、`urlscheme`（`pay_info` 为地址 / HTML / 二维码内容）；
+        `jsapi`、`app`、`scan`（`pay_info` 为 JSON 字符串，`app` 也可能是地址）。
+        重复提交同一 `out_trade_no` 的处理同 `/mapi.php`。
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V2CreateRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V2CreateRequest' }
+      responses:
+        '200':
+          description: 成功（code=0，带平台签名）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/V2CreateResult'
+                  - $ref: '#/components/schemas/Error'
+              examples:
+                qrcode:
+                  value: { code: 0, trade_no: '2026010112000012345', pay_type: qrcode, pay_info: 'https://qr.example.com/abc', timestamp: '1767240000', sign_type: RSA, sign: 'Base64…' }
+                scan:
+                  value: { code: 0, trade_no: '2026010112000012346', pay_type: scan, pay_info: '{"type":"wxpay","trade_no":"2026010112000012346","api_trade_no":"4200000000202601010000000000","buyer":"oXyz","money":"1.00"}', timestamp: '1767240000', sign_type: RSA, sign: 'Base64…' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/pay/query:
+    post:
+      tags: [V2 支付]
+      operationId: v2Query
+      summary: 订单查询
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        $ref: '#/components/requestBodies/V2OrderRef'
+      responses:
+        '200':
+          description: 订单（code=0）或失败（订单不存在为 code=-1）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf: [{ $ref: '#/components/schemas/V2Signed' }, { $ref: '#/components/schemas/V2Order' }]
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/pay/refund:
+    post:
+      tags: [V2 支付]
+      operationId: v2Refund
+      summary: 订单退款
+      description: |
+        需要商户开启「退款接口」。`out_refund_no` 是幂等键：同一单号、同一订单、同一金额的重复请求返回同一笔退款；
+        同一单号换了金额或订单返回 `code=-1`（「商户退款单号已存在，但退款金额与本次请求不一致」等）。
+        用同一单号重试一笔已失败的退款返回 `code=-1`，需要换新的单号。
+        上游仍在处理时也返回 `code=0`，`msg` 为「退款已受理，正在处理中……」，结果用 `/api/pay/refundquery` 查询。
+        不传 `out_refund_no` 时每次请求都是一笔新退款。
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V2RefundRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V2RefundRequest' }
+      responses:
+        '200':
+          description: 退款已成功或已受理（code=0）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/V2RefundResult'
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/pay/refundquery:
+    post:
+      tags: [V2 支付]
+      operationId: v2RefundQuery
+      summary: 退款查询
+      description: "`status` 只有成功（1）与非成功（0）两个值：处理中与失败都是 0，用 `msg` 区分（「退款处理中」/「退款失败：原因」）。"
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V2RefundQueryRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V2RefundQueryRequest' }
+      responses:
+        '200':
+          description: 退款记录（code=0）或失败（不存在为 code=-1）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/V2RefundQueryResult'
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/pay/close:
+    post:
+      tags: [V2 支付]
+      operationId: v2Close
+      summary: 关闭订单
+      description: 只能关闭未支付的订单；部分支付通道不支持关单，此时返回失败。
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        $ref: '#/components/requestBodies/V2OrderRef'
+      responses:
+        '200':
+          description: 已关闭（code=0）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf:
+                      - $ref: '#/components/schemas/V2Signed'
+                      - type: object
+                        required: [msg]
+                        properties: { msg: { type: string, examples: [订单关闭成功] } }
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/merchant/info:
+    post:
+      tags: [V2 商户]
+      operationId: v2MerchantInfo
+      summary: 商户信息
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        $ref: '#/components/requestBodies/V2Empty'
+      responses:
+        '200':
+          description: 商户信息（code=0）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/V2MerchantInfo'
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/merchant/orders:
+    post:
+      tags: [V2 商户]
+      operationId: v2MerchantOrders
+      summary: 订单列表
+      description: 按创建时间倒序。`data` 是数组，不参与响应签名。
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V2OrdersRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V2OrdersRequest' }
+      responses:
+        '200':
+          description: 订单列表（code=0）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf:
+                      - $ref: '#/components/schemas/V2Signed'
+                      - type: object
+                        required: [data]
+                        properties:
+                          data: { type: array, items: { $ref: '#/components/schemas/V2Order' } }
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/transfer/submit:
+    post:
+      tags: [V2 代付]
+      operationId: v2TransferSubmit
+      summary: 发起代付
+      description: |
+        先从商户余额扣除「金额 + 手续费」，失败时退回。`out_biz_no` 是幂等键，建议总是传。
+        成功受理时 `code=0`：`status=1` 已到账，`status=0` 处理中（**不是失败**，用 `/api/transfer/query` 跟进）；
+        明确失败时返回 `code=-1`，`msg` 为「转账失败：原因」。
+        需要平台开启代付并为商户开启代付接口，否则返回 `code=-1`。金额下限、上限与手续费由平台配置。
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V2TransferRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V2TransferRequest' }
+      responses:
+        '200':
+          description: 已受理（code=0）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/V2TransferResult'
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/transfer/query:
+    post:
+      tags: [V2 代付]
+      operationId: v2TransferQuery
+      summary: 代付查询
+      description: 失败的代付同样返回 `code=0`，`status=2`，并带 `errmsg`。
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/V2TransferQueryRequest' }
+          application/json:
+            schema: { $ref: '#/components/schemas/V2TransferQueryRequest' }
+      responses:
+        '200':
+          description: 代付记录（code=0）或失败（不存在为 code=-1）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf:
+                      - $ref: '#/components/schemas/V2TransferResult'
+                      - type: object
+                        properties:
+                          errmsg: { type: string, description: 仅失败时返回 }
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/transfer/balance:
+    post:
+      tags: [V2 代付]
+      operationId: v2TransferBalance
+      summary: 可用于代付的余额
+      x-goepay-sign: { request: RSA, response: RSA }
+      requestBody:
+        $ref: '#/components/requestBodies/V2Empty'
+      responses:
+        '200':
+          description: 余额（code=0）或失败
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf:
+                      - $ref: '#/components/schemas/V2Signed'
+                      - type: object
+                        required: [available_money, transfer_rate]
+                        properties:
+                          available_money: { $ref: '#/components/schemas/MoneyOut' }
+                          transfer_rate: { type: string, description: 代付手续费率（百分比，如 "1.00" 表示 1%）, examples: ['1.00'] }
+                  - $ref: '#/components/schemas/Error'
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+webhooks:
+  paymentNotifyV1:
+    get:
+      summary: 支付结果通知（V1，MD5 签名）
+      description: |
+        订单由 MD5 签名的请求创建时使用。平台 GET 访问下单时的 `notify_url`，参数拼在地址后面（地址已带查询串时用 `&` 连接）。
+        同步跳转 `return_url` 携带同样的参数。验签：去掉 `sign`、`sign_type` 后按签名规则计算 `md5(待签名串 + 商户密钥)`。
+        请把收到的**全部**参数参与验签——平台今后可能增加字段。`notify_url` 自带的查询参数不在签名范围内，验签前需剔除，建议不要在通知地址里带参数。
+      operationId: paymentNotifyV1
+      x-goepay-sign: { request: MD5（商户密钥）, response: none }
+      parameters:
+        - { name: pid, in: query, required: true, schema: { type: string, pattern: '^[0-9]+$' } }
+        - { name: trade_no, in: query, required: true, schema: { type: string }, description: 平台订单号 }
+        - { name: out_trade_no, in: query, required: true, schema: { type: string } }
+        - { name: type, in: query, required: true, schema: { $ref: '#/components/schemas/PayType' } }
+        - { name: name, in: query, required: true, schema: { type: string }, description: 商品名称（超过 127 字节时为截断后的值） }
+        - { name: money, in: query, required: true, schema: { $ref: '#/components/schemas/MoneyOut' }, description: 订单金额，固定两位小数 }
+        - { name: trade_status, in: query, required: true, schema: { type: string, const: TRADE_SUCCESS } }
+        - { name: param, in: query, schema: { type: string }, description: 下单时的业务扩展参数，非空才有 }
+        - { name: sign, in: query, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: sign_type, in: query, required: true, schema: { type: string, const: MD5 } }
+      responses:
+        '200': { $ref: '#/components/responses/NotifyAck' }
+  paymentNotifyV2:
+    get:
+      summary: 支付结果通知（V2，RSA 签名）
+      description: |
+        订单由 RSA 签名的请求创建时使用。字段在 V1 基础上增加 `api_trade_no`、`buyer`、`addtime`、`endtime`、`timestamp`，
+        签名为平台私钥的 SHA256withRSA，用平台公钥验签。Base64 签名里的 `+` 若被解析成空格，请还原后再验签（官方 SDK 已处理）。
+      operationId: paymentNotifyV2
+      x-goepay-sign: { request: RSA（平台私钥）, response: none }
+      parameters:
+        - { name: pid, in: query, required: true, schema: { type: string, pattern: '^[0-9]+$' } }
+        - { name: trade_no, in: query, required: true, schema: { type: string } }
+        - { name: out_trade_no, in: query, required: true, schema: { type: string } }
+        - { name: api_trade_no, in: query, schema: { type: string }, description: 上游支付机构的交易号，非空才有 }
+        - { name: type, in: query, required: true, schema: { $ref: '#/components/schemas/PayType' } }
+        - { name: name, in: query, required: true, schema: { type: string } }
+        - { name: money, in: query, required: true, schema: { $ref: '#/components/schemas/MoneyOut' } }
+        - { name: trade_status, in: query, required: true, schema: { type: string, const: TRADE_SUCCESS } }
+        - { name: param, in: query, schema: { type: string } }
+        - { name: buyer, in: query, schema: { type: string }, description: 付款用户标识（如 openid），非空才有 }
+        - { name: addtime, in: query, required: true, schema: { $ref: '#/components/schemas/DateTime' }, description: 订单创建时间 }
+        - { name: endtime, in: query, schema: { $ref: '#/components/schemas/DateTime' }, description: 支付完成时间 }
+        - { name: timestamp, in: query, required: true, schema: { $ref: '#/components/schemas/Timestamp' }, description: 本次通知的生成时间 }
+        - { name: sign, in: query, required: true, schema: { type: string } }
+        - { name: sign_type, in: query, required: true, schema: { type: string, const: RSA } }
+      responses:
+        '200': { $ref: '#/components/responses/NotifyAck' }
+
+components:
+  parameters:
+    Q_pid:
+      name: pid
+      in: query
+      required: true
+      description: 商户 ID
+      schema: { type: string, pattern: '^[0-9]+$', examples: ['1000'] }
+
+  requestBodies:
+    V1Submit:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema: { $ref: '#/components/schemas/V1SubmitRequest' }
+    V2Submit:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema: { $ref: '#/components/schemas/V2SubmitRequest' }
+    V2OrderRef:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema: { $ref: '#/components/schemas/V2OrderRefRequest' }
+        application/json:
+          schema: { $ref: '#/components/schemas/V2OrderRefRequest' }
+    V2Empty:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema: { $ref: '#/components/schemas/V2Auth' }
+        application/json:
+          schema: { $ref: '#/components/schemas/V2Auth' }
+
+  responses:
+    RedirectToPayPage:
+      description: 已建单，跳转到平台支付页（或收银台）
+      headers:
+        Location: { schema: { type: string, format: uri } }
+    PageError:
+      description: 参数或签名错误时的中文提示页；没有 `pid` 时为纯文本提示
+      content:
+        text/html: { schema: { type: string } }
+        text/plain: { schema: { type: string } }
+    PageRateLimited:
+      description: 按 IP 限速，返回提示页
+      headers:
+        Retry-After: { schema: { type: integer, examples: [60] } }
+      content:
+        text/html: { schema: { type: string } }
+    RateLimited:
+      description: 按 IP 限速
+      headers:
+        Retry-After: { schema: { type: integer, examples: [60] } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: -1, msg: 请求过于频繁，请稍后再试 }
+    V1ApiResult:
+      description: 按 act 不同返回不同形状（query / settle / order / orders / refund 依次对应下面前五种）；失败为 Error
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/V1MerchantInfo'
+              - $ref: '#/components/schemas/V1SettleList'
+              - $ref: '#/components/schemas/V1OrderResult'
+              - $ref: '#/components/schemas/V1OrderList'
+              - $ref: '#/components/schemas/V1RefundResult'
+              - $ref: '#/components/schemas/Error'
+    NotifyAck:
+      description: 处理成功时输出 `success`（去掉首尾空白后须以 success 开头，不区分大小写；否则触发重试）
+      content:
+        text/plain:
+          schema: { type: string, const: success }
+
+  schemas:
+    # ---------------------------------------------------------------- 基本类型
+    MoneyIn:
+      type: string
+      description: 金额（元），最多两位小数，大于 0
+      pattern: '^[0-9]+(\.[0-9]{1,2})?$'
+      examples: ['1.00']
+    MoneyOut:
+      type: string
+      description: 金额（元），固定两位小数
+      pattern: '^-?[0-9]+\.[0-9]{2}$'
+      examples: ['1.00']
+    DateTime:
+      type: string
+      description: YYYY-MM-DD HH:MM:SS（Asia/Shanghai）
+      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$'
+      examples: ['2026-01-01 12:00:00']
+    NullableDateTime:
+      type: [string, 'null']
+      description: YYYY-MM-DD HH:MM:SS（Asia/Shanghai），没有时为 null
+      examples: ['2026-01-01 12:00:05']
+    Timestamp:
+      type: string
+      description: Unix 时间戳（秒）。请求里与服务器时间相差不得超过 300 秒
+      pattern: '^[0-9]+$'
+      examples: ['1767240000']
+    PayType:
+      type: string
+      description: 支付方式调用值（以平台后台启用的为准），如 alipay、wxpay、qqpay、bank
+      examples: [alipay]
+    OutTradeNo:
+      type: string
+      description: 商户订单号，同一商户内唯一
+      pattern: '^[a-zA-Z0-9._\-|]+$'
+      maxLength: 64
+      examples: ['ORDER20260101120000001']
+    HttpURL:
+      type: string
+      format: uri
+      description: http:// 或 https:// 开头的地址
+      examples: ['https://shop.example.com/pay/notify']
+    GoodsName:
+      type: string
+      description: 商品名称，超过 127 字节自动截断（不截断 UTF-8 字符）
+      examples: [VIP会员]
+    FeeMode:
+      type: string
+      enum: ['0', '1']
+      description: 手续费承担方：0 商户承担、1 买家承担；不传按商户设置
+    Device:
+      type: string
+      enum: [pc, mobile, qq, wechat, alipay, douyin]
+      default: pc
+      description: 买家设备。douyin 按手机浏览器处理，其它未知值按 pc 处理
+    OrderStatus:
+      type: integer
+      enum: [0, 1, 2, 3]
+      description: 0 未支付、1 已支付、2 已退款（含部分退款）、3 已冻结
+    TransferType:
+      type: string
+      enum: [alipay, wxpay, qqpay, bank]
+    TransferStatus:
+      type: integer
+      enum: [0, 1, 2]
+      description: 0 处理中、1 成功、2 失败
+    SettleType:
+      type: integer
+      enum: [1, 2, 3, 4]
+      description: 1 支付宝、2 微信、3 QQ 钱包、4 银行卡
+
+    Error:
+      type: object
+      required: [code, msg]
+      properties:
+        code: { type: integer, maximum: -1, description: 负数错误码，见文档开头的错误码表, examples: [-1] }
+        msg: { type: string, description: 可展示的中文提示 }
+
+    # ---------------------------------------------------------------- 签名字段
+    V1Sign:
+      type: object
+      required: [pid, sign]
+      properties:
+        pid: { type: string, pattern: '^[0-9]+$', description: 商户 ID }
+        sign: { type: string, description: MD5 签名（sign_type=RSA 时为 RSA 签名） }
+        sign_type: { type: string, enum: [MD5, RSA], default: MD5 }
+        timestamp: { $ref: '#/components/schemas/Timestamp', description: 仅 sign_type=RSA 时必填 }
+    V2Auth:
+      type: object
+      required: [pid, timestamp, sign]
+      properties:
+        pid: { type: string, pattern: '^[0-9]+$', description: 商户 ID }
+        timestamp: { $ref: '#/components/schemas/Timestamp' }
+        sign: { type: string, description: 商户私钥的 SHA256withRSA 签名（Base64） }
+        sign_type: { type: string, enum: [RSA, MD5], default: RSA, description: 用 MD5 时 sign 为 MD5 签名、timestamp 可省略 }
+    V2Signed:
+      type: object
+      description: V2 成功响应的公共字段。平台私钥签名，覆盖顶层的字符串与数字字段
+      required: [code, timestamp, sign_type, sign]
+      properties:
+        code: { type: integer, const: 0 }
+        timestamp: { $ref: '#/components/schemas/Timestamp' }
+        sign_type: { type: string, const: RSA }
+        sign: { type: string }
+
+    # ---------------------------------------------------------------- 下单
+    OrderFields:
+      type: object
+      required: [out_trade_no, notify_url, name, money]
+      properties:
+        type: { $ref: '#/components/schemas/PayType' }
+        out_trade_no: { $ref: '#/components/schemas/OutTradeNo' }
+        notify_url: { $ref: '#/components/schemas/HttpURL' }
+        return_url: { $ref: '#/components/schemas/HttpURL' }
+        name: { $ref: '#/components/schemas/GoodsName' }
+        money: { $ref: '#/components/schemas/MoneyIn' }
+        param: { type: string, description: 业务扩展参数，支付后在通知里原样返回 }
+        fee_mode: { $ref: '#/components/schemas/FeeMode' }
+    V1SubmitRequest:
+      description: 未传 type 时进入收银台
+      allOf:
+        - $ref: '#/components/schemas/V1Sign'
+        - $ref: '#/components/schemas/OrderFields'
+        - required: [return_url]
+    V2SubmitRequest:
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - $ref: '#/components/schemas/OrderFields'
+        - required: [return_url]
+    V1CreateRequest:
+      allOf:
+        - $ref: '#/components/schemas/V1Sign'
+        - $ref: '#/components/schemas/OrderFields'
+        - type: object
+          required: [type, clientip]
+          properties:
+            clientip: { type: string, description: 买家 IP（IPv4 或 IPv6）, examples: ['203.0.113.8'] }
+            device:
+              type: string
+              enum: [pc, mobile, qq, wechat, alipay, douyin, jump]
+              default: pc
+              description: 买家设备；jump 表示只要平台支付页地址
+    V1CreateResult:
+      type: object
+      description: payurl、qrcode、urlscheme 三者只有一个
+      required: [code, trade_no]
+      properties:
+        code: { type: integer, const: 1 }
+        trade_no: { type: string, description: 平台订单号 }
+        payurl: { type: string, description: 跳转地址 }
+        qrcode: { type: string, description: 二维码内容 }
+        urlscheme: { type: string, description: 小程序跳转 scheme }
+    V2CreateRequest:
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - $ref: '#/components/schemas/OrderFields'
+        - type: object
+          required: [method, clientip]
+          properties:
+            method: { type: string, enum: [web, jump, jsapi, app, scan, applet] }
+            device: { $ref: '#/components/schemas/Device' }
+            clientip: { type: string, description: 买家 IP（IPv4 或 IPv6） }
+            auth_code: { type: string, description: 付款码（method=scan 必填；此时 type 可省略，按前缀识别） }
+            sub_openid: { type: string, description: 用户标识（method=jsapi 必填） }
+            sub_appid: { type: string, description: 公众号 / 小程序 AppID（微信 JSAPI） }
+            is_applet: { type: string, enum: ['0', '1'], description: 1 表示小程序内 JSAPI }
+    V2CreateResult:
+      allOf:
+        - $ref: '#/components/schemas/V2Signed'
+        - type: object
+          required: [trade_no, pay_type, pay_info]
+          properties:
+            trade_no: { type: string }
+            pay_type: { type: string, enum: [jump, html, qrcode, urlscheme, jsapi, app, scan] }
+            pay_info: { type: string, description: 跳转地址、HTML、二维码内容，或调起参数的 JSON 字符串 }
+
+    # ---------------------------------------------------------------- V2 查询 / 退款
+    V2OrderRefRequest:
+      description: trade_no 与 out_trade_no 二选一
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - type: object
+          properties:
+            trade_no: { type: string }
+            out_trade_no: { type: string }
+    V2Order:
+      type: object
+      required: [trade_no, out_trade_no, type, status, pid, addtime, name, money, buyer, clientip]
+      properties:
+        trade_no: { type: string }
+        out_trade_no: { type: string }
+        api_trade_no: { type: [string, 'null'], description: 上游交易号 }
+        type: { $ref: '#/components/schemas/PayType' }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        pid: { type: integer }
+        addtime: { $ref: '#/components/schemas/DateTime' }
+        endtime: { $ref: '#/components/schemas/NullableDateTime' }
+        name: { type: string }
+        money: { $ref: '#/components/schemas/MoneyOut' }
+        refundmoney: { $ref: '#/components/schemas/MoneyOut', description: 已退款金额，仅部分退款时返回 }
+        param: { type: [string, 'null'] }
+        buyer: { type: string }
+        clientip: { type: string }
+    V2RefundRequest:
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - type: object
+          required: [money]
+          description: trade_no 与 out_trade_no 二选一
+          properties:
+            trade_no: { type: string }
+            out_trade_no: { type: string }
+            money: { $ref: '#/components/schemas/MoneyIn' }
+            out_refund_no: { type: string, maxLength: 64, description: 商户退款单号（幂等键），强烈建议传 }
+    V2RefundResult:
+      allOf:
+        - $ref: '#/components/schemas/V2Signed'
+        - type: object
+          required: [msg, refund_no, trade_no, money, reducemoney]
+          properties:
+            msg: { type: string, examples: ['退款成功！退款金额¥1.00'] }
+            refund_no: { type: string, description: 平台退款单号 }
+            out_refund_no: { type: string, description: 未传时为空串（空串不参与签名） }
+            trade_no: { type: string }
+            money: { $ref: '#/components/schemas/MoneyOut' }
+            reducemoney: { $ref: '#/components/schemas/MoneyOut', description: 从商户余额扣减的金额 }
+    V2RefundQueryRequest:
+      description: refund_no 与 out_refund_no 二选一
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - type: object
+          properties:
+            refund_no: { type: string }
+            out_refund_no: { type: string }
+    V2RefundQueryResult:
+      allOf:
+        - $ref: '#/components/schemas/V2Signed'
+        - type: object
+          required: [msg, refund_no, trade_no, money, reducemoney, status, addtime]
+          properties:
+            msg: { type: string, examples: [退款成功, 退款处理中, '退款失败：原因'] }
+            refund_no: { type: string }
+            out_refund_no: { type: string }
+            trade_no: { type: string }
+            out_trade_no: { type: string }
+            money: { $ref: '#/components/schemas/MoneyOut' }
+            reducemoney: { $ref: '#/components/schemas/MoneyOut' }
+            status: { type: integer, enum: [0, 1], description: 1 成功；0 处理中或失败（看 msg） }
+            addtime: { $ref: '#/components/schemas/DateTime' }
+
+    # ---------------------------------------------------------------- V2 商户
+    V2MerchantInfo:
+      allOf:
+        - $ref: '#/components/schemas/V2Signed'
+        - type: object
+          required: [pid, status, pay_status, settle_status, money, settle_type, order_num, order_num_today, order_num_lastday, order_money_today, order_money_lastday]
+          properties:
+            pid: { type: integer }
+            status: { type: integer, enum: [0, 1, 2], description: 0 封禁、1 正常、2 待审核 }
+            pay_status: { type: integer, enum: [0, 1] }
+            settle_status: { type: integer, enum: [0, 1] }
+            money: { $ref: '#/components/schemas/MoneyOut', description: 商户余额（可能为负） }
+            settle_type: { $ref: '#/components/schemas/SettleType' }
+            settle_account: { type: string }
+            settle_name: { type: string }
+            order_num: { type: integer, description: 订单总数 }
+            order_num_today: { type: integer, description: 今日已支付订单数 }
+            order_num_lastday: { type: integer, description: 昨日已支付订单数 }
+            order_money_today: { $ref: '#/components/schemas/MoneyOut', description: 今日收入 }
+            order_money_lastday: { $ref: '#/components/schemas/MoneyOut', description: 昨日收入 }
+    V2OrdersRequest:
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - type: object
+          properties:
+            offset: { type: integer, minimum: 0, default: 0 }
+            limit: { type: integer, minimum: 1, maximum: 50, default: 10, description: 超过 50 按 50 }
+            page: { type: integer, minimum: 1, description: 未传 offset 时可用页码 }
+            status: { $ref: '#/components/schemas/OrderStatus' }
+
+    # ---------------------------------------------------------------- V2 代付
+    V2TransferRequest:
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - type: object
+          required: [type, account, money]
+          properties:
+            type: { $ref: '#/components/schemas/TransferType' }
+            account: { type: string, description: 收款账号（支付宝账号、openid、银行卡号等） }
+            name: { type: string, description: 收款人姓名（部分方式必填） }
+            money: { $ref: '#/components/schemas/MoneyIn' }
+            out_biz_no: { $ref: '#/components/schemas/OutTradeNo', description: 商户转账单号（幂等键） }
+            remark: { type: string, maxLength: 32, description: 转账备注，最多 32 个字 }
+    V2TransferQueryRequest:
+      description: biz_no 与 out_biz_no 二选一
+      allOf:
+        - $ref: '#/components/schemas/V2Auth'
+        - type: object
+          properties:
+            biz_no: { type: string }
+            out_biz_no: { type: string }
+    V2TransferResult:
+      allOf:
+        - $ref: '#/components/schemas/V2Signed'
+        - type: object
+          required: [msg, biz_no, status, amount, cost_money]
+          properties:
+            msg: { type: string, examples: ['转账成功！', 转账处理中] }
+            biz_no: { type: string, description: 平台转账单号 }
+            out_biz_no: { type: string }
+            orderid: { type: [string, 'null'], description: 上游转账单号 }
+            status: { $ref: '#/components/schemas/TransferStatus' }
+            amount: { $ref: '#/components/schemas/MoneyOut' }
+            cost_money: { $ref: '#/components/schemas/MoneyOut', description: 实际扣除的金额（含手续费） }
+            paydate: { $ref: '#/components/schemas/NullableDateTime', description: 到账时间 }
+            remark: { type: string }
+
+    # ---------------------------------------------------------------- V1 /api.php
+    V1ApiRequest:
+      type: object
+      required: [pid, key]
+      properties:
+        act: { type: string, enum: [query, settle, order, orders, refund] }
+        pid: { type: string, pattern: '^[0-9]+$' }
+        key: { type: string, description: 商户密钥 }
+        trade_no: { type: string, description: act=order / refund 时与 out_trade_no 二选一，都传时以 trade_no 为准 }
+        out_trade_no: { type: string }
+        money: { $ref: '#/components/schemas/MoneyIn', description: act=refund 必填 }
+        limit: { type: integer, minimum: 1, maximum: 50, default: 10 }
+        page: { type: integer, minimum: 1 }
+        offset: { type: integer, minimum: 0 }
+    V1MerchantInfo:
+      type: object
+      description: act=query
+      required: [code, pid, key, active, money, type, account, username, orders, orders_today, orders_lastday]
+      properties:
+        code: { type: integer, const: 1 }
+        pid: { type: integer }
+        key: { type: string, description: 回显调用方提交的密钥 }
+        active: { type: integer, enum: [0, 1], description: 1 正常，0 非正常 }
+        money: { $ref: '#/components/schemas/MoneyOut' }
+        type: { $ref: '#/components/schemas/SettleType' }
+        account: { type: string }
+        username: { type: string }
+        orders: { type: integer, description: 订单总数 }
+        orders_today: { type: integer, description: 今日已支付订单数 }
+        orders_lastday: { type: integer, description: 昨日已支付订单数 }
+    V1SettleList:
+      type: object
+      description: act=settle。没有任何结算记录时返回 {"code":-1,"msg":"查询结算记录失败！"}
+      required: [code, msg, data]
+      properties:
+        code: { type: integer, const: 1 }
+        msg: { type: string }
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer }
+              pid: { type: integer }
+              batch: { type: [string, 'null'] }
+              type: { $ref: '#/components/schemas/SettleType' }
+              account: { type: string }
+              username: { type: string }
+              money: { $ref: '#/components/schemas/MoneyOut' }
+              realmoney: { $ref: '#/components/schemas/MoneyOut', description: 实际到账 }
+              addtime: { $ref: '#/components/schemas/DateTime' }
+              endtime: { $ref: '#/components/schemas/NullableDateTime' }
+              status: { type: integer, enum: [0, 1, 2, 3], description: 0 待结算、1 已完成、2 处理中、3 已驳回 }
+              result: { type: [string, 'null'] }
+    V1OrderRow:
+      type: object
+      required: [trade_no, out_trade_no, type, pid, addtime, name, money, buyer, status]
+      properties:
+        trade_no: { type: string }
+        out_trade_no: { type: string }
+        type: { $ref: '#/components/schemas/PayType' }
+        pid: { type: integer }
+        addtime: { $ref: '#/components/schemas/DateTime' }
+        endtime: { $ref: '#/components/schemas/NullableDateTime' }
+        name: { type: string }
+        money: { $ref: '#/components/schemas/MoneyOut' }
+        param: { type: [string, 'null'] }
+        buyer: { type: string }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+    V1OrderResult:
+      description: act=order。订单不存在为 {"code":-1,"msg":"订单号不存在"}，两个单号都没传为 code=-4
+      allOf:
+        - $ref: '#/components/schemas/V1OrderRow'
+        - type: object
+          required: [code, msg]
+          properties:
+            code: { type: integer, const: 1 }
+            msg: { type: string, const: succ }
+            api_trade_no: { type: [string, 'null'] }
+            bill_trade_no: { type: 'null', description: 兼容字段，恒为 null }
+            payurl: { type: 'null', description: 兼容字段，恒为 null }
+    V1OrderList:
+      type: object
+      description: act=orders，按创建时间倒序
+      required: [code, msg, count, data]
+      properties:
+        code: { type: integer, const: 1 }
+        msg: { type: string }
+        count: { type: integer, description: 本页条数 }
+        data: { type: array, items: { $ref: '#/components/schemas/V1OrderRow' } }
+    V1RefundResult:
+      type: object
+      description: act=refund，成功码为 0
+      required: [code, msg]
+      properties:
+        code: { type: integer, const: 0 }
+        msg: { type: string, examples: ['退款成功！退款金额¥1.00', '退款已受理，正在处理中，退款金额¥1.00'] }

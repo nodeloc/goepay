@@ -1,0 +1,113 @@
+// Package alipay 实现支付宝官方通道（OpenAPI，RSA2 密钥/证书两种加签方式）。
+//
+// 只使用标准库实现请求构造、签名、验签与证书序列号算法。
+// 插件无状态，每次调用从 *channel.Channel 解析密钥，不做任何缓存。
+//
+// 文件组织（各通道插件保持一致，便于对照着新增通道）：
+//
+//	plugin.go       插件结构体、New、Info（参数表单与子产品定义）
+//	client.go       通道参数解析、签名/验签、与上游的 HTTP 往来
+//	cert.go         证书模式的序列号算法（本通道特有）
+//	submit.go       Submit：按 Method × Device × 子产品选择支付场景
+//	notify.go       Notify / Return：异步通知与同步跳转的验签解析
+//	query.go        Query / Close
+//	refund.go       Refund / RefundQuery
+//	transfer.go     Transfer / TransferQuery / Balance
+//	profitshare.go  分账：接收方绑定 / 分账 / 查询 / 回退 / 完结
+//	complaint.go    交易投诉：列表 / 回复 / 提交处理结果
+//
+// 退款 / 代付的返回约定（三个通道插件一致）：
+//   - (Result{Status: Success|Processing|Failed}, nil)：上游给出了明确结论；
+//   - (nil, *channel.Error)：请求未发出（参数/配置问题），可直接按失败处理；
+//   - (nil, 其它 error)：网络超时、验签失败、上游系统异常等，**结果未知**，
+//     调用方应保持「处理中」，用原单号查询或重试，不能当作失败。
+package alipay
+
+import (
+	"context"
+	"time"
+
+	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/channel/chutil"
+)
+
+// 子产品（Channel.AppTypes）取值，沿用易支付的编号，便于导入既有通道配置。
+const (
+	appPC    = "1" // 电脑网站支付
+	appWAP   = "2" // 手机网站支付
+	appQR    = "3" // 当面付扫码
+	appAPP   = "6" // APP 支付
+	appJSAPI = "7" // JSAPI 支付
+)
+
+// Plugin 是支付宝官方通道插件。
+type Plugin struct {
+	deps channel.Deps
+
+	// 付款码支付遇到「等待买家输入密码」时的轮询参数：先等 2s，再每 3s 查一次，共 6 次。
+	scanFirstWait time.Duration
+	scanInterval  time.Duration
+	scanAttempts  int
+	sleep         func(ctx context.Context, d time.Duration) error
+}
+
+// New 创建插件。
+func New(deps channel.Deps) *Plugin {
+	return &Plugin{
+		deps:          deps.WithDefaults(),
+		scanFirstWait: 2 * time.Second,
+		scanInterval:  3 * time.Second,
+		scanAttempts:  6,
+		sleep:         chutil.Sleep,
+	}
+}
+
+// 编译期确认实现了全部约定的可选能力。
+var (
+	_ channel.Plugin        = (*Plugin)(nil)
+	_ channel.Returner      = (*Plugin)(nil)
+	_ channel.Querier       = (*Plugin)(nil)
+	_ channel.Closer        = (*Plugin)(nil)
+	_ channel.Refunder      = (*Plugin)(nil)
+	_ channel.RefundQuerier = (*Plugin)(nil)
+	_ channel.Transferer    = (*Plugin)(nil)
+	_ channel.ProfitSharer  = (*Plugin)(nil)
+	_ channel.Complainer    = (*Plugin)(nil)
+)
+
+// Info 返回插件描述。
+func (p *Plugin) Info() channel.Info {
+	return channel.Info{
+		Name:       "alipay",
+		Title:      "支付宝官方支付",
+		PayTypes:   []string{"alipay"},
+		TransTypes: []string{"alipay", "bank"},
+		Inputs: []channel.Input{
+			{Key: "sign_type", Sub: true, Label: "接口加签方式", Type: channel.InputRadio, Required: true, Default: "0",
+				Options: []channel.Option{{Value: "0", Label: "RSA2密钥"}, {Value: "1", Label: "RSA2证书"}}},
+			{Key: "appid", Sub: true, Label: "应用APPID", Type: channel.InputText, Required: true},
+			{Key: "appsecret", Sub: true, Label: "应用私钥", Type: channel.InputTextarea, Required: true, Secret: true,
+				Note: "PKCS#1 或 PKCS#8 均可，带不带 PEM 头尾、换行均可"},
+			{Key: "appkey", Sub: true, Label: "支付宝公钥", Type: channel.InputTextarea, Required: true, ShowIf: "sign_type=0",
+				Note: "注意是「支付宝公钥」而不是应用公钥；填错可以发起支付但无法验签回调"},
+			{Key: "app_cert", Sub: true, Label: "应用公钥证书", Type: channel.InputTextarea, Required: true, ShowIf: "sign_type=1",
+				Note: "粘贴 appCertPublicKey_*.crt 的全部内容"},
+			{Key: "alipay_cert", Sub: true, Label: "支付宝公钥证书", Type: channel.InputTextarea, Required: true, ShowIf: "sign_type=1",
+				Note: "粘贴 alipayCertPublicKey_RSA2.crt 的全部内容"},
+			{Key: "root_cert", Sub: true, Label: "支付宝根证书", Type: channel.InputTextarea, Required: true, ShowIf: "sign_type=1",
+				Note: "粘贴 alipayRootCert.crt 的全部内容"},
+			{Key: "appmchid", Sub: true, Label: "卖家支付宝用户ID", Type: channel.InputText,
+				Note: "2088 开头，可留空（默认为商户签约账号）；查询账户余额时必填"},
+			{Key: "gateway_url", Label: "网关地址", Type: channel.InputText,
+				Note: "可留空，默认 " + defaultGateway + "；沙箱环境填沙箱网关"},
+		},
+		AppTypes: []channel.Option{
+			{Value: appPC, Label: "电脑网站支付"},
+			{Value: appWAP, Label: "手机网站支付"},
+			{Value: appQR, Label: "当面付扫码"},
+			{Value: appAPP, Label: "APP支付"},
+			{Value: appJSAPI, Label: "JSAPI支付"},
+		},
+		Note: "选择可用的接口，只能选择已经签约的产品，否则会无法支付！转账到支付宝/银行卡要求使用「RSA2证书」加签方式。",
+	}
+}

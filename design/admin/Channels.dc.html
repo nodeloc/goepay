@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>支付通道</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 1120px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></symbol>
+<symbol id="i-xc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M9 9l6 6M15 9l-6 6"></path></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path></symbol>
+<symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 14h6l-1 7 8-11h-6z"></path></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="channels" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="channels" crumb1="支付接口" crumb2="支付通道" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-direction: column; gap: 16px">
+
+<div class="pa-alert pa-alert--danger"><svg class="pa-icon" aria-hidden="true"><use href="#i-xc"></use></svg><div class="pa-alert-body"><p class="pa-alert-title">通道异常：微信 H5 #6 已自动暂停</p><p>20:12 起连续 12 笔返回“签名错误”，新订单已切换到微信官方 JSAPI #2。更新商户证书后点“测试”，通过即可重新启用。</p></div><button class="pa-btn pa-btn--sm">查看日志</button></div>
+
+<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600">全部通道 <span style="color: var(--ink-muted); font-weight: 400">6</span></h2>
+<div class="pa-segmented" role="group" aria-label="支付方式"><button aria-pressed="true">全部</button><button aria-pressed="false">支付宝</button><button aria-pressed="false">微信支付</button><button aria-pressed="false">QQ钱包</button><button aria-pressed="false">银行卡</button></div>
+<button class="pa-btn pa-btn--primary" style="margin-left: auto"><svg class="pa-icon" aria-hidden="true"><use href="#i-plus"></use></svg>添加通道</button>
+</div>
+
+<section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px">
+<sc-for list="{{channels}}" as="c" hint-placeholder-count="6">
+<article class="pa-card" style="gap: 16px">
+<div style="display: flex; align-items: center; gap: 10px">
+<span class="{{c.markClass}}" style="width: 28px; height: 28px; font-size: 14px; border-radius: var(--radius-sm)">{{c.mark}}</span>
+<div style="display: flex; flex-direction: column; min-width: 0"><span style="font-size: 15px; font-weight: 600">{{c.name}}</span><span class="pa-mono" style="font-size: 12px; color: var(--ink-muted)">{{c.plugin}} · 通道 #{{c.id}}</span></div>
+<span class="{{c.tagClass}}" style="margin-left: auto">{{c.status}}</span>
+<label class="pa-switch"><input type="checkbox" role="switch" checked="{{c.on}}" aria-label="启用通道"></label>
+</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; font-variant-numeric: tabular-nums">
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: var(--ink-muted)">今日交易</span><span style="font-size: 16px; font-weight: 600">{{c.today}}</span></div>
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: var(--ink-muted)">成功率</span><span style="font-size: 16px; font-weight: 600; color: {{c.rateColor}}">{{c.rate}}</span></div>
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: var(--ink-muted)">通道成本</span><span style="font-size: 16px; font-weight: 600">{{c.cost}}</span></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-muted)"><span>今日限额</span><span class="pa-num">{{c.limit}}</span></div>
+<div style="height: 6px; border-radius: 3px; background: var(--bg-raised); overflow: hidden"><div style="height: 100%; width: {{c.usedPct}}; background: var(--chart-1); border-radius: 3px"></div></div>
+</div>
+<sc-if value="{{c.hasError}}" hint-placeholder-val="{{false}}"><div style="font-size: 12px; color: var(--danger-text)">{{c.error}}</div></sc-if>
+<div style="display: flex; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line)"><button class="pa-btn pa-btn--sm"><svg class="pa-icon" aria-hidden="true"><use href="#i-edit"></use></svg>编辑</button><button class="pa-btn pa-btn--sm"><svg class="pa-icon" aria-hidden="true"><use href="#i-bolt"></use></svg>测试</button><span style="margin-left: auto; font-size: 12px; color: var(--ink-muted); align-self: center">更新于 {{c.updated}}</span></div>
+</article>
+</sc-for>
+</section>
+
+<div class="pa-card">
+<div class="pa-card-head"><div><h3 class="pa-card-title">通道轮询</h3><p class="pa-card-sub">同一支付方式有多个通道时，按规则分配订单；通道暂停后自动跳过</p></div><div class="pa-card-tools"><button class="pa-btn pa-btn--sm pa-btn--primary">保存规则</button></div></div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th>支付方式</th><th>轮询模式</th><th>参与通道与权重</th><th class="pa-c-num">今日分配</th><th>失败自动切换</th></tr></thead>
+<tbody>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--alipay">支</span>支付宝</span></td><td><div class="pa-select" style="width: 120px"><button class="pa-select-trigger">按权重<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></td><td><span style="display: flex; gap: 6px; flex-wrap: wrap"><span class="pa-chip">当面付 #1 · 60</span><span class="pa-chip">当面付 #5 · 40</span></span></td><td class="pa-c-num">#1 64% · #5 36%</td><td><label class="pa-switch"><input type="checkbox" role="switch" checked aria-label="支付宝失败自动切换"></label></td></tr>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--wxpay">微</span>微信支付</span></td><td><div class="pa-select" style="width: 120px"><button class="pa-select-trigger">顺序<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></td><td><span style="display: flex; gap: 6px; flex-wrap: wrap"><span class="pa-chip">JSAPI #2</span><span class="pa-chip" style="text-decoration: line-through; color: var(--ink-muted)">H5 #6 已暂停</span></span></td><td class="pa-c-num">#2 100%</td><td><label class="pa-switch"><input type="checkbox" role="switch" checked aria-label="微信支付失败自动切换"></label></td></tr>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--qqpay">Q</span>QQ钱包</span></td><td><div class="pa-select" style="width: 120px"><button class="pa-select-trigger">单通道<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></td><td><span class="pa-chip">QQ钱包 #3</span></td><td class="pa-c-num">#3 100%</td><td><label class="pa-switch"><input type="checkbox" role="switch" disabled aria-label="QQ钱包失败自动切换"></label></td></tr>
+<tr><td><span class="pa-method"><span class="pa-method-mark pa-method-mark--bank">银</span>银行卡</span></td><td><div class="pa-select" style="width: 120px"><button class="pa-select-trigger">单通道<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></td><td><span class="pa-chip">网银快捷 #4</span></td><td class="pa-c-num">#4 100%</td><td><label class="pa-switch"><input type="checkbox" role="switch" disabled aria-label="银行卡失败自动切换"></label></td></tr>
+</tbody></table></div>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1120}}'>
+class Component extends DCLogic {
+renderVals() {
+const MK = { alipay: '支', wxpay: '微', qqpay: 'Q', bank: '银' };
+const D = [
+['1', '支付宝当面付', 'alipay', 'ok', '¥5,420.00', 94.8, '0.38%', '¥5,420 / ¥50,000', '10.8%', '', '11-25 14:20'],
+['2', '微信官方 JSAPI', 'wxpay', 'ok', '¥3,526.00', 92.1, '0.60%', '¥3,526 / ¥30,000', '11.8%', '', '11-20 09:12'],
+['3', 'QQ钱包', 'qqpay', 'ok', '¥520.00', 88.3, '0.60%', '¥520 / ¥10,000', '5.2%', '', '10-30 16:45'],
+['4', '网银快捷', 'bank', 'ok', '¥380.00', 97.0, '0.30%', '¥380 / ¥100,000', '0.4%', '', '11-02 11:08'],
+['5', '支付宝当面付', 'alipay', 'ok', '¥3,000.00', 93.6, '0.38%', '¥3,000 / ¥50,000', '6%', '', '11-25 14:22'],
+['6', '微信 H5', 'wxpay', 'down', '¥0.00', null, '0.60%', '¥0 / ¥30,000', '0%', '20:12 起签名错误，已自动暂停 · 12 笔失败', '11-27 20:12']
+];
+const channels = D.map((d) => ({ id: d[0], name: d[1], plugin: d[2], mark: MK[d[2]], markClass: 'pa-method-mark pa-method-mark--' + d[2], status: d[3] === 'ok' ? '正常' : '异常', tagClass: 'pa-tag pa-tag--' + (d[3] === 'ok' ? 'success' : 'danger'), on: d[3] === 'ok', today: d[4], rate: d[5] == null ? '-' : d[5].toFixed(1) + '%', rateColor: d[5] == null ? 'var(--ink-muted)' : (d[5] >= 90 ? 'var(--success-text)' : 'var(--warning-text)'), cost: d[6], limit: d[7], usedPct: d[8], hasError: !!d[9], error: d[9], updated: d[10] }));
+return { channels };
+}
+}
+</script>
+</body>
+</html>

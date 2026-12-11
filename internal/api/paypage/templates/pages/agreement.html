@@ -1,0 +1,11 @@
+{{define "content"}}
+<article class="prose card">
+  <h1>服务协议</h1>
+  {{if .D.Blocks}}
+    {{range .D.Blocks}}{{if .Heading}}<h2>{{.Text}}</h2>{{else}}<p>{{.Text}}</p>{{end}}
+    {{end}}
+  {{else}}
+  <p class="empty">本站尚未发布服务协议。运营方可在管理后台的「系统设置 → 站点 → 服务协议」中填写。</p>
+  {{end}}
+</article>
+{{end}}

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>登录</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 900px; display: flex; flex-wrap: wrap">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"></path></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"></path><path d="M8.5 12l2.5 2.5 4.5-5"></path></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></symbol>
+</defs></svg>
+
+<section style="flex: 1 1 520px; background: #0A0F1F; display: flex; flex-direction: column; justify-content: space-between; padding: 56px 64px; color: #F4F6FB; min-width: 0">
+<div style="display: flex; align-items: center; gap: 12px">
+<svg width="40" height="40" viewBox="54 4 112 112" aria-hidden="true"><circle cx="110" cy="60" r="54" fill="#3A63FF"></circle><g stroke="#4BE3A6" stroke-width="5" stroke-linecap="round"><line x1="70" y1="44" x2="88" y2="44"></line><line x1="64" y1="60" x2="90" y2="60"></line><line x1="70" y1="76" x2="84" y2="76"></line></g><g fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"><path d="M135 43 C131 33 101 31 100 46 C99 59 133 57 132 73 C131 88 99 89 95 77"></path><path d="M116 25 V95"></path></g></svg>
+<span style="font-size: 26px; letter-spacing: -0.5px"><b style="font-weight: 700">go</b><span style="font-weight: 400">epay</span></span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 20px; max-width: 520px">
+<h1 style="margin: 0; font-size: 40px; line-height: 1.25; font-weight: 600; letter-spacing: -0.5px; text-wrap: balance">一个后台，管好收款、结算与商户</h1>
+<p style="margin: 0; font-size: 15px; line-height: 1.7; color: #A9B1C7">支付宝、微信支付、QQ钱包与银行卡统一接入。订单实时到账，结算自动对账，通道异常第一时间提醒。</p>
+<div style="display: flex; flex-direction: column; gap: 12px; font-size: 14px; color: #D5DAE6">
+<span style="display: flex; align-items: center; gap: 10px"><svg class="pa-icon" style="color: #4BE3A6" aria-hidden="true"><use href="#i-check"></use></svg>多通道轮询，单通道故障自动切换</span>
+<span style="display: flex; align-items: center; gap: 10px"><svg class="pa-icon" style="color: #4BE3A6" aria-hidden="true"><use href="#i-check"></use></svg>T+0 / T+1 结算，按商户单独配置费率</span>
+<span style="display: flex; align-items: center; gap: 10px"><svg class="pa-icon" style="color: #4BE3A6" aria-hidden="true"><use href="#i-check"></use></svg>登录与关键操作全程留痕</span>
+</div>
+</div>
+<span style="font-size: 12px; color: #A9B1C7">© 2026 GoePay · 版本 V2.0 (3230)</span>
+</section>
+
+<section style="flex: 1 1 480px; display: flex; align-items: center; justify-content: center; padding: 56px 24px; background: var(--bg-page); min-width: 0">
+<form style="width: min(100%, 380px); display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-direction: column; gap: 6px"><h2 style="margin: 0; font-size: 24px; font-weight: 600">登录管理后台</h2><p style="margin: 0; font-size: 13px; color: var(--ink-muted)">使用管理员账号登录 GoePay 支付管理中心</p></div>
+<label class="pa-field pa-field--stack"><span class="pa-label">账号</span><span class="pa-input" style="height: var(--control-h-lg)"><svg class="pa-icon" aria-hidden="true"><use href="#i-user"></use></svg><input value="admin" autocomplete="username"></span></label>
+<label class="pa-field pa-field--stack"><span class="pa-label">密码</span><span class="pa-input" style="height: var(--control-h-lg)"><svg class="pa-icon" aria-hidden="true"><use href="#i-lock"></use></svg><input type="password" value="goepay-demo" autocomplete="current-password"><svg class="pa-icon" aria-hidden="true"><use href="#i-eye"></use></svg></span></label>
+<div class="pa-field pa-field--stack"><label class="pa-label" for="cap">验证码</label><div style="display: flex; gap: 10px"><span class="pa-input" style="height: var(--control-h-lg)"><svg class="pa-icon" aria-hidden="true"><use href="#i-shield"></use></svg><input id="cap" placeholder="输入右侧字符"></span><button type="button" aria-label="看不清，换一张" style="flex: none; width: 112px; height: var(--control-h-lg); border-radius: var(--radius-sm); border: 1px dashed var(--line-control); background: var(--bg-raised); color: var(--ink); font-family: var(--font-mono); font-size: 20px; letter-spacing: 6px; font-style: italic; cursor: pointer">7K3Q</button></div></div>
+<div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px"><label class="pa-check"><input type="checkbox" checked>7 天内自动登录</label><a href="#" style="text-decoration: none">忘记密码</a></div>
+<a class="pa-btn pa-btn--primary pa-btn--lg pa-btn--block" href="Main.dc.html" style="text-decoration: none">登录</a>
+<p style="margin: 0; font-size: 12px; color: var(--ink-muted); text-align: center">连续 5 次输错密码，账号将锁定 30 分钟</p>
+</form>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

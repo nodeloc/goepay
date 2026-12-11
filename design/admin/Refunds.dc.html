@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>退款记录</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/payadmin/tokens.css">
+<link rel="stylesheet" href="ds/payadmin/components/bundle.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0;background:#0e0e11}a{color:#7ea3ff}a:hover{color:#a9c1ff}</style>
+</helmet>
+<div class="pa-stage" style="padding: 0; min-height: 960px; display: flex; flex-wrap: wrap; align-items: stretch">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs>
+<symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></symbol>
+<symbol id="i-chevl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></symbol>
+<symbol id="i-chevr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></symbol>
+<symbol id="i-cal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></symbol>
+<symbol id="i-export" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M4 17v3h16v-3"></path></symbol>
+<symbol id="i-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9.5 17h-19z"></path><path d="M12 10v4.5M12 17v.5"></path></symbol>
+</defs></svg>
+
+<div style="flex: 1 1 200px; background: var(--bg-sidebar); border-right: 1px solid var(--line)">
+<dc-import name="Sidebar" active="refunds" hint-size="200px,900px"></dc-import>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<dc-import name="Topbar" active="refunds" crumb1="交易管理" crumb2="退款记录" hint-size="100%,88px"></dc-import>
+<main style="padding: 16px; display: flex; flex-direction: column; gap: 16px">
+
+<section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px">
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">今日退款(元)</span><span class="pa-stat-value">¥446.00</span><span class="pa-stat-foot">共 <b>9</b> 笔 · 占交易额 3.5%</span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">待审核</span><span class="pa-stat-value" style="color: var(--warning-text)">3</span><span class="pa-stat-foot">金额 <b>¥297.00</b>，最早一笔等待 2 小时</span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">退款成功率</span><span class="pa-stat-value">98.6%</span><span class="pa-stat-foot">近 30 日，失败 2 笔</span></div></div>
+<div class="pa-stat"><div class="pa-stat-body"><span class="pa-stat-label">本月退款(元)</span><span class="pa-stat-value">¥8,214.00</span><span class="pa-stat-foot">较上月 <span class="pa-delta pa-delta--up">-6.4%</span></span></div></div>
+</section>
+
+<div class="pa-alert pa-alert--warning"><svg class="pa-icon" aria-hidden="true"><use href="#i-warning"></use></svg><div class="pa-alert-body"><p class="pa-alert-title">3 笔退款等待审核</p><p>超过 24 小时未审核的退款会自动驳回。审核通过后原路退回付款账户，1–3 个工作日到账。</p></div></div>
+
+<form class="pa-filter">
+<label class="pa-field"><span class="pa-label">退款单号</span><span class="pa-input"><input placeholder="退款单号 / 原订单号"></span></label>
+<div class="pa-field"><span class="pa-label">退款状态</span><div class="pa-select"><button type="button" class="pa-select-trigger">全部<svg class="pa-icon" aria-hidden="true"><use href="#i-chev"></use></svg></button></div></div>
+<div class="pa-field"><span class="pa-label">申请时间</span><div class="pa-date-range" style="flex: 1"><svg class="pa-icon" aria-hidden="true"><use href="#i-cal"></use></svg><span>2026-11-01</span><span class="pa-sep">至</span><span>2026-11-27</span></div></div>
+<div class="pa-filter-actions"><button type="reset" class="pa-btn">重置</button><button type="button" class="pa-btn pa-btn--primary">查询</button></div>
+</form>
+
+<div class="pa-card">
+<div class="pa-table-tools"><div class="pa-segmented" role="group" aria-label="状态"><button aria-pressed="true">全部 126</button><button aria-pressed="false">待审核 3</button><button aria-pressed="false">退款中 2</button><button aria-pressed="false">已退款 118</button><button aria-pressed="false">已驳回 3</button></div><div class="pa-card-tools"><button class="pa-btn pa-btn--sm pa-btn--success"><svg class="pa-icon" aria-hidden="true"><use href="#i-export"></use></svg>导出</button></div></div>
+<div class="pa-table-wrap"><table class="pa-table">
+<thead><tr><th>退款单号</th><th>原订单号</th><th>商户</th><th class="pa-c-num">退款金额</th><th>退款原因</th><th>发起方</th><th>申请时间</th><th>状态</th><th>操作</th></tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
+<tr>
+<td class="pa-mono">{{r.no}}</td>
+<td><a class="pa-link pa-mono" href="OrderDetail.dc.html">{{r.order}}</a></td>
+<td>{{r.merchant}}</td>
+<td class="pa-c-num pa-money">{{r.amount}}</td>
+<td>{{r.reason}}</td>
+<td>{{r.by}}</td>
+<td class="pa-num">{{r.time}}</td>
+<td><span class="{{r.tagClass}}">{{r.status}}</span></td>
+<td><sc-if value="{{r.pending}}" hint-placeholder-val="{{false}}"><span style="display: flex; gap: 6px"><button class="pa-btn pa-btn--sm pa-btn--primary">通过</button><button class="pa-btn pa-btn--sm">驳回</button></span></sc-if><sc-if value="{{r.done}}" hint-placeholder-val="{{true}}"><a class="pa-btn pa-btn--sm pa-btn--text" href="OrderDetail.dc.html" style="text-decoration: none">查看</a></sc-if></td>
+</tr>
+</sc-for>
+</tbody></table></div>
+<div class="pa-table-foot"><span>第 1–8 条，共 126 条</span><nav class="pa-pager" aria-label="分页"><button class="pa-page" disabled aria-label="上一页"><svg class="pa-icon" aria-hidden="true"><use href="#i-chevl"></use></svg></button><button class="pa-page" aria-current="page">1</button><button class="pa-page">2</button><button class="pa-page">3</button><span class="pa-page pa-page--ellipsis">…</span><button class="pa-page">16</button><button class="pa-page" aria-label="下一页"><svg class="pa-icon" aria-hidden="true"><use href="#i-chevr"></use></svg></button></nav></div>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+renderVals() {
+const S = { pending: ['待审核', 'warning'], doing: ['退款中', 'info'], done: ['已退款', 'success'], rejected: ['已驳回', 'danger'] };
+const D = [
+['RF20261127212204', '2026112720155039902', '1021 shop.kuai.example.com', '¥49.00', '用户重复支付', '商户申请', '2026-11-27 21:22:04', 'pending'],
+['RF20261127195811', '2026112719402287315', '1017 notes.app', '¥149.00', '部分退款：降级套餐', '商户申请', '2026-11-27 19:58:11', 'pending'],
+['RF20261127190345', '2026112718573316922', '1003 mediahub.example.com', '¥99.00', '服务未开通', '客服发起', '2026-11-27 19:03:45', 'pending'],
+['RF20261127172618', '2026112716402291044', '1012 cloudmail.example.com', '¥199.00', '用户取消订单', '商户申请', '2026-11-27 17:26:18', 'doing'],
+['RF20261127154402', '2026112715113308761', '1005 shop-a.example.com', '¥49.00', '投诉处理退款', '投诉处理', '2026-11-27 15:44:02', 'done'],
+['RF20261127112930', '2026112710581720643', '1008 vpsdeal.example.net', '¥120.00', '用户取消订单', '商户申请', '2026-11-27 11:29:30', 'done'],
+['RF20261126223317', '2026112622015948217', '1005 shop-a.example.com', '¥49.00', '超出退款期限', '商户申请', '2026-11-26 22:33:17', 'rejected'],
+['RF20261126180952', '2026112617440536190', '1012 cloudmail.example.com', '¥199.00', '用户重复支付', '系统自动', '2026-11-26 18:09:52', 'done']
+];
+const rows = D.map((d) => ({ no: d[0], order: d[1], merchant: d[2], amount: d[3], reason: d[4], by: d[5], time: d[6], status: S[d[7]][0], tagClass: 'pa-tag pa-tag--' + S[d[7]][1], pending: d[7] === 'pending', done: d[7] !== 'pending' }));
+return { rows };
+}
+}
+</script>
+</body>
+</html>

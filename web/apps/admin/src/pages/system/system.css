@@ -1,0 +1,58 @@
+/* 系统类页面（设置、管理员、日志、任务、系统状态、个人设置）的补充样式，前缀 sys-。 */
+
+/* ---------- 系统设置：左侧分类 + 右侧表单（design/admin/Settings.dc.html） ---------- */
+.sys-settings { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.sys-settings-nav { flex: 1 1 180px; padding: var(--space-2); gap: 2px; position: sticky; top: calc(var(--topbar-h) + 48px); max-height: calc(100vh - var(--topbar-h) - 64px); overflow-y: auto; scrollbar-width: thin; }
+.sys-settings-nav .gp-tabs--vertical { gap: 2px; }
+.sys-settings-nav .pa-nav-item { height: 34px; flex: none; }
+.sys-settings-nav-sep { height: 1px; background: var(--line); margin: var(--space-2) var(--space-1); }
+.sys-settings-main { flex: 999 1 560px; min-width: 0; gap: 20px; }
+.sys-settings-pick { display: none; }
+.sys-group { display: flex; flex-direction: column; gap: 20px; }
+.sys-group-head h2 { margin: 0; }
+.sys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--space-4) var(--space-6); }
+.sys-grid > .sys-wide { grid-column: 1 / -1; }
+.sys-switches { display: flex; flex-direction: column; gap: var(--space-3); }
+.sys-switch-row { display: flex; flex-direction: column; gap: 4px; }
+.sys-switch-row > .pa-help { padding-left: 44px; }
+.sys-item-meta { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.sys-item-meta .pa-btn--text { height: auto; padding: 0; font-size: 12px; }
+.sys-foot { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.sys-foot-note { font-size: 12px; color: var(--ink-muted); margin-left: auto; }
+.sys-saved { align-items: flex-start; }
+.sys-saved .pa-toast { box-shadow: none; }
+.sys-dirty .pa-label { color: var(--primary-text); }
+.sys-pem { max-height: 220px; }
+@media (max-width: 720px) {
+  .sys-settings-nav { display: none; }
+  .sys-settings-pick { display: block; flex: 1 1 100%; }
+  .sys-switch-row > .pa-help { padding-left: 0; }
+}
+
+/* ---------- 列表里的 JSON 详情 ---------- */
+.sys-json { margin: 0; max-height: 360px; }
+.sys-detail-inline { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+
+/* ---------- 权限勾选 ---------- */
+.sys-perm-groups { display: flex; flex-direction: column; gap: var(--space-3); }
+.sys-perm-group { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.sys-perm-group-head { display: flex; align-items: center; gap: var(--space-2); font-size: 13px; font-weight: 600; }
+.sys-perm-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: var(--space-2) var(--space-4); }
+.sys-perm-items .pa-check { align-items: flex-start; line-height: 18px; }
+.sys-perm-key { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
+
+/* ---------- 公告颜色 ---------- */
+.sys-color-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex: none; border: 1px solid var(--line-control); }
+.sys-announce { display: flex; gap: var(--space-2); align-items: flex-start; white-space: normal; min-width: 240px; max-width: 640px; overflow-wrap: anywhere; }
+
+/* ---------- 系统状态 ---------- */
+.sys-health { display: inline-flex; align-items: center; gap: 6px; }
+.sys-cap-list { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* ---------- 二次验证 ---------- */
+.sys-totp { display: flex; gap: var(--space-5); flex-wrap: wrap; align-items: flex-start; }
+.sys-totp img { width: 168px; height: 168px; border-radius: var(--radius-sm); background: #ffffff; padding: 8px; flex: none; image-rendering: pixelated; }
+.sys-totp-body { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.sys-ua { max-width: 420px; white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+.sys-default { color: var(--ink-muted); opacity: .75; }
+.sys-default::before { content: "· "; }

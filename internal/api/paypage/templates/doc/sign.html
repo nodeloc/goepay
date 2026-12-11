@@ -1,0 +1,60 @@
+{{define "doc"}}
+<p class="lede">所有接口请求都要签名，平台返回的数据与通知也带签名。两套接口的待签名串规则完全相同，区别只在最后一步用什么算法。</p>
+
+<h2 id="content">第一步：生成待签名串</h2>
+<ol>
+  <li>取出全部请求参数，去掉 <code>sign</code>、<code>sign_type</code>，去掉值为空字符串的参数，去掉数组类型的参数。</li>
+  <li>按参数名的 ASCII 码从小到大排序（首字符相同比较第二个字符，依此类推）。</li>
+  <li>把每个参数写成 <code>参数名=参数值</code>，用 <code>&amp;</code> 连接起来。参数值使用原始内容，<strong>不要</strong>做 URL 编码。</li>
+</ol>
+<p>例如有下面这组参数：</p>
+<pre class="code"><code>pid=1001
+type=alipay
+out_trade_no=20260101120000001
+notify_url=https://shop.example.com/pay/notify
+return_url=https://shop.example.com/pay/return
+name=VIP会员
+money=1.00
+param=</code></pre>
+<p><code>param</code> 为空，不参与签名。排序并连接后得到待签名串：</p>
+<pre class="code"><code>money=1.00&amp;name=VIP会员&amp;notify_url=https://shop.example.com/pay/notify&amp;out_trade_no=20260101120000001&amp;pid=1001&amp;return_url=https://shop.example.com/pay/return&amp;type=alipay</code></pre>
+
+<h2 id="rsa">V2：RSA 签名</h2>
+<ul>
+  <li>算法：SHA256WithRSA（RSASSA-PKCS1-v1_5 + SHA-256），签名结果做标准 Base64 编码后放入 <code>sign</code>，<code>sign_type</code> 填 <code>RSA</code>。</li>
+  <li><strong>你发出的请求</strong>：用商户私钥签名，平台用你在商户中心登记的商户公钥验签。</li>
+  <li><strong>平台返回的数据与通知</strong>：平台用平台私钥签名，你用平台公钥验签。</li>
+  <li>密钥长度不低于 2048 位。商户中心展示与接收的密钥是 Base64 编码的 DER：私钥为 PKCS#8，公钥为 X.509（SubjectPublicKeyInfo），不带 <code>-----BEGIN-----</code> 这样的头尾；粘贴完整的 PEM 也能识别。</li>
+  <li>请求必须带 <code>timestamp</code>（10 位秒级时间戳）并参与签名。它与平台时间相差超过 300 秒时请求会被拒绝，请保持服务器时钟同步。</li>
+</ul>
+<p>可以用 OpenSSL 生成密钥对并转换成上述格式：</p>
+<pre class="code"><code>openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out private.pem
+openssl pkey -in private.pem -outform DER | base64 | tr -d '\n' &gt; private_key.txt
+openssl pkey -in private.pem -pubout -outform DER | base64 | tr -d '\n' &gt; public_key.txt</code></pre>
+<p>把 <code>public_key.txt</code> 的内容填到商户中心，<code>private_key.txt</code> 留在你的服务器上。</p>
+
+<h2 id="md5">V1：MD5 签名</h2>
+<p>在待签名串的末尾直接拼上商户密钥（中间没有任何连接符），计算 MD5，结果取 32 位小写十六进制：</p>
+<pre class="code"><code>sign = md5( 待签名串 + 商户密钥 )</code></pre>
+<p>沿用上面的例子，假设商户密钥是 <code>DocsExampleKey000000000000000001</code>，得到的签名为：</p>
+<pre class="code"><code>97349d875342edb89cd7543794cf9c1f</code></pre>
+<p>你可以用这组数据核对自己的实现。<code>sign_type</code> 填 <code>MD5</code>。</p>
+
+<h2 id="verify">验签</h2>
+<p>收到平台的接口响应或通知后，用同样的规则从收到的全部参数生成待签名串，然后：</p>
+<ul>
+  <li>RSA：用平台公钥校验 <code>sign</code>；</li>
+  <li>MD5：自己算一遍签名，与收到的 <code>sign</code> 比较（建议使用常数时间的比较函数）。</li>
+</ul>
+
+<h2 id="pitfalls">常见问题</h2>
+{{table "现象|原因" `
+本地算出的签名与平台不一致|对参数值做了 URL 编码后再签名。签名用原始值，发送请求时再由 HTTP 库编码
+金额为 0 的参数没有参与签名|只有空字符串才算空值，^0^、^0.00^ 都要参与签名
+通知验签偶尔失败|只对文档列出的字段签名。应当对收到的全部参数（除 ^sign^、^sign_type^ 与空值）计算
+提示时间戳无效|服务器时钟偏差超过 5 分钟，或传了毫秒级时间戳
+中文商品名签名不一致|请求没有按 UTF-8 编码
+RSA 签名经 URL 传递后验签失败|Base64 里的 ^+^ 在查询串中被还原成了空格，拼接 URL 时要对 ^sign^ 做 URL 编码
+`}}
+<p>各语言的完整实现见<a href="/doc/examples">签名示例代码</a>。</p>
+{{end}}

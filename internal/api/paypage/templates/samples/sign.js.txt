@@ -1,0 +1,56 @@
+'use strict';
+const crypto = require('crypto');
+
+// 待签名串：去掉 sign、sign_type 与空值，按参数名升序，
+// 以 k=v 的形式用 & 连接（值保持原样，不做 URL 编码）。
+function signContent(params) {
+  return Object.keys(params)
+    .filter((k) => k !== 'sign' && k !== 'sign_type' && params[k] !== undefined && params[k] !== null && String(params[k]) !== '')
+    .sort() // 默认按 UTF-16 码元排序，对 ASCII 参数名即字典序
+    .map((k) => `${k}=${params[k]}`)
+    .join('&');
+}
+
+// V1：md5(待签名串 + 商户密钥)，小写十六进制。
+function md5Sign(params, key) {
+  return crypto.createHash('md5').update(signContent(params) + key, 'utf8').digest('hex');
+}
+
+function md5Verify(params, key) {
+  const want = Buffer.from(md5Sign(params, key));
+  const got = Buffer.from(String(params.sign || ''));
+  return want.length === got.length && crypto.timingSafeEqual(want, got);
+}
+
+// V2：用商户私钥做 SHA256WithRSA，结果为 Base64。
+// privateKey 是 Base64 编码的 PKCS#8 DER（不带 PEM 头尾）。
+function rsaSign(params, privateKey) {
+  const key = crypto.createPrivateKey({ key: Buffer.from(privateKey, 'base64'), format: 'der', type: 'pkcs8' });
+  return crypto.sign('sha256', Buffer.from(signContent(params), 'utf8'), key).toString('base64');
+}
+
+// 用平台公钥校验平台的响应或通知。
+// platformPublicKey 是 Base64 编码的 X.509 DER（不带 PEM 头尾）。
+function rsaVerify(params, platformPublicKey) {
+  const key = crypto.createPublicKey({ key: Buffer.from(platformPublicKey, 'base64'), format: 'der', type: 'spki' });
+  const signature = Buffer.from(String(params.sign || ''), 'base64');
+  return crypto.verify('sha256', Buffer.from(signContent(params), 'utf8'), key, signature);
+}
+
+module.exports = { signContent, md5Sign, md5Verify, rsaSign, rsaVerify };
+
+if (require.main === module) {
+  const params = {
+    pid: '1001',
+    type: 'alipay',
+    out_trade_no: '20260101120000001',
+    notify_url: 'https://shop.example.com/pay/notify',
+    return_url: 'https://shop.example.com/pay/return',
+    name: 'VIP会员',
+    money: '1.00',
+  };
+  params.sign = md5Sign(params, 'DocsExampleKey000000000000000001');
+  params.sign_type = 'MD5';
+  console.log(params.sign);
+  // 把 params 作为表单提交到 https://pay.example.com/submit.php
+}

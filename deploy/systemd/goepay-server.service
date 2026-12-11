@@ -1,0 +1,56 @@
+# GoePay HTTP 服务。安装：
+#   install -m 0755 goepay /usr/local/bin/goepay
+#   useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin goepay
+#   install -d -m 0750 -o root -g goepay /etc/goepay
+#   install -m 0640 -o root -g goepay goepay.env /etc/goepay/goepay.env     # 以仓库根目录的 .env.example 为模板
+#   cp goepay-server.service goepay-worker.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now goepay-server goepay-worker
+# 首次启动前先执行迁移并创建管理员（见 docs/deployment.md）。
+
+[Unit]
+Description=GoePay HTTP server
+After=network-online.target postgresql.service redis.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=goepay
+Group=goepay
+EnvironmentFile=/etc/goepay/goepay.env
+ExecStart=/usr/local/bin/goepay server
+Restart=on-failure
+RestartSec=3
+# 收到 SIGTERM 后优雅退出；要大于 GOEPAY_SHUTDOWN_TIMEOUT_SECONDS
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+# ---- 沙箱加固：进程不需要写本地磁盘，也不需要任何特权
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

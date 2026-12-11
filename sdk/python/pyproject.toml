@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "goepay-sdk"
+version = "0.1.0"
+description = "GoePay 商户接入 SDK（兼容易支付协议的 V1 MD5 / V2 RSA 接口）"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.8"
+dependencies = []
+
+[project.optional-dependencies]
+# V2 接口（RSA 签名与验签）需要；只用 V1（MD5）时可以不装
+rsa = ["cryptography>=3.4"]
+
+[tool.setuptools]
+packages = ["goepay"]

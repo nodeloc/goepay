@@ -1,0 +1,34 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-10-28T10:59:00Z"},
+  "title": "GoePay Logo",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1200, "h": 560, "title": "Primary logo · animated"},
+    "AppIcon.dc.html": {"x": 1280, "y": 0, "w": 560, "h": 560, "title": "App icon · animated"},
+    "Light.dc.html": {"x": 0, "y": 680, "w": 1200, "h": 560, "title": "Primary logo · light"},
+    "Sizes.dc.html": {"x": 1280, "y": 680, "w": 560, "h": 560, "title": "Small sizes & mono"},
+    "Storyboard.dc.html": {"x": 0, "y": 1360, "w": 1840, "h": 440, "title": "Motion storyboard"},
+    "StaticDark.dc.html": {"x": 0, "y": 2300, "w": 1200, "h": 560, "title": "Static logo · dark"},
+    "StaticStacked.dc.html": {"x": 1280, "y": 2300, "w": 560, "h": 560, "title": "Static logo · stacked"},
+    "StaticLight.dc.html": {"x": 0, "y": 2980, "w": 1200, "h": 560, "title": "Static logo · light"},
+    "StaticMark.dc.html": {"x": 1280, "y": 2980, "w": 560, "h": 560, "title": "Static mark & app icon"},
+    "VILogo.dc.html": {"x": 0, "y": 3960, "w": 1840, "h": 920, "title": "VI 01 · Logo system"},
+    "VIColor.dc.html": {"x": 0, "y": 5000, "w": 900, "h": 680, "title": "VI 02 · Colour"},
+    "VIType.dc.html": {"x": 980, "y": 5000, "w": 860, "h": 680, "title": "VI 03 · Typography"},
+    "VIMisuse.dc.html": {"x": 0, "y": 5800, "w": 1840, "h": 560, "title": "VI 04 · Logo misuse"},
+    "VIApps.dc.html": {"x": 0, "y": 6480, "w": 1840, "h": 860, "title": "VI 05 · Applications"},
+    "IconsIOS.dc.html": {"x": 0, "y": 7720, "w": 1840, "h": 780, "title": "App icons · iOS & iPadOS"},
+    "IconsAndroid.dc.html": {"x": 0, "y": 8620, "w": 1840, "h": 820, "title": "App icons · Android"},
+    "IconsOther.dc.html": {"x": 0, "y": 9560, "w": 1840, "h": 820, "title": "App icons · macOS, Windows, web, watch, social"}
+  },
+  "order": ["Main.dc.html", "AppIcon.dc.html", "Light.dc.html", "Sizes.dc.html", "Storyboard.dc.html", "StaticDark.dc.html", "StaticStacked.dc.html", "StaticLight.dc.html", "StaticMark.dc.html", "VILogo.dc.html", "VIColor.dc.html", "VIType.dc.html", "VIMisuse.dc.html", "VIApps.dc.html", "IconsIOS.dc.html", "IconsAndroid.dc.html", "IconsOther.dc.html"],
+  "notes": {
+    "title": {"x": 0, "y": -300, "text": "GoePay — logo with $ motion", "kind": "title1", "maxW": 1840},
+    "static": {"x": 0, "y": 2040, "text": "GoePay — static logo", "kind": "title1", "maxW": 1840},
+    "vi": {"x": 0, "y": 3700, "text": "GoePay — VI guidelines", "kind": "title1", "maxW": 1840},
+    "icons": {"x": 0, "y": 7460, "text": "GoePay — app icons, every platform", "kind": "title1", "maxW": 1840}
+  },
+  "designSystems": []
+}

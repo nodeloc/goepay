@@ -1,0 +1,41 @@
+{{define "doc"}}
+<p class="lede">把已支付订单的款项按原路退回给买家，支持全额与部分退款。调用前需要在商户中心开启「订单退款接口」。</p>
+
+<h2 id="endpoint">接口地址</h2>
+<pre class="code"><code>POST {{.API}}api/pay/refund</code></pre>
+
+<h2 id="params">请求参数</h2>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+平台订单号|trade_no|二选一|String|2026010112000012345|
+商户订单号|out_trade_no|二选一|String|20260101120000001|
+退款金额|money|是|String|1.00|单位元；不能超过订单的剩余可退金额
+商户退款单号|out_refund_no|否|String|R20260101120000001|建议传入：同一个退款单号重复请求只会退一次
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+
+<h2 id="response">返回参数</h2>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 表示退款请求已被接受
+提示信息|msg|String||
+平台退款单号|refund_no|String|2026010112300054321|
+商户退款单号|out_refund_no|String|R20260101120000001|
+平台订单号|trade_no|String|2026010112000012345|
+退款金额|money|String|1.00|
+扣减的商户余额|reducemoney|String|1.00|
+时间戳|timestamp|String||
+签名|sign|String||
+签名类型|sign_type|String|RSA|
+`}}
+
+<h2 id="rules">规则</h2>
+<ul>
+  <li><strong>幂等。</strong>以 <code>out_refund_no</code> 区分每一次退款。网络超时后用同一个退款单号重试是安全的；不传退款单号时，每次请求都会被当作一笔新的退款。</li>
+  <li><strong>可退金额。</strong>多次部分退款的总额不能超过买家的实付金额。</li>
+  <li><strong>余额。</strong>款项已经进入商户余额的订单，退款时会从余额中扣回，余额不足时退款被拒绝。扣减的金额见 <code>reducemoney</code>。</li>
+  <li><strong>到账时间。</strong>多数情况下退款立即完成；上游需要处理时间时，退款单会保持「处理中」，可以用<a href="/doc/refundquery">退款查询</a>确认最终结果。</li>
+  <li><strong>通道限制。</strong>个别上游只支持全额退款，部分退款会返回错误。</li>
+</ul>
+{{end}}

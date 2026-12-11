@@ -1,0 +1,90 @@
+{{define "doc"}}
+<p class="lede">由你的服务器向平台下单，拿到支付参数后自己决定怎么展示：跳转、二维码、在 App 或小程序里调起支付。适合有自己收银界面的系统。</p>
+
+<h2 id="endpoint">接口地址</h2>
+<pre class="code"><code>POST {{.API}}api/pay/create</code></pre>
+
+<h2 id="params">请求参数</h2>
+{{table "字段|变量名|必填|类型|示例|说明" `
+商户 ID|pid|是|Int|1001|
+接口类型|method|是|String|web|见下方「接口类型」
+设备类型|device|否|String|pc|仅 ^method=web^ 时有意义，默认 ^pc^；见设备类型列表
+支付方式|type|是|String|alipay|见支付方式列表
+商户订单号|out_trade_no|是|String|20260101120000001|
+异步通知地址|notify_url|是|String|https://shop.example.com/pay/notify|
+跳转通知地址|return_url|否|String|https://shop.example.com/pay/return|
+商品名称|name|是|String|VIP会员|超过 127 字节的部分会被截断
+金额|money|是|String|1.00|单位元，最多两位小数
+买家 IP|clientip|是|String|203.0.113.8|买家发起支付时的 IP 地址
+业务扩展参数|param|否|String||通知时原样带回
+付款码|auth_code|否|String||仅 ^method=scan^ 时必填：买家出示的付款码内容
+买家 openid|sub_openid|否|String||仅 ^method=jsapi^ 时必填
+应用 AppID|sub_appid|否|String||仅微信 JSAPI 支付需要：取得 openid 所用的公众号或小程序
+是否小程序|is_applet|否|Int|1|仅 JSAPI 支付：^1^ 表示在小程序内支付
+手续费承担方|fee_mode|否|Int|0|^0^ 商户承担，^1^ 买家承担；不传按商户中心的设置
+时间戳|timestamp|是|String|1767240000|
+签名|sign|是|String||
+签名类型|sign_type|是|String|RSA|
+`}}
+
+<h3 id="method">接口类型（method）</h3>
+{{table "调用值|说明" `
+web|通用网页支付：平台按 ^device^ 判断，返回跳转地址、二维码或其它调起参数
+jump|只返回一个跳转地址，把买家带过去即可
+jsapi|JSAPI 支付：在公众号网页或小程序里调起，需要 ^sub_openid^
+app|APP 支付：返回客户端 SDK 所需的参数
+scan|付款码支付：商户扫买家的付款码，需要 ^auth_code^；成功时直接返回订单信息
+applet|小程序支付：返回跳转小程序所需的参数
+`}}
+
+<h2 id="response">返回参数</h2>
+{{table "字段|变量名|类型|示例|说明" `
+状态码|code|Int|0|^0^ 成功，其它值失败
+错误信息|msg|String||失败原因
+平台订单号|trade_no|String|2026010112000012345|
+调起方式|pay_type|String|qrcode|见下方「调起方式」
+调起参数|pay_info|String|https://qr.example.com/abc|内容随 ^pay_type^ 变化
+时间戳|timestamp|String|1767240001|
+签名|sign|String||用平台公钥校验
+签名类型|sign_type|String|RSA|
+`}}
+
+<h3 id="paytype">调起方式（pay_type）</h3>
+{{table "取值|pay_info 的内容|你需要做什么" `
+jump|支付页面的地址|让买家的浏览器跳转过去
+html|一段 HTML（自动提交的表单）|原样输出到一个空白页面
+qrcode|二维码的内容|生成二维码给买家扫
+urlscheme|拉起 App 或小程序的地址|在手机页面里跳转到该地址
+jsapi|JSON 字符串：JSAPI 调起参数|交给微信或支付宝的 JS 接口
+app|APP 支付参数|交给客户端的支付 SDK
+scan|JSON 字符串：已支付的订单信息|付款码支付已经成功，按返回内容处理订单
+`}}
+<p>如果只想拿到一个链接，把 <code>method</code> 设为 <code>jump</code>，返回的 <code>pay_type</code> 就一定是 <code>jump</code>。</p>
+
+<h2 id="example">示例</h2>
+<pre class="code"><code>curl -X POST {{.API}}api/pay/create \
+  --data-urlencode "pid=1001" \
+  --data-urlencode "method=web" \
+  --data-urlencode "device=pc" \
+  --data-urlencode "type=alipay" \
+  --data-urlencode "out_trade_no=20260101120000001" \
+  --data-urlencode "notify_url=https://shop.example.com/pay/notify" \
+  --data-urlencode "name=VIP会员" \
+  --data-urlencode "money=1.00" \
+  --data-urlencode "clientip=203.0.113.8" \
+  --data-urlencode "timestamp=1767240000" \
+  --data-urlencode "sign_type=RSA" \
+  --data-urlencode "sign=（计算出的签名）"</code></pre>
+<p>返回二维码：</p>
+<pre class="code"><code>{
+  "code": 0,
+  "trade_no": "2026010112000012345",
+  "pay_type": "qrcode",
+  "pay_info": "https://qr.example.com/abc",
+  "timestamp": "1767240001",
+  "sign": "…",
+  "sign_type": "RSA"
+}</code></pre>
+<p>付款码支付成功时，<code>pay_info</code> 是一个 JSON 字符串，包含 <code>type</code>、<code>trade_no</code>、<code>api_trade_no</code>、<code>buyer</code>、<code>money</code>。</p>
+<p class="note">拿到 <code>qrcode</code>、<code>jsapi</code> 这类结果后，买家是否付款仍然以<a href="/doc/notify">支付结果通知</a>为准；页面上需要即时反馈时可以轮询<a href="/doc/query">订单查询</a>。</p>
+{{end}}

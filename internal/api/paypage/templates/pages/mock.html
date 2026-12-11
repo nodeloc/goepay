@@ -1,0 +1,11 @@
+{{define "content"}}
+<section class="card pay" aria-labelledby="mock-title">
+  <p class="tag-test">测试通道 · 不产生真实扣款</p>
+  <h1 id="mock-title" class="sr">模拟支付</h1>
+  {{template "order" .D.Order}}
+  <form method="post" action="{{.D.ReturnPath}}" class="actions actions-col" data-once>
+    <button type="submit" class="btn btn-primary">模拟支付成功</button>
+  </form>
+  <p class="hint hint-sub">点击后，平台会像收到上游的付款通知一样处理这笔订单：入账并通知商户。仅用于开发联调。</p>
+</section>
+{{end}}

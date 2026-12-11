@@ -1,0 +1,329 @@
+# 部署指南
+
+本文说明如何把 GoePay 部署到生产环境：用 Docker Compose，或者用二进制 + systemd。两种方式用的是同一个程序、同一套配置，区别只在进程由谁来管。
+
+示例域名一律写作 `pay.example.com`，请换成你自己的域名。
+
+## 目录
+
+1. [组成与要求](#1-组成与要求)
+2. [配置项](#2-配置项)
+3. [用 Docker Compose 部署](#3-用-docker-compose-部署)
+4. [用二进制 + systemd 部署](#4-用二进制--systemd-部署)
+5. [首次启动之后](#5-首次启动之后)
+6. [反向代理与 HTTPS](#6-反向代理与-https)
+7. [备份与恢复](#7-备份与恢复)
+8. [升级与回退](#8-升级与回退)
+9. [主密钥](#9-主密钥)
+10. [日常运维](#10-日常运维)
+11. [上线前安全检查清单](#11-上线前安全检查清单)
+
+---
+
+## 1. 组成与要求
+
+GoePay 是一个单一二进制，前端页面和数据库迁移脚本都内嵌在里面。运行时有两个角色：
+
+| 角色 | 命令 | 作用 |
+| --- | --- | --- |
+| HTTP 服务 | `goepay server` | 商户收单接口、上游支付回调、收银台、管理后台与商户中心 |
+| 后台任务 | `goepay worker` | 商户回调（异步通知）投递与重试、订单超时关闭、自动结算、统计汇总、数据清理等 |
+
+两者都必须运行。小规模部署可以用 `goepay server --with-worker` 合在一个进程里；生产环境建议分开，这样重启 HTTP 服务不会打断正在投递的回调。
+
+外部依赖：
+
+- **PostgreSQL**：全部业务数据。开发与 CI 使用 18 版；建议使用仍在官方支持期内的版本。
+- **Redis**：登录会话、限流计数、任务互斥锁、配置变更广播。不存放业务数据，但清空它会让所有人掉登录、限流计数归零，所以生产环境应开启持久化并设置口令。
+
+`server` 可以横向扩展多个实例（无本地状态）；`worker` 可以运行多个实例，任务之间通过 Redis 锁和数据库行锁互斥，一般一个就够。
+
+进程运行期间不向本地磁盘写任何文件，可以放在只读文件系统里运行。日志输出到标准输出。
+
+## 2. 配置项
+
+配置全部来自环境变量（`GOEPAY_*`）。完整的说明和默认值见仓库根目录的 [`.env.example`](../.env.example)，这里只列出生产环境必须关注的：
+
+| 变量 | 生产环境的要求 |
+| --- | --- |
+| `GOEPAY_ENV` | **必填，没有默认值**（未设置时拒绝启动），生产设为 `prod`。此时强制要求站点地址为 https、Cookie 带 `Secure`、下发 HSTS，并禁止开启测试通道与内网回调 |
+| `GOEPAY_MASTER_KEY` | **必填，没有默认值**。见[第 9 节](#9-主密钥) |
+| `GOEPAY_DATABASE_URL` | PostgreSQL 连接串。数据库不在本机时请启用 TLS（`sslmode=verify-full`） |
+| `GOEPAY_REDIS_URL` | Redis 连接串，带口令；跨主机时用 `rediss://` |
+| `GOEPAY_SITE_URL` | 站点对外根地址，必须是 `https://`，例如 `https://pay.example.com/`。支付回调地址、支付页链接都由它拼出 |
+| `GOEPAY_HTTP_ADDR` | 监听地址。放在反向代理后面时只监听本机（默认 `127.0.0.1:8190`）；容器内为 `0.0.0.0:8190` |
+| `GOEPAY_TRUSTED_PROXIES` | 反向代理的 IP 或网段。**不设置就不会采信任何代理头**，所有请求的来源 IP 都会是反向代理的地址，按 IP 的限流与黑名单会失效 |
+| `GOEPAY_ALLOW_PRIVATE_NOTIFY`、`GOEPAY_ENABLE_MOCK_CHANNEL` | 保持 `false`（`prod` 下开启会拒绝启动） |
+| `GOEPAY_DEV_SMS_ENDPOINT`、`GOEPAY_DEV_WECHAT_OPEN_BASE`、`GOEPAY_DEV_WECHAT_API_BASE` | 仅开发联调用，生产不要设置（`prod` 下设置会拒绝启动） |
+
+进程启动时会读取工作目录下的 `.env`；已经存在的环境变量优先。配置有误时进程拒绝启动并说明原因。
+
+> 「系统设置」里的大部分业务参数（站点名称、结算规则、注册开关等）保存在数据库中，在管理后台修改，不属于环境变量。其中后台设置的站点地址优先于 `GOEPAY_SITE_URL`。
+
+## 3. 用 Docker Compose 部署
+
+相关文件：仓库根目录的 `Dockerfile`，以及 `deploy/` 下的 `docker-compose.yml`、`.env.example`。
+
+### 3.1 准备配置
+
+```sh
+cd deploy
+cp .env.example .env
+chmod 600 .env
+```
+
+编辑 `.env`，至少填写这四项：
+
+```sh
+GOEPAY_MASTER_KEY=          # openssl rand -base64 32
+GOEPAY_SITE_URL=https://pay.example.com/
+POSTGRES_PASSWORD=          # openssl rand -hex 24
+REDIS_PASSWORD=             # openssl rand -hex 24
+```
+
+两个口令会被拼进连接串，请只用字母和数字。缺少任何一项，`docker compose` 都会直接报错，不会带着空口令启动。
+
+### 3.2 构建镜像
+
+```sh
+docker compose build
+# 或者单独构建并打上版本号：
+docker build -t goepay:1.0.0 --build-arg VERSION=1.0.0 ..
+```
+
+镜像分三个阶段构建：编译前端 → 静态编译 Go 二进制（内嵌前端）→ 拷贝进一个只带 CA 证书和时区数据的最小运行镜像。运行时使用非 root 用户（UID 10001）。
+
+如果你在别处构建并推送了镜像，把 `.env` 里的 `GOEPAY_IMAGE` 指向它，然后 `docker compose pull`。
+
+### 3.3 初始化并启动
+
+```sh
+docker compose up -d postgres redis
+docker compose run --rm app migrate                                   # 建表
+docker compose run --rm app admin create --username admin --super     # 创建第一个管理员，按提示输入口令
+docker compose up -d
+docker compose ps                                                     # app 应为 healthy
+```
+
+没有默认账号，也没有默认口令：第一个管理员必须用命令创建。不方便交互输入时可以用 `--generate`（随机生成并只显示一次）或 `--password-stdin`。
+
+### 3.4 这份 compose 做了什么
+
+- 只有 `app` 对宿主机开放端口，并且默认只绑定 `127.0.0.1:8190`，等着宿主机上的反向代理来转发；PostgreSQL 和 Redis 只在 compose 的内部网络里可达。
+- `app` 和 `worker` 以只读根文件系统运行，去掉了全部 capability，禁止提权。
+- PostgreSQL 数据在 `pgdata` 卷，Redis 开启 AOF 持久化并要求口令，数据在 `redisdata` 卷。
+- 容器日志做了滚动（单文件 20MB，保留 5 个）。
+
+反向代理跑在宿主机上时，容器里看到的请求来源是 Docker 网桥的网关地址，所以示例把 `GOEPAY_TRUSTED_PROXIES` 设成了 `172.16.0.0/12`。因为端口只绑定在宿主机的 `127.0.0.1`，外部无法绕过反向代理直连，信任这个网段是安全的；如果你把端口绑到了公网地址，必须收紧它。
+
+## 4. 用二进制 + systemd 部署
+
+### 4.1 取得二进制
+
+在构建机上（需要 Go 与 Node.js，版本见 `go.mod` 和 `web/package.json`）：
+
+```sh
+cd web && pnpm install --frozen-lockfile && pnpm build && cd ..
+make build VERSION=1.0.0          # 产物在 bin/goepay，静态链接，可直接拷贝到服务器
+```
+
+必须先构建前端再编译：前端产物是在编译时嵌入二进制的。跳过前端构建得到的二进制，后台页面只会显示一个占位页。
+
+### 4.2 安装
+
+```sh
+install -m 0755 bin/goepay /usr/local/bin/goepay
+useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin goepay
+
+install -d -m 0750 -o root -g goepay /etc/goepay
+install -m 0640 -o root -g goepay .env.example /etc/goepay/goepay.env
+```
+
+编辑 `/etc/goepay/goepay.env`：设置 `GOEPAY_ENV=prod`，填写数据库与 Redis 连接串、`GOEPAY_SITE_URL`，并写入主密钥：
+
+```sh
+goepay keygen        # 输出一行 GOEPAY_MASTER_KEY=...，把它填进 goepay.env
+```
+
+这个文件里有主密钥和数据库口令，只允许 root 写、`goepay` 组读。
+
+### 4.3 初始化并启动
+
+管理命令需要读到同一份配置。`goepay` 会自动读取工作目录下的 `.env`，所以给配置文件建一个名为 `.env` 的链接，然后在这个目录里执行命令即可（不要用 shell 去 `source` 这个文件：连接串里的 `&`、`?` 等字符会被 shell 解释）：
+
+```sh
+ln -s goepay.env /etc/goepay/.env
+cd /etc/goepay
+
+goepay migrate
+goepay admin create --username admin --super
+
+cp /path/to/deploy/systemd/goepay-server.service /path/to/deploy/systemd/goepay-worker.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now goepay-server goepay-worker
+systemctl status goepay-server goepay-worker
+curl -fsS http://127.0.0.1:8190/healthz
+```
+
+两个 unit 都做了沙箱加固：专用的无特权用户、只读的系统目录、私有 `/tmp`、不保留任何 capability、限制可用的系统调用和地址族。进程不需要写本地磁盘，所以没有配置任何可写目录。如果你的发行版 systemd 较旧、不认识其中某些指令，它会给出警告并忽略，不影响启动。
+
+PostgreSQL 和 Redis 的安装与加固不在本文范围内，至少请做到：不对公网监听、设置强口令、数据目录所在磁盘有监控。
+
+## 5. 首次启动之后
+
+用刚创建的管理员登录 `https://pay.example.com/admin/`，按顺序完成：
+
+1. **给管理员开启两步验证**。后台能改通道参数、能给商户加减余额，值得多一道保护。
+2. **系统设置**：站点名称、订单有效期、结算规则、注册开关等。
+3. **支付方式与通道**：添加通道、填写上游参数（密钥和证书内容直接粘贴进表单，加密后入库，不落在磁盘上）。通道默认是关闭的，确认参数无误后再开启。
+4. **回调地址**：异步通知地址由 GoePay 在下单时随请求交给上游，形如 `https://pay.example.com/pay/notify/<订单号>/`。需要在支付机构的商户平台预先登记回调域名或授权目录的产品，请登记这个域名。
+5. **用一个测试商户走一遍真实的小额支付和退款**，确认上游回调能到达、商户回调能发出。
+
+平台 RSA 密钥对（使用 RSA 签名接口的商户用平台公钥验证回调与响应）在首次启动时自动生成；`goepay keygen --platform` 可以查看平台公钥。
+
+如果你是从易支付迁移过来的，请先看 [从易支付迁移](migration-from-epay.md)：导入要在一个刚完成迁移的空库上进行，上面这些设置大多会被一并带过来。
+
+## 6. 反向代理与 HTTPS
+
+GoePay 自己只讲 HTTP，HTTPS 由前面的反向代理负责。仓库里有两份可以直接改用的示例：
+
+- `deploy/caddy/Caddyfile`：自动申请和续期证书，配置最少；
+- `deploy/nginx/goepay.conf`：证书自己管理（或配合 ACME 客户端）。
+
+不管用哪个，都要保证三件事：
+
+**一、来源 IP 传递正确。** 反向代理要把客户端地址放进 `X-Forwarded-For` / `X-Real-IP`，并且**覆盖**而不是追加客户端自带的同名请求头；GoePay 这边把反向代理的地址写进 `GOEPAY_TRUSTED_PROXIES`。只有来自可信代理的请求，这些请求头才会被采信。这直接关系到登录限流、IP 黑名单和日志里的来源地址是否可靠。
+
+**二、不要改写路径和请求体。** 支付机构的回调是带签名的，请原样转发，不要在代理层做重写、压缩请求体或者加 WAF 规则去改参数。
+
+**三、超时要留足。** 下单接口会同步请求上游支付机构，代理的读超时建议不低于 60 秒。
+
+其它建议：
+
+- 请求体上限设为 2MB 左右即可（GoePay 自身的上限是 1MB，证书等内容以文本形式提交）。
+- 管理后台（`/admin`）可以在代理层加一道来源 IP 白名单，两份示例里都有注释掉的写法。
+- HSTS 等安全响应头由 GoePay 在生产模式下自行下发，代理层不要重复添加。
+- 如果前面还有 CDN，要把 CDN 的回源地址段也纳入「可信代理」的考虑，并确认 CDN 不会缓存接口响应。支付回调建议不走 CDN。
+
+## 7. 备份与恢复
+
+需要备份的只有两样东西：
+
+| 内容 | 位置 | 说明 |
+| --- | --- | --- |
+| 数据库 | PostgreSQL | 全部业务数据 |
+| 主密钥 | `GOEPAY_MASTER_KEY` | 数据库里的敏感字段是用它加密的。**只有数据库备份而没有主密钥，这些字段无法解密** |
+
+主密钥和数据库备份请分开保存：放在一起，等于把保险柜和钥匙放在一起。
+
+数据库备份示例（Compose 部署）：
+
+```sh
+docker compose exec -T postgres pg_dump -U goepay -d goepay -Fc > goepay-$(date +%F).dump
+```
+
+恢复：
+
+```sh
+docker compose stop app worker
+docker compose exec -T postgres dropdb -U goepay goepay
+docker compose exec -T postgres createdb -U goepay goepay
+docker compose exec -T postgres pg_restore -U goepay -d goepay --no-owner < goepay-2026-01-01.dump
+docker compose up -d
+```
+
+建议：每天至少一次全量备份并异地保存；对账要求高的话开启 WAL 归档做时间点恢复；定期在另一台机器上真的恢复一次，确认备份可用。
+
+Redis 不需要备份。丢失它的数据的后果是：所有人需要重新登录，限流计数与通道轮询位置重置，正在等待的定时任务会在下一个周期重新调度。
+
+## 8. 升级与回退
+
+升级前先读发布说明，然后：
+
+1. 备份数据库。
+2. 换上新版本的镜像或二进制。
+3. 执行 `goepay migrate`。迁移是幂等的，已执行过的不会重复执行；`goepay migrate --status` 可以查看状态。
+4. 重启 `server` 和 `worker`。
+
+Compose 部署：
+
+```sh
+docker compose build            # 或 pull
+docker compose stop worker
+docker compose run --rm app migrate
+docker compose up -d
+```
+
+`server` 和 `worker` 启动时都会检查表结构版本，数据库还没迁移到位时会拒绝启动并提示先执行迁移。
+
+收到停止信号后，进程会停止接收新请求，等在途请求与任务结束（最长 `GOEPAY_SHUTDOWN_TIMEOUT_SECONDS` 秒）后退出。上游回调在这段时间里失败的话，支付机构会重试，不会丢单。
+
+**回退**：迁移只有向前的脚本，没有自动的向后迁移。需要回退到旧版本时，用升级前的数据库备份恢复。因此升级务必先备份，并尽量安排在低峰期。
+
+## 9. 主密钥
+
+`GOEPAY_MASTER_KEY` 是 base64 编码的 32 字节随机数，用来加密数据库里的这些字段：
+
+- 商户的接口密钥；
+- 通道参数（上游的密钥、证书、私钥）；
+- 管理员与商户的两步验证密钥；
+- 公众号 / 小程序的 AppSecret；
+- 系统设置里标记为敏感的项（平台 RSA 私钥、SMTP 口令等）。
+
+此外，一些防篡改的短令牌（例如支付页链接里的校验串）也由它派生。
+
+**丢失**：上述字段全部无法解密，等于所有商户密钥和通道参数作废，需要逐个重新配置。没有任何后门可以恢复。
+
+**泄露**：如果攻击者同时拿到了数据库，上述字段等同于明文。
+
+**关于轮换**：当前版本没有内置的主密钥轮换命令。直接改掉环境变量里的主密钥会导致已有密文全部解不开，**不要这样做**。在轮换工具提供之前，请把主密钥当作长期密钥保管好；如果怀疑主密钥泄露，真正需要做的是更换它所保护的那些密钥——重置商户接口密钥、到各支付机构更换通道密钥与证书、重新生成平台 RSA 密钥对、重置两步验证——因为只换主密钥并不能让已经泄露的内容重新变得安全。
+
+保管建议：
+
+- 生成后立刻离线备份一份（密码管理器、保险柜里的纸质件）；
+- 不要写进镜像、不要提交到版本库、不要出现在工单和聊天记录里；
+- 承载它的文件权限设为 600 / 640；有条件时用密钥管理服务或编排系统的 secret 机制注入环境变量。
+
+## 10. 日常运维
+
+**健康检查**：`GET /healthz`，数据库和 Redis 都正常时返回 200，否则 503。只回答「好 / 不好」，具体原因在日志里。它只在 `server` 上有。
+
+**日志**：结构化日志（默认 JSON）写到标准输出，由 Docker 或 journald 收集。日志里不会出现密钥、签名串和完整的证书。常用查看方式：
+
+```sh
+docker compose logs -f app worker
+journalctl -u goepay-server -u goepay-worker -f
+```
+
+**后台任务**：每个定时任务最近一次的运行时间、耗时和结果都有记录（数据库的 `jobs` 表）。回调长时间不投递、订单不自动关闭，通常是 `worker` 没有在运行。
+
+**数据清理**：`worker` 会按「系统设置 → 数据清理」里的保留天数，定期删除过期的未支付订单、通知记录、风控事件和操作日志。已支付的订单、退款、余额流水不会被清理。
+
+**常用命令**：
+
+```sh
+goepay version
+goepay migrate --status
+goepay admin list
+goepay admin passwd --username <用户名> --generate        # 重置口令
+goepay admin passwd --username <用户名> --reset-totp      # 验证器丢失时关闭两步验证
+```
+
+Compose 部署时把 `goepay` 换成 `docker compose run --rm app`；systemd 部署时在 `/etc/goepay` 目录下执行。
+
+## 11. 上线前安全检查清单
+
+- [ ] `GOEPAY_ENV=prod`；`GOEPAY_SITE_URL` 是 https 地址
+- [ ] 主密钥是新生成的随机值，已离线备份，且与数据库备份分开保存
+- [ ] `.env` / `goepay.env` 权限为 600 / 640，没有进入版本库和镜像
+- [ ] PostgreSQL、Redis 没有对公网开放，都设置了强口令
+- [ ] GoePay 的端口只监听本机或内网，公网流量只能经反向代理进入
+- [ ] `GOEPAY_TRUSTED_PROXIES` 只包含你自己的反向代理；反向代理会覆盖客户端自带的 `X-Forwarded-For`
+- [ ] 全站 HTTPS，HTTP 跳转到 HTTPS，证书会自动续期
+- [ ] 所有管理员都使用强口令并开启了两步验证；没有共用账号
+- [ ] 管理后台有来源 IP 限制，或者至少有登录告警
+- [ ] `GOEPAY_ENABLE_MOCK_CHANNEL`、`GOEPAY_ALLOW_PRIVATE_NOTIFY` 都是 `false`
+- [ ] `server` 和 `worker` 都在运行，健康检查已接入监控
+- [ ] 数据库有每日备份，并且实际演练过一次恢复
+- [ ] 各支付机构后台的回调地址已指向新地址，并做过一笔真实的小额支付与退款
+- [ ] 服务器时间已同步（NTP）。时间偏差会导致上游签名校验和两步验证失败

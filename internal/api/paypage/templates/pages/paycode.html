@@ -1,0 +1,41 @@
+{{define "content"}}
+<section class="card pay" aria-labelledby="payee-title">
+  <header class="payee">
+    <p class="payee-label">付款给</p>
+    <h1 id="payee-title" class="payee-name">{{if .D.MerchantName}}{{.D.MerchantName}}{{else}}商户{{end}}</h1>
+    <p class="payee-id">商户号 <span class="mono">{{.D.MerchantID}}</span></p>
+  </header>
+  <form method="post" class="form" id="paycode-form" novalidate data-once>
+    {{if .D.Error}}<p class="form-error" role="alert">{{.D.Error}}</p>{{end}}
+    <div class="field">
+      <label for="money">付款金额（元）</label>
+      <div class="money">
+        <span class="cur" aria-hidden="true">¥</span>
+        <input id="money" name="money" type="text" inputmode="decimal" autocomplete="off" required maxlength="10"
+               pattern="[0-9]+(\.[0-9]{1,2})?" placeholder="0.00" value="{{.D.Amount}}" aria-describedby="money-help">
+      </div>
+      <p class="help" id="money-help">单笔 {{.D.Min}} 元起{{if .D.Max}}，最高 {{.D.Max}} 元{{end}}</p>
+    </div>
+    <div class="field">
+      <label for="remark">备注（选填）</label>
+      <input id="remark" name="remark" type="text" maxlength="30" autocomplete="off" value="{{.D.Remark}}">
+    </div>
+    {{if .D.Types}}
+    <fieldset class="field">
+      <legend>支付方式</legend>
+      <div class="radios">
+        {{range .D.Types}}
+        <label class="radio">
+          <input type="radio" name="type" value="{{.Name}}"{{if eq .Name $.D.Selected}} checked{{end}}>
+          <img src="{{payIcon .Name}}" alt="" width="28" height="28">
+          <span>{{.ShowName}}</span>
+        </label>
+        {{end}}
+      </div>
+    </fieldset>
+    {{end}}
+    <input type="hidden" name="form_id" value="{{.D.FormID}}">
+    <button type="submit" class="btn btn-primary btn-block">确认付款</button>
+  </form>
+</section>
+{{end}}

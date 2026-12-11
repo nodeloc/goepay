@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GoePay app icon</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.gp-tile{transform-box:fill-box;transform-origin:50% 50%}
+.gp-s{stroke-dasharray:170;stroke-dashoffset:0}
+.gp-bar{transform-box:fill-box}
+.gp-line{transform-box:fill-box}
+@media (prefers-reduced-motion: no-preference){
+.gp-anim .gp-tile{animation:gp-tile var(--dur) cubic-bezier(.3,.7,.2,1) infinite}
+.gp-anim .gp-s{animation:gp-s var(--dur) ease-out infinite}
+.gp-anim .gp-bar{animation:gp-bar var(--dur) cubic-bezier(.5,0,.2,1.4) infinite}
+.gp-anim .gp-line{animation:gp-line var(--dur) cubic-bezier(.2,.8,.2,1) infinite}
+.gp-anim .gp-l2{animation-delay:calc(var(--dur) * .02)}
+.gp-anim .gp-l3{animation-delay:calc(var(--dur) * .04)}
+}
+@keyframes gp-tile{0%{transform:scale(.6);opacity:0}9%{transform:scale(1.05);opacity:1}15%{transform:scale(1)}100%{transform:scale(1)}}
+@keyframes gp-s{0%,8%{stroke-dashoffset:170}36%{stroke-dashoffset:0}100%{stroke-dashoffset:0}}
+@keyframes gp-bar{0%,28%{transform:translateY(-70px);opacity:0}30%{opacity:1}42%{transform:translateY(0)}100%{transform:translateY(0);opacity:1}}
+@keyframes gp-line{0%,42%{transform:translateX(20px);opacity:0}52%{transform:translateX(0);opacity:1}60%{transform:translateX(0)}66%{transform:translateX(-6px)}76%{transform:translateX(0)}100%{transform:translateX(0);opacity:1}}
+</style>
+</helmet>
+<div class="{{animClass}}" style="width: 560px; height: 560px; box-sizing: border-box; background: #0A0F1F; display: flex; align-items: center; justify-content: center; --dur: {{dur}}">
+<svg width="320" height="320" viewBox="0 0 120 120" role="img" aria-label="GoePay app icon">
+<defs><clipPath id="gp-icon-clip"><rect x="4" y="4" width="112" height="112" rx="24"></rect></clipPath></defs>
+<g class="gp-tile">
+<rect x="0" y="0" width="120" height="120" rx="27" fill="{{coin}}"></rect>
+<g clip-path="url(#gp-icon-clip)">
+<line class="gp-line" x1="20" y1="46" x2="40" y2="46" stroke="#4BE3A6" stroke-width="6" stroke-linecap="round"></line>
+<line class="gp-line gp-l2" x1="13" y1="60" x2="42" y2="60" stroke="#4BE3A6" stroke-width="6" stroke-linecap="round"></line>
+<line class="gp-line gp-l3" x1="20" y1="74" x2="36" y2="74" stroke="#4BE3A6" stroke-width="6" stroke-linecap="round"></line>
+</g>
+<path class="gp-s" d="M89 43 C85 33 55 31 54 46 C53 59 87 57 86 73 C85 88 53 89 49 77" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"></path>
+<path class="gp-bar" d="M70 25 V95" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"></path>
+</g>
+</svg>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"coin":{"editor":"color","default":"#3A63FF","options":["#3A63FF","#12A06A","#F2A516","#0A0F1F"]},"animate":{"editor":"boolean","default":true},"seconds":{"editor":"range","default":3.6,"min":1.5,"max":8,"step":0.1,"unit":"s"},"$preview":{"width":560,"height":560}}'>
+class Component extends DCLogic {
+renderVals() {
+const on = this.props.animate ?? true;
+return { coin: this.props.coin ?? '#3A63FF', animClass: on ? 'gp-anim' : '', dur: (this.props.seconds ?? 3.6) + 's' };
+}
+}
+</script>
+</body>
+</html>

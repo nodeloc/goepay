@@ -1,0 +1,182 @@
+# GoePay 与易支付协议的兼容性说明
+
+本文写给从易支付迁移到 GoePay 的商户与对接开发者：哪些地方完全一致、哪些地方 GoePay 有意做得不同，以及需要你检查的代码。
+
+- 接口逐个字段的定义见 [`openapi.yaml`](openapi.yaml)；平台站点的 `/doc` 也有同样内容的开发文档。
+- 平台侧的数据迁移（导入器、密钥对、上游回调地址）见 [`migration-from-epay.md`](migration-from-epay.md)。
+- 文中「易支付」指公开发行版易支付的行为及其公开的接口文档。各分支、各版本之间可能有出入；对易支付一侧没有逐一核实的地方，文中写明「未验证」。
+- GoePay 一侧的每一条都对照过网关源码与测试，并在本地自测环境里实际调用确认过（下文标注了依据）。
+
+## 结论
+
+绝大多数商户**不需要改代码**：接口地址、参数名、签名算法、返回字段、成功码与错误码的形状都与易支付一致。
+下面「有意不同」一节列出的情况，只有用到相应写法的商户才需要调整，迁移前请逐条自查（文末有清单）。
+
+## 1. 保持一致的部分
+
+| 项目 | 说明 |
+| --- | --- |
+| 接口地址 | V1：`/submit.php`、`/mapi.php`、`/api.php?act=query\|settle\|order\|orders\|refund`；V2：`/api/pay/submit\|create\|query\|refund\|refundquery\|close`、`/api/merchant/info\|orders`、`/api/transfer/submit\|query\|balance` |
+| 签名 | 去掉 `sign`、`sign_type` 和空值，按参数名 ASCII 升序，`k=v` 用 `&` 连接、值不做 URL 编码；MD5 为 `md5(串 + 商户密钥)` 小写；RSA 为 SHA256withRSA + Base64，请求用商户私钥，响应与通知用平台私钥 |
+| 成功码 | V1 成功 `code=1`（`/api.php?act=refund` 成功为 `0`）；V2 成功 `code=0`，成功响应带 `timestamp`、`sign_type`、`sign` |
+| 错误形状 | `{"code": 负数, "msg": "中文提示"}`，HTTP 状态码 200（限速除外，见 2.4）。`-1` 业务失败、`-3` 签名错误、`-4` 未传参数 / `No Route`、`-5` `No Act!` |
+| 参数校验文案 | 必填项与格式错误的提示沿用易支付的写法，如「订单号(out_trade_no)不能为空」「金额不合法」 |
+| 商户订单号 | 只能由字母、数字和 `. _ - \|` 组成；同一商户重复提交：未支付且参数一致返回原订单，已支付拒绝，参数有变化拒绝 |
+| 商品名称 | 超过 127 字节自动截断（GoePay 不会截断半个汉字） |
+| 页面跳转支付 | 不传 `type` 进入收银台；完全没有 `pid` 时输出「你还未配置支付接口商户！」 |
+| `/mapi.php` 返回 | `payurl`、`qrcode`、`urlscheme` 三者只返回一个；`device=jump` 只返回 `payurl` |
+| `/api.php` | `pid` + 商户密钥直接鉴权；`act=query` 字段为 `orders` / `orders_today` / `orders_lastday`（与易支付程序的实际输出一致）；没有结算记录时 `act=settle` 返回 `code=-1` |
+| 只收 POST 的接口 | 用 GET 访问 V2 接口返回 `{"code":-4,"msg":"未传入任何参数"}`；`/api/*` 下不存在的路径返回 `{"code":-4,"msg":"No Route"}` |
+| 支付结果通知 | GET 请求商户的 `notify_url`，参数拼在地址后；V1 字段为 `pid, trade_no, out_trade_no, type, name, money, trade_status, param, sign, sign_type`，V2 另有 `api_trade_no, buyer, addtime, endtime, timestamp`；`trade_status` 固定为 `TRADE_SUCCESS` |
+| 通知重试 | 立即、1 分钟、9 分钟、40 分钟、1 小时，共 5 次（平台可调低次数）；之后可在后台或商户中心手动重发 |
+| 同步跳转 | 买家付款后带着与异步通知相同的参数跳回 `return_url` |
+
+## 2. 有意不同之处
+
+每条按「易支付 → GoePay → 你需要做什么」说明。
+
+### 2.1 通知里的 `money` 固定两位小数
+
+- **易支付**：通知里的 `money` 是订单表里存的金额。
+- **GoePay**：`money` 一律格式化为两位小数。下单时传 `money=5`，通知里是 `money=5.00`；传 `1.5`，通知里是 `1.50`。
+- **你需要做什么**：如果核对金额时拿通知里的字符串和自己下单时传的字符串直接比较，请下单时就传两位小数（`"5.00"`），或者比较前把两边都规整成两位小数。不要转成浮点数比较。
+- 依据：`internal/service/trade/notify.go`（`NotifyParams`）；本地自测实际收到的通知。
+
+### 2.2 V1 / V2 通知的字段不同，空值字段不发送
+
+- **GoePay**：通知用哪一套字段和签名，取决于**下单请求用的签名算法**，而不是调用的接口路径：MD5 签名的请求 → V1 通知（MD5，商户密钥）；RSA 签名的请求 → V2 通知（RSA，平台私钥）。
+  V2 通知比 V1 多出 `api_trade_no`、`buyer`、`addtime`、`endtime`、`timestamp`；其中 `api_trade_no`、`buyer`、`param` 为空时不出现在通知里。
+- 与易支付文档对 V2 通知的字段描述一致；这里单独列出，是因为在 V1 / V2 之间切换签名方式的商户最容易在这里出错。
+- **你需要做什么**：验签时把收到的**全部**参数交给签名函数，不要按固定的字段白名单取值——平台今后可能增加字段。
+  另外，`notify_url` 不要自带查询参数（`?a=b`）：这些参数不在签名范围内，带着它们验签会失败；需要透传数据请用 `param`。这一点两边相同。
+- 依据：`internal/service/trade/notify.go`；网关测试 `TestVerifyErrors`（V1 接口用 RSA 签名时订单回调走 V2，反之亦然）。
+
+### 2.3 金额最多两位小数，多了直接拒绝
+
+- **易支付**：只检查金额是正数且由数字和小数点组成，`1.001` 这样的金额可以下单，入库时被舍入。
+- **GoePay**：下单、退款、代付的金额超过两位小数一律拒绝，返回 `{"code":-1,"msg":"金额不合法"}`（退款为「金额输入错误」，代付为「转账金额输入不规范」）。`1`、`1.5`、`1.50` 都可以。
+- **你需要做什么**：确认传给平台的金额不会出现三位及以上小数（常见于按折扣计算后没有取整）。
+- 依据：`internal/money`（`Parse`）、`internal/api/gateway/v1.go`（`parseOrderParams`）；本地自测 `/mapi.php` 与 `/api/pay/create` 传 `1.001` 均返回「金额不合法」。
+
+### 2.4 限速：按 IP 超限返回 HTTP 429
+
+- **易支付**：商户接口没有这一层限速（未验证所有版本）。
+- **GoePay**：
+  - 按客户端 IP 超限：HTTP **429**，响应头 `Retry-After: 60`，JSON 接口的响应体是 `{"code":-1,"msg":"请求过于频繁，请稍后再试"}`；页面跳转接口返回同样提示的 HTML 页。`/api.php`（明文密钥接口）有单独、更严格的 IP 限额。
+  - 按商户超限（验签通过之后才计数，伪造请求不会占用你的额度）：HTTP 200，`code=-1`，提示同上。
+  - 上限在平台后台配置，0 表示不限。
+  - 上游支付机构的回调（`/pay/notify/...`）按来源 IP 单独限速，默认每 IP 600 次 / 分钟（后台「交易设置」`notify_limit_ip_per_minute`，0 不限），超限返回 HTTP 429、响应体 `fail`，上游会按自己的重试策略再次通知。商户接口的限额不受影响。
+- **你需要做什么**：HTTP 客户端遇到 429 时不要当成「响应解析失败」，按 `Retry-After` 稍后重试。官方 SDK 已把 429 作为接口错误抛出，并带上 `Retry-After` 的秒数。
+- 依据：`internal/api/gateway/gateway.go`（`limitIP`、`allowPID`）；网关测试 `TestRateLimit`；本地自测用 SDK 实测到 HTTP 429 + `Retry-After: 60`。
+
+### 2.5 通知成功的判定
+
+- **易支付**：商户的响应体里**包含** `success`（或 `SUCCESS`、`Success`）就算成功。
+- **GoePay**：响应体去掉 UTF-8 BOM 与首尾空白后，**以** `success` **开头**（不区分大小写）就算成功。`success`、` SUCCESS\n`、`success<br>`、`Success!` 都可以；`ok`、`fail`、`unsuccess`、`{"result":"success"}`、HTML 页面中间夹带的 `success` 不算，会进入重试。
+  这样既兼容易支付商户常见的写法，又避免把「错误页里恰好出现 success 字样」误判为成功。
+- **你需要做什么**：通知处理成功后输出 `success`。如果你的代码把 `success` 放在 JSON 或 HTML 里面返回，需要改成直接输出。
+- 依据：`internal/worker/jobs_trade.go`（`isSuccessAck`）；worker 测试 `TestIsSuccessAck`、`TestNotifyDeliversSignedCallback`。
+
+### 2.6 同一个 `out_refund_no` 换了金额会被拒绝
+
+- **易支付**：`out_refund_no` 已存在时直接返回那笔已有退款（`code=0`），不管这次请求的金额是多少；单号长度不超过 5 个字符时不做去重。
+- **GoePay**：`out_refund_no` 是严格的幂等键：
+  - 同一单号、同一订单、同一金额：返回已有的那笔退款（`code=0`），不会重复退款；
+  - 同一单号但金额不同：`{"code":-1,"msg":"商户退款单号已存在，但退款金额与本次请求不一致"}`；
+  - 同一单号用在另一笔订单上：`code=-1`「商户退款单号已被其它订单使用」；
+  - 同一单号重试一笔**已失败**的退款：`code=-1`，提示更换单号；
+  - 任何长度的单号都参与去重。
+- **你需要做什么**：每一笔新的退款用新的 `out_refund_no`；只在「同一笔退款的重试」时复用旧单号。
+- 依据：`internal/service/trade/refund.go`（`existingRefund`）、`internal/api/gateway/v2.go`（`v2Refund`）；本地自测四种 SDK 均实测到换金额被拒。
+
+### 2.7 POST 带了请求体时只取请求体
+
+- **易支付**：页面跳转支付优先读取地址里的参数（查询串里有 `pid` 时只看查询串），否则读表单。
+- **GoePay**：POST 请求带了请求体参数时**只取请求体**，地址里的参数被忽略；请求体为空时才取地址里的参数。两者不合并，因为签名覆盖的是「一次请求里的那一组参数」。例外：`/api.php` 会把请求体里没有的参数（通常是 `act`）从地址里补进来。
+- **你需要做什么**：不要把一部分参数放在提交地址上、另一部分放在表单里。最常见的写法——表单 `action` 指向 `/submit.php`、所有参数都是隐藏字段——不受影响。
+- 依据：`internal/api/gateway/gateway.go`（`readParams`）；本地自测请求体与查询串给出不同的 `out_trade_no` 时，网关按请求体查单。
+
+### 2.8 `channel_id`、`cert_no` 等扩展参数被忽略
+
+- **易支付**：`channel_id`（指定子通道）、`merchant_id`（进件商户）、`cert_no` / `cert_name` / `min_age`（限制买家实名或年龄，仅部分支付宝接口）会影响选路或传给上游。
+- **GoePay**：商户接口不读取这些参数，传了也不报错，订单按商户组规则正常选路；实名、年龄限制不会生效。
+- **你需要做什么**：依赖「指定通道」的商户，请让平台在后台用商户组规则（指定通道 / 轮询组）实现；依赖买家实名或年龄限制的业务，迁移前请与平台确认替代方案。
+- 依据：`internal/api/gateway/v1.go`（`parseOrderParams` 只读取协议列出的字段）；本地自测带 `channel_id=999` 下单，订单实际走了规则选出的通道。
+
+### 2.9 通知地址不能指向内网
+
+- **GoePay**：投递通知前检查目标地址解析出的 IP，回环、内网、链路本地和保留地址一律拒绝（直接放弃，不重试），也不会跟随重定向到这类地址。只允许 `http` / `https`。每次请求默认超时 10 秒（平台可调），只读取响应体前 4 KB，请求头 `User-Agent: GoePay-Notify/1.0`。
+- **易支付**：没有这类限制（未验证所有版本）。
+- **你需要做什么**：`notify_url` 必须是平台能从公网访问的地址。确实部署在同一内网的私有化场景，由平台管理员评估后开启 `GOEPAY_ALLOW_PRIVATE_NOTIFY`（仅建议开发测试使用）。
+- 依据：`internal/worker/jobs_trade.go`、`internal/httpx`（`SafeClient`）。
+
+### 2.10 退款查询的 `status`
+
+- **易支付文档**：`status` 为 0 表示失败，1 表示成功。
+- **GoePay**：`status=1` 成功；**处理中和失败都是 0**，用 `msg` 区分（「退款处理中」/「退款失败：原因」）。退款接口本身在上游仍处理中时也返回 `code=0`，`msg` 为「退款已受理，正在处理中……」。
+- **你需要做什么**：`status=0` 时不要立即判定失败，看 `msg`，或稍后再查。
+- 依据：`internal/api/gateway/v2.go`（`v2RefundQuery`）。
+
+### 2.11 V1 退款（`/api.php?act=refund`）上游处理中也返回成功码
+
+- **GoePay**：V1 退款没有商户退款单号，无法安全重试；为了避免商户把「处理中」当成失败而重复提交造成多退，上游仍在处理时同样返回 `code=0`，`msg` 为「退款已受理，正在处理中，退款金额¥…」，最终结果由平台的查询任务收敛。该接口必须用 POST。
+- **你需要做什么**：需要确切的退款结果与幂等保护，请改用 V2 的 `/api/pay/refund` + `out_refund_no`，再用 `/api/pay/refundquery` 查询。
+
+### 2.12 V2 写接口拒绝重复使用的签名（防重放）
+
+- **易支付**：V2 只校验 `timestamp` 在时间窗内，同一份已签名的请求在时间窗内可以被原样重放（未验证所有版本）。
+- **GoePay**：下单 `/api/pay/create`、关单 `/api/pay/close`、退款 `/api/pay/refund`、代付提交 `/api/transfer/submit` 这四个写接口，验签通过后按「商户 + 签名」记录已使用的签名，600 秒（时间窗 ±300 秒）内同一签名第二次出现返回签名错误 `{"code":-3,"msg":"签名已被使用（重复的请求），请更新 timestamp 后重新签名"}`，不会执行任何业务。查询类接口不受影响。`out_refund_no` 仍是选填。
+- **你需要做什么**：每次请求（包括重试）都重新取 `timestamp` 并重新签名，不要缓存签好的参数原样重发。RSA / MD5 签名都是确定性的：同一秒内参数完全相同的两次请求签名也相同，第二次会被拒绝，重试前至少间隔 1 秒。需要幂等重试的退款请带上 `out_refund_no`（重新签名后用同一个单号重试，结果与首次一致，不会重复退款）。官方 SDK 每次调用都会重新签名。
+- 依据：`internal/api/gateway/verify.go`（`once`）；网关测试 `TestV2WriteReplayRejected`。
+
+### 2.13 对接上游易支付通道（epay 插件）的要求
+
+这一节针对平台把**另一家易支付**接为上游通道的情形，与商户接入无关：
+
+- **接口地址必须是 https**：通道参数 `apiurl` 只接受 `https://`（仅在非生产环境 `GOEPAY_ENV` 不是 `prod` 时允许 `http://`），否则下单、查单、退款都报「接口地址必须使用 https://」。易支付 V1 的 MD5 签名不覆盖传输层，明文 http 可被篡改与重放。
+- **商品名里的 `&`、`=` 会被替换为空格**后再提交上游：V1 签名串不做转义，这两个字符会让签名串被重新切分（参数拼接攻击）。
+- **上游异步通知中任何参数值含 `&`、参数名含 `&` 或 `=` 时一律拒绝**（不入账，按验签失败处理）。
+- **主动查单不再只看状态**：上游查单响应缺少金额、金额与订单金额不一致、或订单号不一致时不入账（报错，等待上游通知或人工处理）。
+- 依据：`internal/channel/epay`（`loadConfig`、`sanitizeValue`、`parse`、`query.go`）；测试 `TestNotifyRejectsResplitSignature`、`TestSubmitSanitizesName`、`TestAPIURLRequiresHTTPS`。
+
+## 3. GoePay 额外支持或更严格的地方（一般无需调整）
+
+| 项目 | 说明 |
+| --- | --- |
+| JSON 请求体 | 除表单外，接口也接受 `Content-Type: application/json` 的 JSON 对象（数字按原文、布尔转 `1` / `0`，嵌套对象与数组忽略） |
+| 签名算法与接口路径解耦 | V1 接口接受 `sign_type=RSA`（带 `timestamp`）的请求；V2 接口接受 `sign_type=MD5` 的请求。商户设置为「仅 RSA」时一律拒绝 MD5，也不能使用 `/api.php` |
+| MD5 签名大小写 | 请求里的 MD5 签名大小写都接受；平台发出的签名始终是小写 |
+| 时间戳 | RSA 签名的请求必须带 `timestamp`，与服务器时间相差不超过 300 秒（易支付一侧未验证） |
+| 回调地址校验 | `notify_url`、`return_url` 必须是 `http://` 或 `https://` 开头的地址，否则下单失败 |
+| 商户订单号长度 | 最长 64 个字符 |
+| `/api.php` 鉴权 | 密钥用常数时间比较；SDK 把密钥放在 POST 请求体里，避免出现在访问日志中 |
+| 订单列表 | `/api/merchant/orders` 的 `offset`、`limit` 可省略（默认 0 / 10，`limit` 最大 50），也接受 `page`；`status` 可过滤 0–3 |
+| 响应签名范围 | V2 响应只对顶层的字符串与数字字段签名；`null`、数组（如订单列表的 `data`）、对象不参与 |
+
+## 4. 暂未支持
+
+| 项目 | 说明 |
+| --- | --- |
+| `pay_type` 为 `wxplugin`、`wxapp` | 统一下单只会返回 `jump`、`html`、`qrcode`、`urlscheme`、`jsapi`、`app`、`scan` |
+| 订单状态 4（预授权） | 订单状态只有 0 未支付、1 已支付、2 已退款（含部分）、3 已冻结 |
+| 代付凭证接口 | `/api/transfer/proof` 不存在，返回 `No Route` |
+| 买家实名 / 年龄限制 | 见 2.8 |
+
+## 5. 迁移自查清单
+
+- [ ] 下单金额总是不超过两位小数，最好直接传两位小数的字符串（2.1、2.3）。
+- [ ] 通知处理成功后直接输出 `success`（不要包在 JSON 或 HTML 里，2.5）。
+- [ ] 验签使用收到的全部参数；`notify_url` 不带自己的查询参数（2.2）。
+- [ ] 每笔新退款使用新的 `out_refund_no`；退款查询 `status=0` 时看 `msg`（2.6、2.10）。
+- [ ] 表单提交时参数都在请求体里，没有拆到地址上（2.7）。
+- [ ] 没有依赖 `channel_id`、`cert_no`、`min_age` 等扩展参数（2.8）。
+- [ ] 通知地址可以从公网访问，不是内网地址（2.9）。
+- [ ] HTTP 客户端能处理 429 并按 `Retry-After` 重试（2.4）。
+- [ ] V2 写接口每次请求（含重试）都重新取 `timestamp` 并重新签名，不原样重发已签名的参数（2.12）。
+
+官方 SDK（仓库 `sdk/` 目录，Go / PHP / Python / Node.js）已经按上述规则实现：金额只接受两位小数以内的字符串、验签使用全部参数、通知处理示例只输出 `success`、429 作为接口错误抛出并带重试秒数。
+
+## 6. 未验证的事项
+
+- 易支付各分支（尤其是闭源版本）在时间戳校验、限速、通知地址限制上的具体行为没有逐一核实，上文已标注「未验证」。
+- 部分易支付文档把 `act=query` 的字段写作 `order_today` / `order_lastday`；GoePay 输出的是易支付程序实际使用的 `orders_today` / `orders_lastday`。如果你的代码是照着这类文档写的，请核对字段名。

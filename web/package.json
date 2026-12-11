@@ -1,0 +1,28 @@
+{
+  "name": "goepay-web",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.2.2",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev:admin": "pnpm --filter @goepay/admin dev",
+    "dev:merchant": "pnpm --filter @goepay/merchant dev",
+    "mock:admin": "GOEPAY_MOCK=1 pnpm --filter @goepay/admin dev",
+    "mock:merchant": "GOEPAY_MOCK=1 pnpm --filter @goepay/merchant dev",
+    "build": "pnpm --filter \"./apps/*\" build",
+    "typecheck": "tsc -p tsconfig.json && pnpm -r typecheck",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript": "~6.0.0",
+    "typescript-eslint": "^8.75.0",
+    "vite": "^8.4.0"
+  }
+}

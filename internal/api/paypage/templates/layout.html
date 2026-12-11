@@ -1,0 +1,84 @@
+{{define "layout"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="color-scheme" content="light dark">
+{{if .NoIndex}}<meta name="robots" content="noindex, nofollow">
+{{end}}{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}}">
+{{end}}<title>{{.Title}} - {{.SiteName}}</title>
+<link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "pay.css"}}">
+</head>
+<body class="p-{{.Page}}">
+<a class="skip" href="#main">跳到主要内容</a>
+<header class="hd">
+  <div class="hd-in">
+    {{if .NoIndex}}<span class="brand">{{template "mark"}}{{template "brand-name" .}}</span>
+    {{else}}<a class="brand" href="/">{{template "mark"}}{{template "brand-name" .}}</a>
+    <nav class="hd-nav" aria-label="站点导航">
+      <a href="/doc">开发文档</a>
+      <a class="hd-cta" href="/merchant/">商户中心</a>
+    </nav>{{end}}
+  </div>
+</header>
+<main id="main" class="main">
+{{block "content" .}}{{end}}
+</main>
+<footer class="ft">
+  <span>{{.SiteName}}</span>
+  <a href="/agreement">服务协议</a>
+  {{if not .NoIndex}}<a href="/doc">开发文档</a>{{end}}
+</footer>
+<script nonce="{{.Nonce}}">window.__GP__ = {{.Boot}};</script>
+<script src="{{asset "pay.js"}}" defer></script>
+</body>
+</html>
+{{end}}
+
+{{define "brand-name"}}{{if eq .SiteName "GoePay"}}<span class="brand-name wordmark"><b>go</b>epay</span>{{else}}<span class="brand-name">{{.SiteName}}</span>{{end}}{{end}}
+
+{{/* 品牌标识：蓝色硬币、白色货币符号、三条绿色速度线 */}}
+{{define "mark"}}<svg class="mark" viewBox="54 4 112 112" width="28" height="28" aria-hidden="true" focusable="false"><circle cx="110" cy="60" r="54" fill="#3A63FF"/><path d="M70 44h18M64 60h26M70 76h14" stroke="#4BE3A6" stroke-width="5" stroke-linecap="round"/><path d="M135 43C131 33 101 31 100 46c-1 13 33 11 32 27-1 15-33 16-37 4M116 25v70" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg>{{end}}
+
+{{/* 订单摘要：金额、商品、订单号 */}}
+{{define "order"}}
+<div class="order">
+  <p class="order-label">支付金额</p>
+  <p class="amount"><span class="cur" aria-hidden="true">¥</span><span class="sr">人民币</span>{{yuan .Amount}}<span class="sr">元</span></p>
+  <dl class="meta">
+    <div><dt>商品</dt><dd>{{.Name}}</dd></div>
+    <div><dt>订单号</dt><dd class="mono">{{.TradeNo}}</dd></div>
+    {{if .PayTypeName}}<div><dt>支付方式</dt><dd class="with-icon"><img src="{{payIcon .PayType}}" alt="" width="18" height="18">{{.PayTypeName}}</dd></div>{{end}}
+  </dl>
+</div>
+{{end}}
+
+{{/* 状态图标 */}}
+{{define "state-icon"}}
+{{if eq . "success"}}<svg class="state state-success" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="30"/><path d="M19 33l9 9 17-19" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+{{else if eq . "warn"}}<svg class="state state-warn" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="30"/><path d="M32 17v20M32 46v1" fill="none" stroke-width="5" stroke-linecap="round"/></svg>
+{{else if eq . "info"}}<svg class="state state-info" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="30"/><path d="M32 28v19M32 18v1" fill="none" stroke-width="5" stroke-linecap="round"/></svg>
+{{else}}<svg class="state state-error" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><circle cx="32" cy="32" r="30"/><path d="M22 22l20 20M42 22L22 42" fill="none" stroke-width="5" stroke-linecap="round"/></svg>
+{{end}}
+{{end}}
+
+{{/* 操作按钮组 */}}
+{{define "actions"}}
+{{if .}}<div class="actions">
+  {{range .}}<a class="btn{{if .Primary}} btn-primary{{else}} btn-ghost{{end}}" href="{{.Href}}">{{.Text}}</a>
+  {{end}}
+</div>{{end}}
+{{end}}
+
+{{/* 提示卡片：message 与 forward 页共用 */}}
+{{define "notice"}}
+<section class="card center" aria-labelledby="notice-title">
+  {{template "state-icon" .Kind}}
+  <h1 id="notice-title" class="title">{{.Heading}}</h1>
+  <p class="lead">{{.Msg}}</p>
+  {{template "actions" .Actions}}
+  {{if .RequestID}}<p class="reqid">请求编号 <span class="mono">{{.RequestID}}</span></p>{{end}}
+</section>
+{{end}}

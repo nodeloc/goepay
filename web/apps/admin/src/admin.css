@@ -1,0 +1,108 @@
+/* 管理后台专用样式（前缀 ad-）。只引用 tokens.css 的变量，不写死颜色；结构对应 design/admin/*.dc.html。 */
+
+/* ---------- 详情页头（OrderDetail 顶部卡片） ---------- */
+.ad-head { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+.ad-head-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 280px; }
+.ad-head-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.ad-head-title h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+.ad-head-sub { font-size: 12px; color: var(--ink-muted); overflow-wrap: anywhere; }
+.ad-head-actions { margin-left: auto; display: flex; gap: var(--space-2); flex-wrap: wrap; }
+
+/* ---------- 两栏布局：主栏 3 : 侧栏 2 ---------- */
+.ad-cols { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.ad-cols > .ad-col-main { flex: 3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.ad-cols > .ad-col-side { flex: 2 1 340px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.ad-cols > .ad-col-half { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+
+/* ---------- 进度步骤 ---------- */
+.ad-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.ad-step { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ad-step-rail { display: flex; align-items: center; gap: 8px; }
+.ad-step-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-content: center; flex: none; box-sizing: border-box; font-size: 12px; font-weight: 600; border: 2px solid var(--line-control); color: var(--ink-muted); }
+.ad-step-dot .pa-icon { width: 14px; height: 14px; }
+.ad-step-line { flex: 1; height: 2px; background: var(--line-control); }
+.ad-step--done .ad-step-dot { background: var(--success); border-color: var(--success); color: var(--on-success); }
+.ad-step--done .ad-step-line { background: var(--success); }
+.ad-step--current .ad-step-dot { border-color: var(--primary-text); color: var(--primary-text); }
+.ad-step--warn .ad-step-dot { border-color: var(--warning-text); color: var(--warning-text); }
+.ad-step--fail .ad-step-dot { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+.ad-step-name { font-size: 13px; font-weight: 600; }
+.ad-step-meta { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+
+/* ---------- 操作日志 / 时间线 ---------- */
+.ad-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; font-size: 13px; }
+.ad-timeline li { display: flex; gap: 10px; min-width: 0; }
+.ad-timeline-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--primary-text); }
+.ad-timeline-dot--success { background: var(--success-text); }
+.ad-timeline-dot--danger { background: var(--danger-text); }
+.ad-timeline-dot--warning { background: var(--warning-text); }
+.ad-timeline-dot--neutral { background: var(--ink-muted); }
+.ad-timeline-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.ad-timeline-time { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+
+/* ---------- 列表工具条里的统计文字 ---------- */
+.ad-tools-note { font-size: 12px; color: var(--ink-muted); margin-left: var(--space-2); }
+.ad-tools-note b { color: var(--ink); font-weight: 600; }
+.ad-muted { color: var(--ink-muted); }
+.ad-hint { font-size: 12px; color: var(--ink-muted); margin: 0; }
+.ad-danger-text { color: var(--danger-text); }
+.ad-success-text { color: var(--success-text); }
+.ad-nowrap { white-space: nowrap; }
+.ad-break { overflow-wrap: anywhere; word-break: break-all; }
+
+/* ---------- 表单弹窗 ---------- */
+.ad-form { display: flex; flex-direction: column; gap: var(--space-4); }
+.ad-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-4) var(--space-5); }
+.ad-form-grid > .ad-span-all { grid-column: 1 / -1; }
+.ad-form-section { display: flex; flex-direction: column; gap: var(--space-4); }
+.ad-form-section + .ad-form-section { padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.ad-form-section > h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.ad-switches { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-6); }
+
+/* ---------- 一次性密钥展示 ---------- */
+.ad-secret { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3); border: 1px dashed var(--line-control); border-radius: var(--radius-sm); background: var(--bg-raised); font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; word-break: break-all; }
+.ad-secret > span { flex: 1; min-width: 0; }
+
+/* ---------- 遮挡显示 ---------- */
+.ad-masked { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.ad-masked > span { overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- 可折叠筛选 ---------- */
+.ad-filter-toggle .pa-icon { transition: transform .15s; }
+.ad-filter-toggle[aria-expanded=true] .pa-icon { transform: rotate(180deg); }
+
+/* ---------- 小型 KPI 列表（详情页侧栏） ---------- */
+.ad-mini-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--space-3); }
+.ad-mini-stat { display: flex; flex-direction: column; gap: 4px; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-raised); min-width: 0; }
+.ad-mini-stat > span:first-child { font-size: 12px; color: var(--ink-muted); }
+.ad-mini-stat > b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ad-mini-stat > small { font-size: 12px; color: var(--ink-muted); }
+
+/* ---------- 范围输入 / 省略 ---------- */
+.ad-range { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.ad-range > .pa-input { flex: 1 1 0; min-width: 0; }
+.ad-ellipsis { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.ad-mini-stats + .pa-table-wrap { margin-top: 0; }
+
+/* 金额明细（OrderDetail 侧栏）：标签左、金额右 */
+.ad-money-dl { grid-template-columns: 1fr auto; font-variant-numeric: tabular-nums; }
+.ad-money-dl dd { text-align: right; }
+
+/* 筛选栏里的日期范围撑满（设计稿 style="flex: 1"），避免日期被截断 */
+.pa-filter .pa-field > .pa-date-range { flex: 1; min-width: 0; }
+
+/* 状态分段（带数量）；窄屏可横向滑动 */
+.ad-seg-scroll { max-width: 100%; overflow-x: auto; scrollbar-width: none; flex: none; }
+.ad-seg-scroll > .pa-segmented { flex-wrap: nowrap; }
+.ad-seg-scroll .pa-segmented > button { white-space: nowrap; }
+.ad-seg-count { margin-left: 6px; font-variant-numeric: tabular-nums; }
+.ad-w-180 { max-width: 180px; }
+.ad-w-200 { max-width: 200px; }
+
+/* ---------- 扩展功能页面（商户增值、分账与子通道、消息） ---------- */
+/* 表格里点开详情抽屉的单号：外观同链接 */
+.ad-link-btn { background: none; border: 0; padding: 0; margin: 0; cursor: pointer; font: inherit; text-align: left; }
+.ad-link-btn:focus-visible { outline: 2px solid var(--primary-text); outline-offset: 2px; border-radius: 2px; }
+/* 模板 / 预览等多行文本 */
+.ad-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 20px; }
+.ad-chips { display: flex; flex-wrap: wrap; gap: 6px; }

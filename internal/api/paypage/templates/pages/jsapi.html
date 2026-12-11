@@ -1,0 +1,12 @@
+{{define "content"}}
+<section class="card pay" aria-labelledby="jsapi-title">
+  {{template "order" .D.Order}}
+  <h1 id="jsapi-title" class="sr">确认支付</h1>
+  <p class="status" id="status" role="status" aria-live="polite"><span class="spinner" aria-hidden="true" id="status-spin"></span><span id="status-text">正在调起支付</span></p>
+  <div class="actions actions-col">
+    <button type="button" class="btn btn-primary" id="pay-btn" hidden>{{if eq .D.Kind "mock"}}前往模拟支付{{else}}立即支付{{end}}</button>
+    <a class="btn btn-ghost" href="{{.D.ReturnPath}}">我已完成支付</a>
+  </div>
+  <noscript><p class="hint">需要启用 JavaScript 才能调起支付。</p></noscript>
+</section>
+{{end}}

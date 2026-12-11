@@ -1,0 +1,59 @@
+# 参考资料与线上数据：绝不能进入公开仓库
+/epay_pro/
+/epay_release/
+/refdata/
+/docs/ref/
+*.sql.gz
+*.dump
+
+# 本地环境与凭据（.env.example 例外）
+.env
+.env.*
+!.env.example
+*.local
+*.credentials
+
+# Go 构建与测试产物
+/bin/
+/goepay
+*.test
+*.out
+*.prof
+coverage.*
+/dist/
+
+# 前端
+node_modules/
+/web/apps/*/dist/
+*.tsbuildinfo
+.vite/
+.eslintcache
+# internal/webui/dist：前端构建产物（make web 生成），由 Go 端 //go:embed 内嵌。
+# 仓库只保留 .keep；未构建时程序提供内置占位页。
+/internal/webui/dist/*
+!/internal/webui/dist/.keep
+
+# SDK
+/sdk/php/vendor/
+/sdk/php/composer.lock
+/sdk/python/build/
+/sdk/python/dist/
+*.egg-info/
+.pytest_cache/
+
+# Python
+__pycache__/
+*.pyc
+
+# 日志与临时文件
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

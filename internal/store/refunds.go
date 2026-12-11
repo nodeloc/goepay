@@ -1,0 +1,117 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/model"
+)
+
+// RefundGet 按平台退款单号查询。
+func RefundGet(ctx context.Context, q db.Querier, refundNo string) (*model.Refund, error) {
+	return getOne[model.Refund](ctx, q, `SELECT `+cols[model.Refund]()+` FROM refunds WHERE refund_no = $1`, refundNo)
+}
+
+// RefundGetForUpdate 查询并锁定退款行（事务内使用）。
+func RefundGetForUpdate(ctx context.Context, q db.Querier, refundNo string) (*model.Refund, error) {
+	return getOne[model.Refund](ctx, q, `SELECT `+cols[model.Refund]()+` FROM refunds WHERE refund_no = $1 FOR UPDATE`, refundNo)
+}
+
+// RefundGetByOutRefundNo 按（商户，商户退款单号）查询——退款的幂等键（命中 refunds_merchant_out_uq）。
+func RefundGetByOutRefundNo(ctx context.Context, q db.Querier, merchantID int64, outRefundNo string) (*model.Refund, error) {
+	return getOne[model.Refund](ctx, q,
+		`SELECT `+cols[model.Refund]()+` FROM refunds WHERE merchant_id = $1 AND out_refund_no = $2`, merchantID, outRefundNo)
+}
+
+// RefundsByTradeNo 返回某订单的全部退款（命中 refunds_trade_no_idx），按创建时间升序。
+func RefundsByTradeNo(ctx context.Context, q db.Querier, tradeNo string) ([]model.Refund, error) {
+	return getAll[model.Refund](ctx, q,
+		`SELECT `+cols[model.Refund]()+` FROM refunds WHERE trade_no = $1 ORDER BY created_at, refund_no`, tradeNo)
+}
+
+// RefundInsert 插入退款单并回填 r。(merchant_id, out_refund_no) 或 refund_no 重复时原样返回唯一冲突错误。
+func RefundInsert(ctx context.Context, q db.Querier, r *model.Refund) error {
+	row, err := getOne[model.Refund](ctx, q, `
+		INSERT INTO refunds (
+			refund_no, out_refund_no, trade_no, merchant_id, amount, deduct_amount, status,
+			api_refund_no, source, operator, err_msg, created_at, finished_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, now()), $13)
+		RETURNING `+cols[model.Refund](),
+		r.RefundNo, r.OutRefundNo, r.TradeNo, r.MerchantID, r.Amount, r.DeductAmount, r.Status,
+		r.APIRefundNo, r.Source, r.Operator, r.ErrMsg, nullTime(r.CreatedAt), r.FinishedAt)
+	if err != nil {
+		return err
+	}
+	*r = *row
+	return nil
+}
+
+// RefundMarkSuccess 把处理中的退款置为成功。仅 status=0 时命中；apiRefundNo 为空时保留原值。
+func RefundMarkSuccess(ctx context.Context, q db.Querier, refundNo, apiRefundNo string, at time.Time) (bool, error) {
+	return hit(ctx, q, `
+		UPDATE refunds SET status = 1, finished_at = $3, err_msg = '',
+			api_refund_no = CASE WHEN $2 <> '' THEN $2 ELSE api_refund_no END
+		WHERE refund_no = $1 AND status = 0`, refundNo, apiRefundNo, at)
+}
+
+// RefundMarkFailed 把处理中的退款置为失败并记录原因。仅 status=0 时命中。
+func RefundMarkFailed(ctx context.Context, q db.Querier, refundNo, errMsg string, at time.Time) (bool, error) {
+	return hit(ctx, q, `
+		UPDATE refunds SET status = 2, finished_at = $3, err_msg = $2
+		WHERE refund_no = $1 AND status = 0`, refundNo, truncate(errMsg, 500), at)
+}
+
+// RefundSetAPIRefundNo 在退款仍处理中时记录上游退款单号（上游已受理但结果未知）。返回是否命中。
+func RefundSetAPIRefundNo(ctx context.Context, q db.Querier, refundNo, apiRefundNo string) (bool, error) {
+	return hit(ctx, q, `UPDATE refunds SET api_refund_no = $2 WHERE refund_no = $1 AND status = 0`, refundNo, apiRefundNo)
+}
+
+// RefundsProcessing 返回 olderThan 之前创建、仍在处理中的退款（refund_query 任务用），按创建时间升序。
+func RefundsProcessing(ctx context.Context, q db.Querier, olderThan time.Time, limit int) ([]model.Refund, error) {
+	return getAll[model.Refund](ctx, q, `
+		SELECT `+cols[model.Refund]()+` FROM refunds
+		WHERE status = 0 AND created_at < $1
+		ORDER BY created_at LIMIT $2`, olderThan, maxLimit(limit))
+}
+
+// RefundFilter 是退款列表的过滤条件；零值字段不参与过滤。
+// 不带单号/商户的查询请传 Created 时间范围（命中 refunds_created_idx）。
+type RefundFilter struct {
+	MerchantID  int64
+	RefundNo    string
+	OutRefundNo string
+	TradeNo     string // 命中 refunds_trade_no_idx
+	Status      *int16
+	Source      *int16
+	Created     TimeRange
+	Sort        string // created_at / amount，前缀 - 为降序；默认 -created_at
+}
+
+var refundSorts = map[string]string{"created_at": "created_at", "amount": "amount"}
+
+// RefundList 分页查询退款。
+func RefundList(ctx context.Context, q db.Querier, f RefundFilter, p Page) ([]model.Refund, int64, error) {
+	var w where
+	if f.RefundNo != "" {
+		w.add("refund_no = ?", f.RefundNo)
+	}
+	if f.MerchantID != 0 {
+		w.add("merchant_id = ?", f.MerchantID)
+	}
+	if f.OutRefundNo != "" {
+		w.add("out_refund_no = ?", f.OutRefundNo)
+	}
+	if f.TradeNo != "" {
+		w.add("trade_no = ?", f.TradeNo)
+	}
+	if f.Status != nil {
+		w.add("status = ?", *f.Status)
+	}
+	if f.Source != nil {
+		w.add("source = ?", *f.Source)
+	}
+	w.timeRange("created_at", f.Created)
+	return listPage[model.Refund](ctx, q, cols[model.Refund](), "refunds", &w,
+		orderBy(f.Sort, refundSorts, "created_at DESC")+", refund_no DESC", p)
+}

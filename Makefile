@@ -1,0 +1,53 @@
+# GoePay 开发常用命令。`make help` 查看全部目标。
+
+GO      ?= go
+BIN     ?= bin/goepay
+COMPOSE ?= docker compose -f deploy/docker-compose.dev.yml
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+GOFILES := cmd internal migrations
+
+.DEFAULT_GOAL := help
+.PHONY: help web all build test test-race lint fmt migrate run worker dev-up dev-down tidy
+
+help: ## 显示帮助
+	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-10s %s\n", $$1, $$2}'
+
+web: ## 构建管理后台与商户中心前端（输出到 internal/webui/dist，由 build 内嵌）
+	pnpm -C web install --frozen-lockfile
+	pnpm -C web build
+
+all: web build ## 构建前端并编译完整二进制
+
+build: ## 编译单一二进制到 bin/goepay（未执行 make web 时前端为占位页）
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(BIN) ./cmd/goepay
+
+test: ## 运行全部测试（需要 make dev-up 启动的 PostgreSQL；数据库不可达时相关测试会跳过）
+	$(GO) test ./...
+
+test-race: ## 带竞态检测运行全部测试
+	$(GO) test -race ./...
+
+lint: ## 格式检查 + go vet
+	@out="$$(gofmt -l $(GOFILES))"; if [ -n "$$out" ]; then echo "以下文件需要 gofmt："; echo "$$out"; exit 1; fi
+	$(GO) vet ./...
+
+fmt: ## 格式化 Go 代码
+	gofmt -w $(GOFILES)
+
+migrate: ## 执行数据库迁移
+	$(GO) run ./cmd/goepay migrate
+
+run: ## 本地启动（HTTP + 后台任务同进程）
+	$(GO) run ./cmd/goepay server --with-worker
+
+worker: ## 单独启动后台任务进程
+	$(GO) run ./cmd/goepay worker
+
+dev-up: ## 启动本地依赖（PostgreSQL、Redis，仅绑定 127.0.0.1）
+	$(COMPOSE) up -d --wait
+
+dev-down: ## 停止本地依赖（保留数据卷）
+	$(COMPOSE) down
+
+tidy: ## 整理 go.mod（-e：模块缓存不完整或离线时不中断）
+	$(GO) mod tidy -e

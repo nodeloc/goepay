@@ -1,0 +1,69 @@
+<?php
+// 待签名串：去掉 sign、sign_type 与空值，按参数名升序，
+// 以 k=v 的形式用 & 连接（值保持原样，不做 URL 编码）。
+function sign_content(array $params): string
+{
+    ksort($params, SORT_STRING);
+    $parts = [];
+    foreach ($params as $k => $v) {
+        if ($k === 'sign' || $k === 'sign_type' || is_array($v) || $v === null || (string)$v === '') {
+            continue;
+        }
+        $parts[] = $k . '=' . $v;
+    }
+    return implode('&', $parts);
+}
+
+// V1：md5(待签名串 + 商户密钥)，小写十六进制。
+function md5_sign(array $params, string $key): string
+{
+    return md5(sign_content($params) . $key);
+}
+
+function md5_verify(array $params, string $key): bool
+{
+    return hash_equals(md5_sign($params, $key), (string)($params['sign'] ?? ''));
+}
+
+// 密钥是 Base64 编码的 DER（不带 PEM 头尾），交给 OpenSSL 之前补成 PEM。
+function to_pem(string $base64, string $label): string
+{
+    return "-----BEGIN {$label}-----\n" . chunk_split($base64, 64, "\n") . "-----END {$label}-----\n";
+}
+
+// V2：用商户私钥做 SHA256WithRSA，结果为 Base64。
+function rsa_sign(array $params, string $privateKey): string
+{
+    $key = openssl_pkey_get_private(to_pem($privateKey, 'PRIVATE KEY'));
+    if ($key === false) {
+        throw new RuntimeException('商户私钥格式不正确');
+    }
+    openssl_sign(sign_content($params), $signature, $key, OPENSSL_ALGO_SHA256);
+    return base64_encode($signature);
+}
+
+// 用平台公钥校验平台的响应或通知。
+function rsa_verify(array $params, string $platformPublicKey): bool
+{
+    $key = openssl_pkey_get_public(to_pem($platformPublicKey, 'PUBLIC KEY'));
+    if ($key === false || empty($params['sign'])) {
+        return false;
+    }
+    $signature = base64_decode($params['sign'], true);
+    return $signature !== false
+        && openssl_verify(sign_content($params), $signature, $key, OPENSSL_ALGO_SHA256) === 1;
+}
+
+$params = [
+    'pid'          => '1001',
+    'type'         => 'alipay',
+    'out_trade_no' => '20260101120000001',
+    'notify_url'   => 'https://shop.example.com/pay/notify',
+    'return_url'   => 'https://shop.example.com/pay/return',
+    'name'         => 'VIP会员',
+    'money'        => '1.00',
+];
+$params['sign'] = md5_sign($params, 'DocsExampleKey000000000000000001');
+$params['sign_type'] = 'MD5';
+echo $params['sign'], "\n";
+// 把 $params 作为表单提交到 https://pay.example.com/submit.php

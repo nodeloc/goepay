@@ -1,0 +1,67 @@
+import base64
+import hashlib
+import hmac
+
+# RSA 部分使用 cryptography 库：pip install cryptography
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+
+def sign_content(params: dict) -> str:
+    """待签名串：去掉 sign、sign_type 与空值，按参数名升序，
+    以 k=v 的形式用 & 连接（值保持原样，不做 URL 编码）。"""
+    items = sorted(
+        (k, str(v)) for k, v in params.items()
+        if k not in ("sign", "sign_type") and v is not None and str(v) != ""
+    )
+    return "&".join(f"{k}={v}" for k, v in items)
+
+
+def md5_sign(params: dict, key: str) -> str:
+    """V1：md5(待签名串 + 商户密钥)，小写十六进制。"""
+    return hashlib.md5((sign_content(params) + key).encode("utf-8")).hexdigest()
+
+
+def md5_verify(params: dict, key: str) -> bool:
+    return hmac.compare_digest(md5_sign(params, key), str(params.get("sign", "")))
+
+
+def rsa_sign(params: dict, private_key: str) -> str:
+    """V2：用商户私钥做 SHA256WithRSA，结果为 Base64。
+    private_key 是 Base64 编码的 PKCS#8 DER（不带 PEM 头尾）。"""
+    key = serialization.load_der_private_key(base64.b64decode(private_key), password=None)
+    signature = key.sign(sign_content(params).encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())
+    return base64.b64encode(signature).decode("ascii")
+
+
+def rsa_verify(params: dict, platform_public_key: str) -> bool:
+    """用平台公钥校验平台的响应或通知。
+    platform_public_key 是 Base64 编码的 X.509 DER（不带 PEM 头尾）。"""
+    key = serialization.load_der_public_key(base64.b64decode(platform_public_key))
+    try:
+        key.verify(
+            base64.b64decode(str(params.get("sign", ""))),
+            sign_content(params).encode("utf-8"),
+            padding.PKCS1v15(),
+            hashes.SHA256(),
+        )
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
+if __name__ == "__main__":
+    params = {
+        "pid": "1001",
+        "type": "alipay",
+        "out_trade_no": "20260101120000001",
+        "notify_url": "https://shop.example.com/pay/notify",
+        "return_url": "https://shop.example.com/pay/return",
+        "name": "VIP会员",
+        "money": "1.00",
+    }
+    params["sign"] = md5_sign(params, "DocsExampleKey000000000000000001")
+    params["sign_type"] = "MD5"
+    print(params["sign"])
+    # 把 params 作为表单提交到 https://pay.example.com/submit.php

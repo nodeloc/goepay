@@ -1,0 +1,3 @@
+/* 结算 / 代付页面的补充样式（前缀 st-）。 */
+.st-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.st-seg > button { white-space: nowrap; flex: none; }

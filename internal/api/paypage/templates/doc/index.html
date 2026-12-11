@@ -1,0 +1,56 @@
+{{define "doc"}}
+<p class="lede">本文档面向接入本平台收款的商户开发者。读完这一页，你会知道需要准备什么、一笔订单从创建到入账经过哪些步骤，以及两套接口该选哪一套。</p>
+
+<h2 id="prepare">接入前的准备</h2>
+<ul>
+  <li><strong>商户 ID（pid）</strong>：登录商户中心后在「API 密钥」页面查看。</li>
+  <li><strong>签名密钥</strong>：V2 接口使用 RSA 密钥对（你保存私钥，把公钥填到商户中心）；V1 接口使用商户中心给出的 32 位 MD5 密钥。</li>
+  <li><strong>平台公钥</strong>：同样在「API 密钥」页面，用来校验平台返回的数据与通知。</li>
+  <li><strong>接口根地址</strong>：<code>{{.API}}</code>，下文所有接口路径都接在它后面。</li>
+  <li><strong>一个公网可访问的通知地址</strong>：平台会从服务器向它发送支付结果，内网地址与本机地址收不到通知。</li>
+</ul>
+
+<h2 id="versions">两套接口</h2>
+{{table "|V2（推荐）|V1（兼容）" `
+签名算法|RSA（SHA256WithRSA）|MD5
+接口路径|^api/pay/*^、^api/merchant/*^、^api/transfer/*^|^submit.php^、^mapi.php^、^api.php^
+防重放|请求必须带 ^timestamp^，与平台时间相差不超过 5 分钟|无
+平台返回的数据|带平台签名，可验签|不带签名
+适用场景|新接入的系统|已按易支付协议开发、不想改动的系统
+`}}
+<p>两套接口可以同时使用。订单用哪套接口创建，支付结果通知就按哪套规则签名。如果在商户中心把密钥类型设为「仅 RSA」，V1 接口会被拒绝。</p>
+
+<h2 id="flow">一笔订单的流程</h2>
+<ol class="flow">
+  <li><strong>创建订单。</strong>两种方式任选：让买家的浏览器带着签名参数跳转到平台（<a href="/doc/submit">页面跳转支付</a>），或者由你的服务器调用接口拿到支付参数后自己展示（<a href="/doc/create">统一下单</a>）。</li>
+  <li><strong>买家付款。</strong>平台按买家所在的环境给出合适的支付方式：电脑上展示二维码，手机浏览器拉起 App，微信或支付宝内直接调起支付。</li>
+  <li><strong>平台通知你的服务器。</strong>收到上游的到账结果后，平台向下单时填写的 <code>notify_url</code> 发送<a href="/doc/notify">支付结果通知</a>。<em>发货、加余额等业务动作只应该由这一步触发。</em></li>
+  <li><strong>买家回到你的网站。</strong>支付页会把买家的浏览器带回 <code>return_url</code>，参数与异步通知相同。这次跳转经过买家的浏览器，可能丢失也可能被重放，只适合用来展示结果。</li>
+  <li><strong>按需查询与退款。</strong>没收到通知时可以主动<a href="/doc/query">查询订单</a>；需要退钱时调用<a href="/doc/refund">订单退款</a>。</li>
+</ol>
+
+<h2 id="conventions">通用约定</h2>
+<ul>
+  <li>字符编码一律为 UTF-8。</li>
+  <li>请求以表单格式提交（<code>application/x-www-form-urlencoded</code>），除页面跳转外接口都返回 JSON。</li>
+  <li>金额的单位是元，用字符串传递，最多两位小数，例如 <code>1.00</code>。</li>
+  <li>时间字段的格式是 <code>yyyy-MM-dd HH:mm:ss</code>，时区为北京时间；<code>timestamp</code> 是 10 位的秒级 Unix 时间戳。</li>
+  <li>V2 接口成功时 <code>code</code> 为 <code>0</code>，V1 接口成功时 <code>code</code> 为 <code>1</code>；失败时看 <code>msg</code>，详见<a href="/doc/errors">错误码</a>。</li>
+</ul>
+
+<h2 id="idempotent">重复提交同一个商户订单号</h2>
+<p>同一商户下 <code>out_trade_no</code> 唯一。再次提交同一个订单号时：</p>
+<ul>
+  <li>原订单未支付且金额相同：继续使用原订单，买家可以接着付款；</li>
+  <li>原订单已支付：返回「订单已支付」；</li>
+  <li>金额与原订单不同：返回错误。请为新的金额生成新的订单号。</li>
+</ul>
+
+<h2 id="checklist">上线前自查</h2>
+<ul>
+  <li>通知处理程序先验签，再核对订单号与金额，最后才更新订单。</li>
+  <li>同一笔订单的通知可能到达多次，处理逻辑要能重复执行而不重复发货。</li>
+  <li>私钥与 MD5 密钥只放在服务器上，不要出现在网页、App 安装包或代码仓库里。</li>
+  <li>验签时对收到的全部参数计算，而不是只取文档里列出的字段：平台今后可能增加通知字段。</li>
+</ul>
+{{end}}

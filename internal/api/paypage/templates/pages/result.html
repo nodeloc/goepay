@@ -1,0 +1,22 @@
+{{define "content"}}
+<section class="card center" aria-labelledby="result-title">
+  {{if eq .D.State "paid"}}{{template "state-icon" "success"}}
+  <h1 id="result-title" class="title">支付成功</h1>
+  <p class="lead">订单已完成支付，感谢您的使用。</p>
+  {{else if eq .D.State "closed"}}{{template "state-icon" "warn"}}
+  <h1 id="result-title" class="title">订单已关闭</h1>
+  <p class="lead">该订单未在有效期内完成支付，已被关闭。如需购买请返回商户页面重新下单。</p>
+  {{else}}{{template "state-icon" "info"}}
+  <h1 id="result-title" class="title">订单未支付</h1>
+  <p class="lead">暂未收到这笔订单的付款。如果您刚刚完成支付，请稍等片刻后刷新结果。</p>
+  {{end}}
+  <dl class="detail">
+    <div><dt>金额</dt><dd>¥{{yuan .D.Order.Amount}}</dd></div>
+    <div><dt>商品</dt><dd>{{.D.Order.Name}}</dd></div>
+    <div><dt>订单号</dt><dd class="mono">{{.D.Order.TradeNo}}</dd></div>
+    {{if .D.Order.PayTypeName}}<div><dt>支付方式</dt><dd>{{.D.Order.PayTypeName}}</dd></div>{{end}}
+    {{if .D.Order.PaidAt}}<div><dt>支付时间</dt><dd>{{.D.Order.PaidAt}}</dd></div>{{end}}
+  </dl>
+  {{template "actions" .D.Actions}}
+</section>
+{{end}}

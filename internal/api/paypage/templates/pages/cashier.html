@@ -1,0 +1,17 @@
+{{define "content"}}
+<section class="card pay" aria-labelledby="cashier-title">
+  {{template "order" .D.Order}}
+  <h1 id="cashier-title" class="section-title">选择支付方式</h1>
+  <ul class="methods">
+    {{range .D.Types}}
+    <li>
+      <a class="method" href="{{.Href}}">
+        <img src="{{payIcon .Name}}" alt="" width="36" height="36">
+        <span class="method-name">{{.ShowName}}</span>
+        <svg class="chev" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+    </li>
+    {{end}}
+  </ul>
+</section>
+{{end}}

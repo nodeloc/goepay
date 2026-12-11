@@ -1,0 +1,26 @@
+// 异步通知处理示例（V2，RSA）。SignContent / RSAVerify 见「签名示例代码」。
+func notifyHandler(w http.ResponseWriter, r *http.Request) {
+	params := map[string]string{}
+	for k, v := range r.URL.Query() {
+		params[k] = v[0]
+	}
+	// 1. 验签：对收到的全部参数（除 sign、sign_type 与空值）计算，不要只挑认识的字段
+	if !RSAVerify(params, platformPublicKey) {
+		http.Error(w, "fail", http.StatusBadRequest)
+		return
+	}
+	// 2. 只处理成功状态
+	if params["trade_status"] != "TRADE_SUCCESS" {
+		fmt.Fprint(w, "success")
+		return
+	}
+	// 3. 核对订单与金额，并保证重复通知不会重复发货
+	order := findOrder(params["out_trade_no"])
+	if order == nil || order.Money != params["money"] {
+		http.Error(w, "fail", http.StatusBadRequest)
+		return
+	}
+	markPaidOnce(order, params["trade_no"])
+	// 4. 返回 success（纯文本，不要带其它内容）
+	fmt.Fprint(w, "success")
+}

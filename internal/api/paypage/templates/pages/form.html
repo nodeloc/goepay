@@ -1,0 +1,9 @@
+{{define "content"}}
+<section class="card pay" aria-labelledby="form-title">
+  {{template "order" .D.Order}}
+  <h1 id="form-title" class="sr">前往支付</h1>
+  <p class="status" role="status"><span class="spinner" aria-hidden="true"></span>正在前往支付页面</p>
+  {{/* 上游表单：由本站脚本自动提交；脚本不可用时点击按钮继续 */}}
+  <div class="upstream" id="upstream" data-label="继续支付">{{.D.Form}}</div>
+</section>
+{{end}}
