@@ -103,6 +103,9 @@ func (s *Service) checkMerchantTransfer(ctx context.Context, in *TransferInput) 
 	case !m.TransferEnabled:
 		return 0, model.Rejected("该商户未开通代付功能")
 	}
+	if err := s.checkOutflow(ctx, m, in.Source); err != nil {
+		return 0, err
+	}
 	if min := conf.GetAmount(ctx, sysconf.KeyTransferMinAmount); in.Amount < min {
 		return 0, model.Rejected("单笔代付金额不能低于 %s 元", min)
 	}
@@ -110,6 +113,30 @@ func (s *Service) checkMerchantTransfer(ctx context.Context, in *TransferInput) 
 		return 0, model.Rejected("单笔代付金额不能超过 %s 元", max)
 	}
 	return s.transferFee(ctx, m.GroupID, in.Amount), nil
+}
+
+// errSettleClosed 与站内转账的文案一致（growth 包）。
+var errSettleClosed = model.Rejected("该商户的结算功能已关闭，暂不能转出资金")
+
+// checkOutflow 检查商户自己发起的代付（API / 商户后台）能否把钱转出本商户。
+//
+// 代付与结算、站内转账一样是「余额离开本商户」：管理员关闭了商户的结算（settle_status=0，通常是风控处置），
+// 或商户被系统门禁限制（未实名 / 保证金未缴足）时，结算与站内转账都会被拒绝，代付也必须一样，
+// 否则开通了代付的商户可以绕过这些限制把余额付出去。每次发起都直接读库判断（m 是刚读出的商户行，
+// 门禁按当前规则实时计算），不依赖缓存或后台对账任务的进度。
+//
+// 管理后台代商户发起的代付（TransferSourceAdmin）是平台自己的决定，不受此限制；结算打款不经过这里（MerchantID 为 0）。
+func (s *Service) checkOutflow(ctx context.Context, m *model.Merchant, source int16) error {
+	if source != model.TransferSourceAPI && source != model.TransferSourceMerchant {
+		return nil
+	}
+	if m.SettleStatus != model.StatusOn {
+		return errSettleClosed
+	}
+	if s.d.OutflowGate != nil {
+		return s.d.OutflowGate(ctx, s.d.Pool, m.ID)
+	}
+	return nil
 }
 
 // sameRequest 判断重复提交的请求是否与已有代付单一致（幂等重放时防止「同号不同单」）。

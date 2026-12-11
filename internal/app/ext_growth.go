@@ -18,6 +18,8 @@ func (a *App) buildGrowth() {
 		Pool: a.Pool, Cache: a.Cache, Secret: a.Secret, Conf: a.Conf, Logger: a.Logger, Now: a.Now,
 		Cfg: a.Cfg, IDGen: a.IDGen, Ledger: a.Ledger, Auth: a.Auth, Invalidator: a.Trade, Risk: a.Risk,
 	})
+	// 商户发起的代付等同于转出资金：与站内转账共用结算门禁（a.Payout 先于本函数构造）
+	a.Payout.SetOutflowGate(a.Growth.CheckOutflow)
 	a.Trade.OnPaidTx("growth", a.Growth.PaidTx)
 	a.Trade.OnPaidAfter("growth", a.Growth.PaidAfter)
 	a.Trade.OnRefundTx("growth", a.Growth.RefundTx)
