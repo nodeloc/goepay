@@ -28,8 +28,9 @@ type route struct{ method, path string }
 // reauthRoutes 是宽限期模式二次验证保护的全部路由（动钱、改收款去向、改通道密钥、改系统配置、看完整收款身份）。
 // 新增这类接口时请挂上 h.reauth 并加到这里。
 var reauthRoutes = []route{
-	// 退款
+	// 退款、解冻
 	{"POST", "/orders/2026010112000000001/refund"},
+	{"POST", "/orders/2026010112000000001/unfreeze"},
 	{"POST", "/refunds/R2026010112000000001/resolve"},
 	// 调账
 	{"POST", "/merchants/1/balance"},

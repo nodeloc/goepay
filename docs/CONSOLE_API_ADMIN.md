@@ -236,7 +236,7 @@
 
 | 模块 | 接口 |
 | --- | --- |
-| 退款 | `POST /orders/{trade_no}/refund`、`POST /refunds/{refund_no}/resolve` |
+| 退款、解冻 | `POST /orders/{trade_no}/refund`、`POST /refunds/{refund_no}/resolve`、`POST /orders/{trade_no}/unfreeze`（把冻结的货款加回商户余额） |
 | 调账 | `POST /merchants/{id}/balance` |
 | 通道 | `POST /channels`、`PUT /channels/{id}`、`POST /channels/{id}/status`、`POST /channels/{id}/copy`、`DELETE /channels/{id}`、`POST /channels/{id}/test`、`PUT /channels/{id}/features` |
 | 子通道 | `POST /sub-channels`、`PUT /sub-channels/{id}`、`POST /sub-channels/{id}/status`、`POST /sub-channels/{id}/review`、`DELETE /sub-channels/{id}` |
@@ -637,6 +637,7 @@
 
 `sync`、`renotify`、`freeze`、`unfreeze`、`close` 没有请求体，成功后返回**最新的订单详情**（结构同上）。
 状态不允许时返回 422（如重复冻结、关闭已支付订单），订单不存在返回 404。
+退款与解冻（`unfreeze`，把冻结的货款加回商户余额）需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）；补单、重发通知、冻结、关闭不需要。
 
 `POST /orders/{trade_no}/refund`（请求体可省略，省略即全额退款）：
 

@@ -110,7 +110,8 @@ func Mount(r chi.Router, a *app.App) {
 			}))
 			r.Post("/orders/{trade_no}/renotify", h.orderOp(actOrderRenotify, a.Trade.Renotify))
 			r.Post("/orders/{trade_no}/freeze", h.orderOp(actOrderFreeze, a.Trade.Freeze))
-			r.Post("/orders/{trade_no}/unfreeze", h.orderOp(actOrderUnfreeze, a.Trade.Unfreeze))
+			// 解冻把冻结的货款加回商户余额（冻结是保护性操作，不需要）
+			r.With(h.reauth).Post("/orders/{trade_no}/unfreeze", h.orderOp(actOrderUnfreeze, a.Trade.Unfreeze))
 			r.Post("/orders/{trade_no}/close", h.orderOp(actOrderClose, func(ctx context.Context, no string) error {
 				return a.Trade.Close(ctx, 0, no) // merchantID 0：管理员操作，不做归属校验
 			}))
