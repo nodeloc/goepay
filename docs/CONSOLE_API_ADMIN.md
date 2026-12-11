@@ -39,7 +39,8 @@
 - 标了「请求体可省略」的接口允许不带请求体（`Content-Length: 0`）；没有参数的操作类接口（如补单、解锁、踢下线）不读取请求体。
 - 登录态用 HttpOnly Cookie `gp_admin` 维持（`SameSite=Lax`，生产环境带 `Secure`）。会话 2 小时无操作过期，最长 7 天。
 - **CSRF**：登录后所有非 GET 请求必须带请求头 `X-CSRF-Token`，值取自登录响应或 `GET /auth/session` 的 `csrf_token`。
-  缺失或不匹配返回 403。`/auth/login`、`/auth/logout` 不需要。
+  缺失或不匹配返回 HTTP 403、`code=1005`（与「没有权限」的 `code=403` 区分）。前端收到 1005 时应重新 `GET /auth/session`
+  取新的 `csrf_token` 后把原请求重试一次（`@goepay/ui` 的 API 客户端已内置）。`/auth/login`、`/auth/logout` 不需要。
 - 所有响应带 `Cache-Control: no-store`。
 
 ### 1.2 响应信封
@@ -61,9 +62,10 @@
 | HTTP | code | 含义 |
 | --- | --- | --- |
 | 400 | 400 | 参数错误 |
-| 401 | 401 | 未登录、会话已失效、账号已停用；登录接口的「账号或密码错误」「动态验证码错误」 |
+| 401 | 401 | 未登录、会话已失效（含权限 / 超管身份 / 状态被修改、账号被删除或停用后的下一次请求）；登录接口的「账号或密码错误」「动态验证码错误」 |
 | 401 | 1002 | 登录需要二次验证码，`data.totp_required = true` |
-| 403 | 403 | CSRF 校验失败；没有该接口的权限点；非超级管理员修改密钥类配置 |
+| 403 | 403 | 没有该接口的权限点；非超级管理员修改密钥类配置 |
+| 403 | 1005 | CSRF 校验失败（页面已过期）：刷新会话取新的 `csrf_token` 后重试 |
 | 404 | 404 | 资源或接口不存在 |
 | 405 | 405 | 路径存在但请求方法不对 |
 | 409 | 409 | 冲突：唯一键重复、重复处理同一张单据、投诉正在同步等 |
@@ -72,7 +74,7 @@
 | 422 | 1004 | 订单已支付 |
 | 422 | 1101–1105 | 交易核心的业务错误（如 1104 上游拒绝退款），按 `msg` 展示即可 |
 | 429 | 429 | 接口限速，响应头带 `Retry-After`（秒） |
-| 429 | 1003 | 登录连续失败，被临时锁定 |
+| 429 | 1003 | 登录连续失败被临时锁定；动态验证码连续错误被锁定；高危操作的密码确认连续错误被锁定 |
 | 501 | 1999 | 当前版本尚未提供的功能（目前只有「更换订单通道」） |
 | 500 / 502 | 同 HTTP | 内部错误 / 上游通道异常（不泄漏内部细节） |
 
@@ -119,7 +121,10 @@
 - `超管`：仅超级管理员（`is_super = true`）；
 - 其它为权限点（如 `order.view`）。超级管理员拥有全部权限点。
 
-会话里的权限是登录时的快照：管理员的权限、超管身份、状态、密码被修改后，其全部会话会被吊销，需要重新登录。
+会话里记录登录时管理员的「会话版本号」（`admin_users.session_version`）。每个请求都会重新读取管理员的状态、超管身份、
+权限与版本号：权限、超管身份、状态被修改（数据库触发器自动把版本号加一）、密码被重置、二次验证被清除，或管理员被删除后，
+其已有会话在**下一个请求**即失效（401），不依赖吊销会话是否成功；吊销会话失败时相关操作返回错误而不是静默忽略。
+升级前登录的会话版本号视为 0，升级后照常可用，直到该管理员第一次发生上述变化。
 
 权限点清单（`GET /perms` 返回同样的内容）：
 
@@ -130,8 +135,9 @@
 | `order.operate` | 订单 | 补单、重发通知、冻结 / 解冻、关闭订单 |
 | `order.refund` | 订单 | 订单退款 |
 | `merchant.view` | 商户 | 查看商户、商户组、授权域名、邀请码 |
-| `merchant.edit` | 商户 | 新增 / 编辑商户与商户组、审核域名、管理邀请码、重置商户密钥 |
+| `merchant.edit` | 商户 | 新增 / 编辑商户与商户组、审核域名、管理邀请码、解除登录锁定、强制下线 |
 | `merchant.balance` | 商户 | 调整商户余额、查看资金明细 |
+| `merchant.security` | 商户 | 商户安全设置（高危）：重置商户登录密码 / API 密钥 / 二次验证、设置 RSA 公钥、开关代付与密钥登录、修改结算账户；每次操作都要再次输入本人登录密码（见 8 节「商户安全设置」） |
 | `merchant.export` | 商户 | 导出商户列表（不含密钥、结算账号等敏感字段；还需要 `merchant.view`） |
 | `channel.view` | 通道 | 查看支付方式、支付通道、轮询组、公众号 / 小程序 |
 | `channel.edit` | 通道 | 编辑支付方式、支付通道（含密钥参数）、轮询组、公众号 / 小程序 |
@@ -149,7 +155,7 @@
 
 ### 1.6 限速
 
-登录接口按来源 IP 限 30 次 / 分钟。敏感或昂贵的操作按「管理员 + 接口域」限速，超出返回 429：
+登录接口按来源（IPv4 地址或 IPv6 /64）限 30 次 / 分钟。敏感或昂贵的操作按「管理员 + 接口域」限速，超出返回 429：
 
 | 接口 | 上限 |
 | --- | --- |
@@ -158,7 +164,7 @@
 | 退款、退款查询 | 60 次 / 分钟 |
 | 订单操作（补单、重发、冻结、解冻、关闭、换通道、单条重发通知） | 120 次 / 分钟 |
 | `/notify-tasks/resend-failed`、`/settlements/auto-run`、`/complaints/sync` | 6 次 / 分钟 |
-| 商户敏感操作（重置密码 / 密钥 / 公钥 / 二次验证） | 60 次 / 分钟 |
+| 商户安全设置（重置密码 / 密钥 / 公钥 / 二次验证） | 30 次 / 分钟 |
 | `/merchants/{id}/impersonate` | 10 次 / 分钟 |
 | `/merchants/{id}/balance` | 30 次 / 分钟 |
 | `/channels/{id}/test`、`/channels/{id}/balance`、`/jobs/{name}/run` | 30 次 / 分钟 |
@@ -226,7 +232,8 @@
 | 401 | `{"code":401,"msg":"…"}` | 账号或密码错误、账号已停用 |
 | 401 | `{"code":1002,"msg":"请输入二次验证码","data":{"totp_required":true}}` | 密码正确但没带动态码 |
 | 401 | `{"code":401,"msg":"动态验证码错误","data":{"totp_required":true}}` | 动态码不正确 |
-| 429 | `{"code":1003,"msg":"登录失败次数过多，请 1 分钟后再试"}` | 同一账号在同一来源 IP 连续失败 5 次起按阶梯临时锁定（只锁该来源，攻击者不能借此把真正的管理员锁在门外）；同一 IP 失败过多同样锁定；同一账号各处累计失败超过 10 次后只做渐进延迟（最长 5 秒），不锁定 |
+| 429 | `{"code":1003,"msg":"登录失败次数过多，请 1 分钟后再试"}` | 同一账号在同一来源连续失败 5 次起按阶梯临时锁定；同一来源失败过多同样锁定（「来源」为 IPv4 地址或 IPv6 的 /64 网段，IPv6 另按 /48 聚合一档）；同一账号各处累计失败超过 10 次后渐进延迟（最长 5 秒），累计 20 次后**账号锁定 15 分钟**（锁定期间口令正确也拒绝，提示相同；同时发出「安全告警」通知，可在商户 / 管理员列表手动解锁）。窗口均为 24 小时 |
+| 429 | `{"code":1003,"msg":"动态验证码错误次数过多，请 15 分钟后再试"}` | 同一账号动态码连续错误 5 次（15 分钟内，与口令失败分开计数）后锁定动态码输入 15 分钟，锁定期间正确的动态码也拒绝；同时发出「安全告警」 |
 | 429 | `{"code":429,"msg":"请求过于频繁，请稍后再试"}` | 超过每 IP 每分钟 30 次 |
 
 登录成功、失败、退出都写审计日志（`login`、`login_fail`、`logout`）。
@@ -638,12 +645,12 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | GET | `/merchants/{id}/logs` | `merchant.view` | 商户的登录 / 操作日志 |
 | POST | `/merchants` | `merchant.edit` | 新增商户 |
 | PUT | `/merchants/{id}` | `merchant.edit` | 编辑商户 |
-| POST | `/merchants/{id}/reset-password` | `merchant.edit` | 重置登录密码 |
-| POST | `/merchants/{id}/reset-key` | `merchant.edit` | 重置 API 密钥 |
-| PUT | `/merchants/{id}/public-key` | `merchant.edit` | 设置 / 清除商户 RSA 公钥 |
+| POST | `/merchants/{id}/reset-password` | `merchant.security` | 重置登录密码（需 `admin_password`） |
+| POST | `/merchants/{id}/reset-key` | `merchant.security` | 重置 API 密钥（需 `admin_password`） |
+| PUT | `/merchants/{id}/public-key` | `merchant.security` | 设置 / 清除商户 RSA 公钥（需 `admin_password`） |
 | POST | `/merchants/{id}/unlock` | `merchant.edit` | 解除登录锁定 |
 | POST | `/merchants/{id}/kick` | `merchant.edit` | 强制下线 |
-| POST | `/merchants/{id}/reset-totp` | `merchant.edit` | 清除二次验证 |
+| POST | `/merchants/{id}/reset-totp` | `merchant.security` | 清除二次验证（需 `admin_password`） |
 | POST | `/merchants/{id}/impersonate` | 超管 | 以该商户身份登录商户中心 |
 | POST | `/merchants/{id}/balance` | `merchant.balance` | 调整余额 |
 
@@ -714,18 +721,33 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `POST /merchants` 返回 `{"merchant": {...}, "api_key": "明文密钥，仅此一次"}`。
 - `PUT /merchants/{id}` 返回更新后的商户项。把状态改为封禁会立即吊销该商户的全部会话。
   修改结算信息时，审计日志 `merchant.update` 记录 `settle_type`、`settle_account`、`settle_name` 的新旧值（`{"old": …, "new": …}`，账号与收款人遮挡为 `abc****xyz` 形式）。
-  没有任何可修改字段返回 400「没有要修改的内容」。
+  没有任何可修改字段返回 400「没有要修改的内容」。封禁时吊销会话失败返回 500（封禁本身已生效，审计带 `revoke_failed: true`）。
+- **安全字段**：`transfer_enabled`、`key_login`、`settle_type`、`settle_account`、`settle_name` 属于「商户安全设置」。
+  编辑时只要其中任一字段的值**实际改变**，就要求 `merchant.security` 权限（否则 403「修改代付开关、密钥登录或结算账户需要「商户安全设置」权限」），
+  并在请求体里带 `admin_password`（当前管理员本人的登录密码，校验规则见下节）；新增商户时只有把 `transfer_enabled` 或 `key_login` 设为 `true` 才需要。
+  审计 `merchant.create` / `merchant.update` 的 `detail.security_fields` 列出改动的安全字段；开启代付会发出「安全告警」通知。
 
-### 敏感操作
+### 商户安全设置
+
+以下操作要求 `merchant.security` 权限，且请求体必须带 `admin_password`（当前管理员本人的登录密码）：
 
 | 接口 | 请求体 | 响应 `data` | 说明 |
 | --- | --- | --- | --- |
-| `reset-password` | 可省略；`{"password": "…"}` | `{"generated": true, "password": "a2ThrU8ZEHUzyh"}` | 不传密码时生成 14 位随机密码并一次性返回；指定密码时 `generated=false` 且不回显。同时吊销商户全部会话并解除登录锁定 |
-| `reset-key` | 无 | `{"api_key": "…"}` | 旧密钥立即失效，明文只返回这一次 |
-| `public-key` | `{"public_key": "PEM 或 Base64"}` | `{"public_key": "规范化后的 Base64"}` | 至少 2048 位；空串表示清除（签名方式为「仅 RSA」时不能清除，422） |
-| `unlock` | 无 | `null` | 清除登录失败计数与锁定 |
+| `reset-password` | `{"admin_password": "…", "password": "…"}`，`password` 可省略 | `{"generated": true, "password": "a2ThrU8ZEHUzyh"}` | 不传密码时生成 14 位随机密码并一次性返回；指定密码时 `generated=false` 且不回显。同时吊销商户全部会话并解除登录锁定 |
+| `reset-key` | `{"admin_password": "…"}` | `{"api_key": "…", "revoke_failed": false}` | 旧密钥立即失效，明文只返回这一次；同时吊销商户全部会话，吊销失败时 `revoke_failed=true`（请再执行一次「强制下线」） |
+| `public-key` | `{"public_key": "PEM 或 Base64", "admin_password": "…"}` | `{"public_key": "规范化后的 Base64"}` | 至少 2048 位；空串表示清除（签名方式为「仅 RSA」时不能清除，422）。设置（或更换）公钥会发出「安全告警」通知 |
+| `reset-totp` | `{"admin_password": "…"}` | `{"totp_enabled": false}` | 清除二次验证并吊销全部会话（审计 `merchant.totp.admin_reset` 带 `sessions_revoked` 吊销数）；吊销失败返回 500，审计带 `revoke_failed: true` |
+
+`admin_password` 的校验：为空返回 422「请输入你的登录密码」；不正确返回 422「登录密码不正确」（不会让管理员掉线），并写审计
+`admin.reauth.fail`；同一管理员的密码确认与登录共用失败计数规则（按账号 + 来源阶梯锁定），被锁定时返回 429 / 1003。
+升级到带 `merchant.security` 的版本后，**已有的普通管理员不会自动获得该权限**（超级管理员天然拥有），需要超级管理员按需在「管理员」里授予。
+
+### 其它操作
+
+| 接口 | 请求体 | 响应 `data` | 说明 |
+| --- | --- | --- | --- |
+| `unlock` | 无 | `null` | 清除登录失败计数与锁定（含账号维度的 15 分钟锁定） |
 | `kick` | 无 | `{"revoked": 1}` | 吊销的会话数 |
-| `reset-totp` | 无 | `{"totp_enabled": false}` | 清除二次验证并吊销全部会话（审计 `merchant.totp.admin_reset` 带 `sessions_revoked` 吊销数） |
 
 `POST /merchants/{id}/impersonate`（仅超管）：`{"password": "管理员自己的登录密码"}`。校验通过后为浏览器写入商户会话 Cookie，
 返回 `{"redirect": "/merchant/"}`，前端跳转即可。商户状态不是「正常」返回 422。该操作在管理员与商户两侧各写一条审计日志。
@@ -1307,7 +1329,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 ```json
 {"id": 3, "username": "ops_user", "totp_enabled": false, "is_super": false, "permissions": ["order.view"], "status": 1,
  "last_login_at": null, "last_login_ip": null, "created_at": "…", "updated_at": "…",
- "status_name": "正常", "session_count": 0, "is_me": false}
+ "session_version": 0, "status_name": "正常", "session_count": 0, "is_me": false}
 ```
 
 - `GET /admins`：`{"items": [...]}`。
@@ -1318,11 +1340,12 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
   传 `password` 返回 400（请用重置密码接口）。权限、超管身份、状态变化后吊销对方全部会话。
 - 保护规则（均返回 422）：不能停用自己、不能取消自己的超管身份；不能删除 / 重置 / 踢下线自己（自己的密码与二次验证在「个人设置」里改）；
   系统至少保留一个启用的超级管理员。
-- `DELETE /admins/{id}`：返回 `null`，并吊销对方全部会话。
+- `DELETE /admins/{id}`：返回 `null`，并吊销对方全部会话（吊销失败返回 500；管理员已删除，其会话在下一个请求时同样失效）。
 - `POST /admins/{id}/reset-password`（请求体可省略）：`{"password": "…"}`。不传时生成随机密码并一次性返回
   `{"generated": true, "password": "jB6tSFSP9WqVdz"}`；指定密码时返回 `{"generated": false}`。同时吊销对方全部会话。
 - `POST /admins/{id}/kick`：返回 `{"revoked": 1}`。
 - `POST /admins/{id}/reset-totp`：返回 `null`，并吊销对方全部会话。
+- 管理员对象里的 `session_version` 是会话版本号（见 1.5 节），只读。
 
 ## 19. 审计动作一览
 
@@ -1330,9 +1353,9 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 | 模块 | 动作 |
 | --- | --- |
-| 认证与个人 | `login`、`login_fail`、`logout`、`password.change`、`admin.totp.enable`、`admin.totp.disable`、`admin.session.revoke` |
+| 认证与个人 | `login`、`login_fail`、`logout`、`password.change`、`admin.totp.enable`、`admin.totp.disable`、`admin.session.revoke`、`admin.reauth.fail`（高危操作的密码确认失败，`detail.path`、`detail.fails`） |
 | 订单 | `order.refund`、`order.sync`、`order.renotify`、`order.freeze`、`order.unfreeze`、`order.close`、`order.channel`、`order.export`、`refund.sync`、`refund.export`、`notify.resend_failed` |
-| 商户 | `merchant.create`、`merchant.update`、`merchant.password.admin_reset`、`merchant.key.admin_reset`、`merchant.public_key.admin_update`、`merchant.balance.adjust`、`merchant.unlock`、`merchant.kick`、`merchant.totp.admin_reset`、`merchant.impersonate`、`merchant.export` |
+| 商户 | `merchant.create`、`merchant.update`、`merchant.password.admin_reset`、`merchant.key.admin_reset`、`merchant.public_key.admin_update`、`merchant.balance.adjust`、`merchant.unlock`、`merchant.kick`、`merchant.totp.admin_reset`、`merchant.impersonate`、`merchant.export`、`merchant.password.rehash_legacy`（命令行 `goepay admin rehash-legacy`，操作人为系统） |
 | 商户组、域名、邀请码 | `group.create`、`group.update`、`group.delete`、`group.rules.update`、`domain.review`、`domain.admin_add`、`domain.admin_delete`、`invite.create`、`invite.delete` |
 | 资金明细 | `balance.export` |
 | 通道 | `channel.create`、`channel.update`、`channel.status`、`channel.copy`、`channel.delete`、`channel.test`、`pay_type.save`、`pay_type.delete`、`roll.save`、`roll.delete`、`wx_account.save`、`wx_account.delete` |
@@ -2169,6 +2192,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | `admin_channel_fail` | 通道连续失败 | `count`（5～500，默认 20） | 启用中的通道最近连续 N 笔订单（不含 10 分钟内的新订单）都没有支付成功；同一通道 6 小时内只提醒一次 |
 | `admin_pending` | 待审核事项 | — | 新增的待审核商户、授权域名、结算申请、实名申请（按每轮采集合并成一条） |
 | `admin_complaint` | 新投诉（全平台） | — | |
+| `admin_security` | 安全告警 | — | 管理员设置 / 更换商户 RSA 公钥、开启商户代付（含新建时开启）；管理员或商户账号登录累计失败 20 次被锁定 15 分钟；动态验证码连续错 5 次被锁定。变量 `action`、`target`、`operator`、`ip`、`detail` |
 
 **消息模板**：`GET /messaging/notice/templates` → `{"items": [TemplateView]}`：
 
@@ -2184,6 +2208,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `POST /messaging/notice/templates/{event}/preview`：`{"title": "…", "content": "…"}`（都可省略，省略时预览当前生效的模板），
   返回 `{"title": "…", "content": "…"}`，变量用示例值（形如 `〔订单金额〕`）替换。
 - 模板修改后从下一轮分发（约 10 秒）起生效，只影响之后生成的投递；已生成的投递（含重发）保持原文。
+- 企业微信、钉钉按 Markdown 渲染：模板本身的 Markdown 语法照常生效，但**变量值**（商品名、商户填写的内容等）里的
+  `\`、`` ` ``、`*`、`_`、`[`、`]`、`(`、`)`、`#`、`>`、`!`、`~`、`|`、`<` 会被转义、换行与制表符替换为空格，防止注入链接、标题或伪造多行内容；邮件、Telegram、通用 Webhook 不受影响。
 
 `GET /messaging/notice/deliveries`：分页；参数 `merchant_id`（不传为全部，`0` 为平台级）、`event`、`kind`、`status`（0 投递中 1 成功 2 已放弃）、
 `receiver_id`、`created_from` / `created_to`（默认最近 30 天）。条目在商户端结构之外另有 `event_id`（0 表示测试发送）、`merchant_id`、

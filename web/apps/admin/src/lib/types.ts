@@ -284,7 +284,8 @@ export interface MerchantDetail {
   pay_code_url: string;
   balance_records?: BalanceRecord[];
   login_logs: AuditLog[];
-  session_count: number;
+  /** 读取会话失败（Redis 故障）时后端不返回该字段 */
+  session_count?: number;
 }
 
 export interface Group {

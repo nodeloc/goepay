@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -228,14 +229,14 @@ func TestLoginThrottleLadder(t *testing.T) {
 	}
 }
 
-// 回归（安全审查 M2）：攻击者从另一个 IP 狂输错误口令，只会锁住攻击者自己的来源；
-// 账号维度（不分来源）只做渐进延迟，真正的用户在自己的 IP 上仍能登录。
+// 回归（安全审查 M2）：攻击者从另一个 IP 输错口令，先锁住的是攻击者自己的来源；
+// 账号维度（不分来源）在硬锁定阈值之前只做渐进延迟，真正的用户在自己的 IP 上仍能登录。
 func TestLoginLockoutScopedToSource(t *testing.T) {
 	e := newEnv(t, false)
 	var delays []time.Duration
 	e.a.SetLoginDelayForTest(func(_ context.Context, d time.Duration) { delays = append(delays, d) })
 	const acct, attacker, user = "admin", "203.0.113.66", "198.51.100.20"
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 15; i++ {
 		_, _ = e.a.LoginFailed(e.ctx, auth.KindAdmin, acct, attacker)
 	}
 	if err := e.a.CheckLogin(e.ctx, auth.KindAdmin, acct, attacker); !errors.Is(err, model.ErrLoginLocked) {
@@ -245,8 +246,8 @@ func TestLoginLockoutScopedToSource(t *testing.T) {
 	if err := e.a.CheckLogin(e.ctx, auth.KindAdmin, acct, user); err != nil {
 		t.Fatalf("真正的用户从自己的 IP 应能继续登录：%v", err)
 	}
-	// 30 次失败超过账号维度的阈值 10：渐进延迟，封顶 5 秒
-	if len(delays) != 1 || delays[0] != 5*time.Second {
+	// 15 次失败超过账号维度的延迟阈值 10：渐进延迟 (15-10+1)×500ms
+	if len(delays) != 1 || delays[0] != 3*time.Second {
 		t.Fatalf("账号维度应只做渐进延迟：%v", delays)
 	}
 	if err := e.a.LoginSucceededFrom(e.ctx, auth.KindAdmin, acct, user); err != nil {
@@ -269,9 +270,91 @@ func TestLoginLockoutScopedToSource(t *testing.T) {
 	if err := e.a.CheckLogin(e.ctx, auth.KindAdmin, acct, user); err != nil {
 		t.Fatalf("手动解锁后应放行：%v", err)
 	}
-	// IP 维度的锁（攻击者 30 次 ≥ 20）不受账号解锁影响
+	// IP 维度的锁（攻击者累计 20 次 ≥ 20）不受账号解锁影响
+	for i := 0; i < 5; i++ {
+		_, _ = e.a.LoginFailed(e.ctx, auth.KindAdmin, "other"+strconv.Itoa(i), attacker)
+	}
 	if err := e.a.CheckLogin(e.ctx, auth.KindAdmin, "other", attacker); !errors.Is(err, model.ErrLoginLocked) {
 		t.Fatalf("IP 维度的锁定应保留：%v", err)
+	}
+}
+
+// 回归（安全审查 M-3）：分布式爆破（每个来源只试几次）在修复前永远不会触发任何硬锁定。
+// 账号（不分来源）累计失败 20 次后硬锁定 15 分钟：锁定期间从任何来源、即使口令正确也拒绝，
+// 提示与其它锁定相同；首次锁定发出安全告警。
+func TestAccountHardLock(t *testing.T) {
+	e := newEnv(t, false)
+	e.a.SetLoginDelayForTest(func(context.Context, time.Duration) {})
+	var alerts []auth.SecurityAlert
+	e.a.SetAlert(func(_ context.Context, a auth.SecurityAlert) { alerts = append(alerts, a) })
+	const acct, user = "Boss@Example.com", "198.51.100.20"
+	var res auth.FailResult
+	for i := 0; i < 20; i++ {
+		// 每个来源只失败 2 次：任何「来源」维度都不会锁
+		ip := "203.0.113." + strconv.Itoa(10+i/2)
+		res, _ = e.a.LoginFailed(e.ctx, auth.KindMerchant, acct, ip)
+		if i < 19 && len(alerts) != 0 {
+			t.Fatalf("第 %d 次不应告警", i+1)
+		}
+	}
+	if res.AccountFail != 20 || res.LockedFor != 15*time.Minute || res.Remaining != 0 {
+		t.Fatalf("第 20 次应锁定账号 15 分钟：%+v", res)
+	}
+	if len(alerts) != 1 || alerts[0].Event != auth.AlertAccountLocked || alerts[0].Kind != auth.KindMerchant ||
+		alerts[0].Account != "boss@example.com" || alerts[0].Fails != 20 {
+		t.Fatalf("应发出一次账号锁定告警：%+v", alerts)
+	}
+	// 从从未失败过的来源登录（CheckLogin 在验证口令之前，口令正确也到不了验证）
+	err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, user)
+	if !errors.Is(err, model.ErrLoginLocked) || !strings.Contains(err.Error(), "登录失败次数过多") {
+		t.Fatalf("账号锁定期间任何来源都应被拒：%v", err)
+	}
+	// 继续失败延长锁定，但不重复告警
+	_, _ = e.a.LoginFailed(e.ctx, auth.KindMerchant, acct, "203.0.113.200")
+	if len(alerts) != 1 {
+		t.Fatalf("锁定期间不应重复告警：%d", len(alerts))
+	}
+	// 管理员解锁
+	if err := e.a.Unlock(e.ctx, auth.KindMerchant, acct); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, user); err != nil {
+		t.Fatalf("手动解锁后应放行：%v", err)
+	}
+}
+
+// 回归（安全审查 M-3）：IPv6 来源按 /64 聚合（同一 /64 里换地址不能绕过），另按 /48 聚合一档。
+func TestLoginThrottleIPv6Aggregation(t *testing.T) {
+	e := newEnv(t, false)
+	e.a.SetLoginDelayForTest(func(context.Context, time.Duration) {})
+	// 同一 /64 内每次换一个地址、换一个账号：修复前每个地址单独计数，永远不锁
+	for i := 0; i < 20; i++ {
+		ip := "2001:db8:1:2::" + strconv.FormatInt(int64(i+1), 16)
+		_, _ = e.a.LoginFailed(e.ctx, auth.KindMerchant, "u"+strconv.Itoa(i)+"@example.com", ip)
+	}
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, "fresh@example.com", "2001:db8:1:2:ffff::1"); !errors.Is(err, model.ErrLoginLocked) {
+		t.Fatalf("同一 /64 的其它地址也应被锁：%v", err)
+	}
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, "fresh@example.com", "2001:db8:1:3::1"); err != nil {
+		t.Fatalf("其它 /64 不受影响：%v", err)
+	}
+	// 同一 /48 内轮换 /64：每个 /64 只失败 3 次（不到 /64 的阈值），累计 60 次后整段 /48 被锁
+	for i := 0; i < 60; i++ {
+		ip := "2001:db8:2:" + strconv.FormatInt(int64(i/3+1), 16) + "::1"
+		_, _ = e.a.LoginFailed(e.ctx, auth.KindMerchant, "v"+strconv.Itoa(i)+"@example.com", ip)
+	}
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, "fresh@example.com", "2001:db8:2:ff::9"); !errors.Is(err, model.ErrLoginLocked) {
+		t.Fatalf("同一 /48 内的新 /64 也应被锁：%v", err)
+	}
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, "fresh@example.com", "2001:db8:3::1"); err != nil {
+		t.Fatalf("其它 /48 不受影响：%v", err)
+	}
+	// IPv4 仍按完整地址
+	for i := 0; i < 20; i++ {
+		_, _ = e.a.LoginFailed(e.ctx, auth.KindMerchant, "w"+strconv.Itoa(i)+"@example.com", "192.0.2.1")
+	}
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, "fresh@example.com", "192.0.2.2"); err != nil {
+		t.Fatalf("IPv4 相邻地址不受影响：%v", err)
 	}
 }
 
@@ -361,6 +444,52 @@ func TestTOTP(t *testing.T) {
 	garbage := "enc:v1:AAAA"
 	if e.a.TOTPVerifySealed(e.ctx, auth.KindMerchant, 1001, &garbage, next) {
 		t.Fatal("密钥解密失败不应通过")
+	}
+}
+
+// 回归（安全审查 M-3）：动态码错误单独计数——口令已猜中后，修复前可以无限次尝试 6 位动态码。
+// 同一主体连续错 5 次后锁定 15 分钟：锁定期间正确的码也不通过，并发出安全告警；成功一次清零计数。
+func TestTOTPLockout(t *testing.T) {
+	e := newEnv(t, false)
+	var alerts []auth.SecurityAlert
+	e.a.SetAlert(func(_ context.Context, a auth.SecurityAlert) { alerts = append(alerts, a) })
+	secret, _, _ := auth.TOTPGenerate("GoePay", "root")
+	code, _ := auth.TOTPCode(secret, e.clock.Now())
+	bad := "000000"
+	if bad == code {
+		bad = "111111"
+	}
+	// 4 次错误后成功：计数清零
+	for i := 0; i < 4; i++ {
+		e.a.TOTPVerify(e.ctx, auth.KindAdmin, 7, secret, bad)
+	}
+	if !e.a.TOTPVerify(e.ctx, auth.KindAdmin, 7, secret, code) {
+		t.Fatal("未到上限时正确的码应通过")
+	}
+	e.advance(31 * time.Second)
+	code, _ = auth.TOTPCode(secret, e.clock.Now())
+	for i := 0; i < 4; i++ {
+		e.a.TOTPVerify(e.ctx, auth.KindAdmin, 7, secret, bad)
+	}
+	if e.a.TOTPLocked(e.ctx, auth.KindAdmin, 7) != 0 || len(alerts) != 0 {
+		t.Fatal("成功一次后应重新计数")
+	}
+	e.a.TOTPVerify(e.ctx, auth.KindAdmin, 7, secret, bad)
+	if d := e.a.TOTPLocked(e.ctx, auth.KindAdmin, 7); d != 15*time.Minute {
+		t.Fatalf("连续错 5 次应锁定 15 分钟：%v", d)
+	}
+	if len(alerts) != 1 || alerts[0].Event != auth.AlertTOTPLocked || alerts[0].Account != "7" {
+		t.Fatalf("应发出一次动态码锁定告警：%+v", alerts)
+	}
+	if e.a.TOTPVerify(e.ctx, auth.KindAdmin, 7, secret, code) {
+		t.Fatal("锁定期间正确的码也不应通过")
+	}
+	if err := auth.TOTPLockedErr(15 * time.Minute); !errors.Is(err, model.ErrLoginLocked) || !strings.Contains(err.Error(), "15 分钟") {
+		t.Fatalf("锁定提示不对：%v", err)
+	}
+	// 其它主体、其它类型不受影响
+	if e.a.TOTPLocked(e.ctx, auth.KindMerchant, 7) != 0 || !e.a.TOTPVerify(e.ctx, auth.KindAdmin, 8, secret, code) {
+		t.Fatal("锁定应只作用于该主体")
 	}
 }
 

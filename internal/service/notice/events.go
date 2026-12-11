@@ -21,6 +21,7 @@ const (
 	EventAdminPending     = "admin_pending"      // 新的待审核事项
 	EventAdminComplaint   = "admin_complaint"    // 新投诉（全平台）
 	EventAdminLedger      = "admin_ledger"       // 账本对账发现不一致
+	EventAdminSecurity    = "admin_security"     // 安全告警：设置商户公钥、开启代付、登录锁定等
 )
 
 // 事件适用范围。
@@ -180,6 +181,13 @@ var events = []EventDef{
 		Vars:           []Var{{"check_id", "对账记录 ID"}, {"count", "问题数"}, {"summary", "问题摘要"}},
 		DefaultTitle:   "账本对账发现 {count} 处不一致",
 		DefaultContent: "对账记录 #{check_id}：{summary}\n请登录管理后台「财务 / 总账」查看详情。\n时间：{time}",
+	},
+	{
+		Key: EventAdminSecurity, Title: "安全告警", Scope: ScopePlatform,
+		Note:           "管理员设置商户 RSA 公钥、开启商户代付，或管理员 / 商户账号因登录失败过多被锁定、动态验证码连续错误时提醒",
+		Vars:           []Var{{"action", "事件"}, {"target", "对象"}, {"operator", "操作人"}, {"ip", "来源 IP"}, {"detail", "说明"}},
+		DefaultTitle:   "安全告警：{action}",
+		DefaultContent: "{action}\n对象：{target}\n操作人：{operator}\n来源 IP：{ip}\n说明：{detail}\n时间：{time}\n如非预期操作，请立即核查。",
 	},
 }
 

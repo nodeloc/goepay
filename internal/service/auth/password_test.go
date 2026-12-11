@@ -3,6 +3,7 @@ package auth
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -138,5 +139,72 @@ func BenchmarkHashPassword(b *testing.B) {
 		if _, err := HashPassword("benchmark-password"); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// 回归（安全审查 L-6）：导入的易支付旧口令（无慢哈希的 MD5）在导入时包装为 argon2id，
+// 数据库泄露时不能直接用 MD5 撞库；校验按「易支付 MD5 → argon2id」进行，通过后提示升级为标准 argon2id。
+func TestWrapLegacyMD5(t *testing.T) {
+	const pw, uid = "123456", "1000"
+	md := LegacyMD5Hash(pw, uid)
+	for _, in := range []string{LegacyMD5Prefix + md, md, LegacyMD5Prefix + strings.ToUpper(md)} {
+		w, err := WrapLegacyMD5(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(w, LegacyWrappedPrefix+"argon2id$") || strings.Contains(w, md) {
+			t.Fatalf("包装结果不对（不能含原 MD5）：%s", w)
+		}
+		if ok, rehash := VerifyPassword(w, pw, uid); !ok || !rehash {
+			t.Fatalf("包装后的哈希应通过并提示升级：ok=%v rehash=%v", ok, rehash)
+		}
+		if ok, _ := VerifyPassword(w, "123457", uid); ok {
+			t.Fatal("错误口令不应通过")
+		}
+		if ok, _ := VerifyPassword(w, pw, "1001"); ok {
+			t.Fatal("盐（商户 ID）不同不应通过")
+		}
+		// 拿到包装后的哈希，用 MD5 值本身当口令也不能通过
+		if ok, _ := VerifyPassword(w, md, uid); ok {
+			t.Fatal("MD5 值不能当口令")
+		}
+	}
+	for _, bad := range []string{"", "argon2id$x", LegacyMD5Prefix + "xyz", strings.Repeat("g", 32)} {
+		if _, err := WrapLegacyMD5(bad); err == nil {
+			t.Errorf("%q 不是旧哈希，应报错", bad)
+		}
+	}
+}
+
+// 回归（安全审查 M-3）：argon2id 计算受并发上限约束——名额占满时新的计算排队等待，而不是再占一份内存。
+func TestArgonConcurrencyBounded(t *testing.T) {
+	h, _ := HashPassword("s3cret-pw")
+	if cap(argonSem) < 2 {
+		t.Fatalf("并发上限至少为 2：%d", cap(argonSem))
+	}
+	for i := 0; i < cap(argonSem); i++ {
+		argonSem <- struct{}{}
+	}
+	done := make(chan bool, 1)
+	go func() {
+		ok, _ := VerifyPassword(h, "s3cret-pw", "")
+		done <- ok
+	}()
+	select {
+	case <-done:
+		t.Fatal("名额占满时 argon2id 计算应排队")
+	case <-time.After(150 * time.Millisecond):
+	}
+	<-argonSem // 释放一个名额
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("口令应通过")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("释放名额后应完成计算")
+	}
+	for i := 1; i < cap(argonSem); i++ {
+		<-argonSem
 	}
 }

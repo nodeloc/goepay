@@ -31,6 +31,9 @@ type AdminUser struct {
 	LastLoginIP  *string    `db:"last_login_ip" json:"last_login_ip"`
 	CreatedAt    time.Time  `db:"created_at" json:"created_at"`
 	UpdatedAt    time.Time  `db:"updated_at" json:"updated_at"`
+	// SessionVersion 是会话版本号：权限 / 超管身份 / 状态变化（触发器）、改密与重置二次验证时加一，
+	// 已签发的会话与之不一致即失效（见 auth.RequireAdmin）。
+	SessionVersion int64 `db:"session_version" json:"session_version"`
 }
 
 // AuditLog 对应 audit_logs。

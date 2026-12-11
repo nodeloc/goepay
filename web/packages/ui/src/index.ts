@@ -86,7 +86,7 @@ export { findMenu, menuPaths, type MenuGroup, type MenuLeaf, type MenuMatch } fr
 export { usePageMeta, type PageMeta } from './layout/pages';
 
 // API / 会话 / 权限
-export { createClient, ApiError, errorMessage, toQuery, type ApiClient, type ClientOptions, type RequestOptions, type Paged, type QueryParams, type QueryValue } from './api/client';
+export { createClient, ApiError, CODE_CSRF, errorMessage, toQuery, type ApiClient, type ClientOptions, type RequestOptions, type Paged, type QueryParams, type QueryValue } from './api/client';
 export { createQueryClient, ApiProvider, useApi } from './api/query';
 export { useList, type UseListOptions, type UseListResult, type ListFilters } from './api/useList';
 export { SessionProvider, useSession, Can, sessionQueryKey, isTotpRequired, type SessionData, type SessionValue, type SessionStatus, type CanProps, type SessionProviderProps } from './auth/session';

@@ -356,10 +356,12 @@ func TestMerchantCRUD(t *testing.T) {
 	viewer.get("/merchants/999999999").fail(http.StatusNotFound, 0)
 
 	// 编辑
-	u := c.put("/merchants/"+id(mid), map[string]any{"remark": "已核实", "transfer_enabled": true, "pay_min": nil, "fee_mode": 1}).ok()
-	if u.str("remark") != "已核实" || !u.boolean("transfer_enabled") || u.at("pay_min") != nil || int16(u.num("fee_mode")) != model.FeeModeBuyer {
+	u := c.put("/merchants/"+id(mid), map[string]any{"remark": "已核实", "transfer_enabled": false, "pay_min": nil, "fee_mode": 1}).ok()
+	if u.str("remark") != "已核实" || u.boolean("transfer_enabled") || u.at("pay_min") != nil || int16(u.num("fee_mode")) != model.FeeModeBuyer {
 		t.Fatalf("编辑商户响应不符：%s", u.Raw)
 	}
+	// 打开代付属于「商户安全设置」：只有 merchant.edit 不行（详见 merchant_security_test.go）
+	c.put("/merchants/"+id(mid), map[string]any{"transfer_enabled": true}).fail(http.StatusForbidden, 0)
 	c.put("/merchants/"+id(mid), map[string]any{}).fail(http.StatusBadRequest, 0)
 	c.put("/merchants/"+id(mid), map[string]any{"password": "Another-Passw0rd"}).fail(http.StatusBadRequest, 0)
 	c.put("/merchants/"+id(mid), map[string]any{"key_type": 1}).fail(http.StatusBadRequest, 0) // 还没有公钥
@@ -384,16 +386,24 @@ func TestMerchantCRUD(t *testing.T) {
 func TestMerchantSecrets(t *testing.T) {
 	e := setup(t)
 	m := testutil.NewMerchant(t, e.a.Pool)
-	admin := e.newAdmin(model.PermMerchantView, model.PermMerchantEdit)
+	admin := e.newAdmin(model.PermMerchantView, model.PermMerchantEdit, model.PermMerchantSecurity)
 	c := e.as(admin)
 	base := "/merchants/" + id(m.ID)
+	me := map[string]any{"admin_password": testPassword}
+	with := func(kv ...any) map[string]any {
+		out := map[string]any{"admin_password": testPassword}
+		for i := 0; i+1 < len(kv); i += 2 {
+			out[kv[i].(string)] = kv[i+1]
+		}
+		return out
+	}
 
 	// 重置登录密码：随机生成并只返回一次；商户旧会话失效
 	token, _, err := e.a.Auth.CreateSession(e.ctx, auth.Session{Kind: auth.KindMerchant, SubjectID: m.ID, Name: "m"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := c.post(base+"/reset-password", nil).ok()
+	r := c.post(base+"/reset-password", me).ok()
 	pw := r.str("password")
 	if !r.boolean("generated") || len(pw) < 12 {
 		t.Fatalf("重置密码响应不符：%s", r.Raw)
@@ -404,11 +414,11 @@ func TestMerchantSecrets(t *testing.T) {
 	if _, err := e.a.Auth.GetSession(e.ctx, auth.KindMerchant, token); err == nil {
 		t.Fatal("重置密码后商户会话应被吊销")
 	}
-	r = c.post(base+"/reset-password", map[string]any{"password": "Chosen-Passw0rd"}).ok()
+	r = c.post(base+"/reset-password", with("password", "Chosen-Passw0rd")).ok()
 	if r.boolean("generated") || r.at("password") != nil {
 		t.Fatalf("指定密码时不应回显：%s", r.Raw)
 	}
-	c.post(base+"/reset-password", map[string]any{"password": "short"}).fail(http.StatusBadRequest, 0)
+	c.post(base+"/reset-password", with("password", "short")).fail(http.StatusBadRequest, 0)
 	for _, l := range e.audits(admin.ID, "merchant.password.admin_reset") {
 		if strings.Contains(string(l.Detail), pw) || strings.Contains(string(l.Detail), "Chosen-Passw0rd") {
 			t.Fatalf("审计日志不应包含口令：%s", l.Detail)
@@ -417,7 +427,7 @@ func TestMerchantSecrets(t *testing.T) {
 
 	// 重置 API 密钥
 	old := e.merchant(m.ID).APIKey
-	k := c.post(base+"/reset-key", nil).ok()
+	k := c.post(base+"/reset-key", me).ok()
 	key := k.str("api_key")
 	if len(key) < 32 || key == testutil.TestAPIKey || k.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("重置密钥响应不符：%s", k.Raw)
@@ -436,12 +446,12 @@ func TestMerchantSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.put(base+"/public-key", map[string]any{"public_key": "not a key"}).fail(http.StatusBadRequest, 0)
-	if got := c.put(base+"/public-key", map[string]any{"public_key": pub}).ok().str("public_key"); got == "" || e.merchant(m.ID).PublicKey != got {
+	c.put(base+"/public-key", with("public_key", "not a key")).fail(http.StatusBadRequest, 0)
+	if got := c.put(base+"/public-key", with("public_key", pub)).ok().str("public_key"); got == "" || e.merchant(m.ID).PublicKey != got {
 		t.Fatal("公钥未保存")
 	}
 	c.put(base, map[string]any{"key_type": model.KeyTypeRSAOnly}).ok()
-	c.put(base+"/public-key", map[string]any{"public_key": ""}).fail(http.StatusUnprocessableEntity, 0)
+	c.put(base+"/public-key", with("public_key", "")).fail(http.StatusUnprocessableEntity, 0)
 
 	// 解锁、踢下线、关闭二次验证
 	c.post(base+"/unlock", nil).ok()
@@ -451,7 +461,7 @@ func TestMerchantSecrets(t *testing.T) {
 	if n := c.post(base+"/kick", nil).ok().num("revoked"); n != 1 {
 		t.Fatalf("应踢掉 1 个会话：%v", n)
 	}
-	c.post(base+"/reset-totp", nil).ok()
+	c.post(base+"/reset-totp", me).ok()
 }
 
 func TestMerchantImpersonate(t *testing.T) {

@@ -128,15 +128,11 @@ func Mount(r chi.Router, a *app.App) {
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermMerchantEdit))
-			sensitive := h.limit("merchant-sensitive", 60, time.Minute)
+			// 新增 / 编辑：改动代付开关、密钥登录、结算账户时另需 merchant.security + 本人密码（见 securityChanges）
 			r.Post("/merchants", h.merchantCreate)
 			r.Put("/merchants/{id}", h.merchantUpdate)
-			r.With(sensitive).Post("/merchants/{id}/reset-password", h.merchantResetPassword)
-			r.With(sensitive).Post("/merchants/{id}/reset-key", h.merchantResetKey)
-			r.With(sensitive).Put("/merchants/{id}/public-key", h.merchantSetPublicKey)
 			r.Post("/merchants/{id}/unlock", h.merchantUnlock)
 			r.Post("/merchants/{id}/kick", h.merchantKick)
-			r.With(sensitive).Post("/merchants/{id}/reset-totp", h.merchantResetTOTP)
 
 			r.Post("/groups", h.groupCreate)
 			r.Put("/groups/{id}", h.groupUpdate)
@@ -150,6 +146,14 @@ func Mount(r chi.Router, a *app.App) {
 
 			r.Post("/invite-codes", h.inviteCreate)
 			r.Delete("/invite-codes/{id}", h.inviteDelete)
+		})
+		// 商户安全设置（高危，可接管商户）：独立权限点，且每次都要再次输入本人登录密码（失败计入限速），写审计
+		r.Group(func(r chi.Router) {
+			r.Use(perm(model.PermMerchantSecurity), h.limit("merchant-security", 30, time.Minute))
+			r.Post("/merchants/{id}/reset-password", h.merchantResetPassword)
+			r.Post("/merchants/{id}/reset-key", h.merchantResetKey)
+			r.Put("/merchants/{id}/public-key", h.merchantSetPublicKey)
+			r.Post("/merchants/{id}/reset-totp", h.merchantResetTOTP)
 		})
 		r.With(super, h.limit("impersonate", 10, time.Minute)).Post("/merchants/{id}/impersonate", h.merchantImpersonate)
 

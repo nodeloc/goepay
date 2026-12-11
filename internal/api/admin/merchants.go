@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/nodeloc/goepay/internal/app"
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/model"
@@ -155,6 +157,8 @@ type merchantInput struct {
 	PayMin          optional[money.Amount] `json:"pay_min"`
 	PayMax          optional[money.Amount] `json:"pay_max"`
 	Remark          *string                `json:"remark"`
+	// AdminPassword 是当前管理员本人的登录密码：修改「商户安全设置」类字段（见 securityFields）时必填。
+	AdminPassword string `json:"admin_password"`
 }
 
 // fields 校验入参并转成要写入的列。cur 为 nil 表示新增。
@@ -271,6 +275,13 @@ func (h *handler) merchantCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	changed := securityChanges(f, nil)
+	if len(changed) > 0 {
+		if err := h.requireMerchantSecurity(r, in.AdminPassword); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+	}
 	m := &model.Merchant{
 		KeyType: model.KeyTypeAny, Status: model.MerchantNormal, PayStatus: model.StatusOn, SettleStatus: model.StatusOn,
 		SettleType: model.SettleAlipay, RefundEnabled: true,
@@ -299,7 +310,14 @@ func (h *handler) merchantCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, uniqueErr(err, "邮箱或手机号已被其它商户使用"))
 		return
 	}
-	h.audit(r, actMerchantCreate, idStr(m.ID), map[string]any{"group_id": m.GroupID, "email": m.Email, "phone": m.Phone})
+	detail := map[string]any{"group_id": m.GroupID, "email": m.Email, "phone": m.Phone}
+	if len(changed) > 0 {
+		detail["security_fields"] = changed
+	}
+	h.audit(r, actMerchantCreate, idStr(m.ID), detail)
+	if m.TransferEnabled {
+		h.securityAlert(r, "开启商户代付（新建商户）", m.ID, "新商户创建时即开启了代付 API")
+	}
 	groups, _ := h.groupNames(r)
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, map[string]any{"merchant": toMerchantItem(m, groups), "api_key": key})
@@ -393,15 +411,24 @@ func (h *handler) merchantUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, model.BadRequest("没有要修改的内容"))
 		return
 	}
+	changed := securityChanges(f, cur)
+	if len(changed) > 0 {
+		if err := h.requireMerchantSecurity(r, in.AdminPassword); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+	}
 	if _, err := store.MerchantUpdate(r.Context(), h.a.Pool, cur.ID, f); err != nil {
 		httpx.Fail(w, r, uniqueErr(err, "邮箱或手机号已被其它商户使用"))
 		return
 	}
 	h.a.Trade.InvalidateMerchant(r.Context(), cur.ID)
-	// 封禁商户：立即下线其全部会话
+	// 封禁商户：立即下线其全部会话（失败要让操作者知道：封禁已生效，但旧会话可能还能用）
 	if st, ok := f["status"].(int16); ok && st == model.MerchantBanned && cur.Status != model.MerchantBanned {
 		if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, cur.ID); err != nil {
-			h.a.Logger.Warn("admin: 封禁商户后吊销会话失败", "merchant_id", cur.ID, "err", err)
+			h.audit(r, actMerchantUpdate, idStr(cur.ID), map[string]any{"status": st, "revoke_failed": true})
+			httpx.Fail(w, r, fmt.Errorf("admin: 商户已封禁，但下线其会话失败：%w", err))
+			return
 		}
 	}
 	keys := make([]string, 0, len(f))
@@ -426,7 +453,13 @@ func (h *handler) merchantUpdate(w http.ResponseWriter, r *http.Request) {
 	if st, ok := f["settle_type"].(int16); ok && st != cur.SettleType {
 		detail["settle_type"] = map[string]int16{"old": cur.SettleType, "new": st}
 	}
+	if len(changed) > 0 {
+		detail["security_fields"] = changed
+	}
 	h.audit(r, actMerchantUpdate, idStr(cur.ID), detail)
+	if on, ok := f["transfer_enabled"].(bool); ok && on && !cur.TransferEnabled {
+		h.securityAlert(r, "开启商户代付", cur.ID, "商户的代付 API 已开启，可用签名请求从商户余额向外付款")
+	}
 	m, err := store.MerchantGet(r.Context(), h.a.Pool, cur.ID)
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -559,7 +592,75 @@ func (h *handler) unlockMerchant(r *http.Request, m *model.Merchant) {
 	}
 }
 
-// POST /merchants/{id}/reset-password {password?}
+// ---------------------------------------------------------------- 商户安全设置（merchant.security）
+
+// securityFields 是属于「商户安全设置」的列：修改它们需要 merchant.security 权限，并再次输入本人登录密码。
+// 代付开关与密钥登录直接决定「谁能动商户的钱 / 登录商户后台」，结算账户决定钱打到哪里。
+var securityFields = []string{"transfer_enabled", "key_login", "settle_type", "settle_account", "settle_name"}
+
+// securityChanges 返回 f 中实际改变了的安全字段。cur 为 nil 表示新建商户：只有打开代付 / 密钥登录算数
+// （新商户的结算信息由管理员代填属于正常业务）。
+func securityChanges(f store.Fields, cur *model.Merchant) []string {
+	var out []string
+	for _, col := range securityFields {
+		v, ok := f[col]
+		if !ok {
+			continue
+		}
+		var changed bool
+		if cur == nil {
+			b, isBool := v.(bool)
+			changed = isBool && b
+		} else {
+			switch col {
+			case "transfer_enabled":
+				changed = v.(bool) != cur.TransferEnabled
+			case "key_login":
+				changed = v.(bool) != cur.KeyLogin
+			case "settle_type":
+				changed = v.(int16) != cur.SettleType
+			case "settle_account":
+				changed = v.(string) != cur.SettleAccount
+			case "settle_name":
+				changed = v.(string) != cur.SettleName
+			}
+		}
+		if changed {
+			out = append(out, col)
+		}
+	}
+	return out
+}
+
+// requireMerchantSecurity 要求当前管理员拥有 merchant.security 权限，并再次校验其登录密码。
+func (h *handler) requireMerchantSecurity(r *http.Request, password string) error {
+	if !me(r).HasPerms(model.PermMerchantSecurity) {
+		return model.Forbidden("修改代付开关、密钥登录或结算账户需要「商户安全设置」权限")
+	}
+	_, err := h.verifyMyPassword(r, password)
+	return err
+}
+
+// reauthBody 读取请求体里的 admin_password（可以没有请求体）并二次验证本人登录密码。
+func (h *handler) reauthBody(r *http.Request) error {
+	var in struct {
+		AdminPassword string `json:"admin_password"`
+	}
+	if err := bindOptional(r, &in); err != nil {
+		return err
+	}
+	_, err := h.verifyMyPassword(r, in.AdminPassword)
+	return err
+}
+
+// securityAlert 登记一条「安全告警」管理员通知（只是通知，不影响本次操作）。
+func (h *handler) securityAlert(r *http.Request, action string, merchantID int64, detail string) {
+	h.a.SecurityAlert(r.Context(), app.SecurityNotice{
+		Action: action, Target: "商户 " + idStr(merchantID), Operator: me(r).Name, IP: httpx.ClientIP(r), Detail: detail,
+	})
+}
+
+// POST /merchants/{id}/reset-password {password?, admin_password}
 // 不传 password 时生成随机口令并在响应里返回一次。重置后商户的全部会话失效。
 func (h *handler) merchantResetPassword(w http.ResponseWriter, r *http.Request) {
 	m, err := h.loadMerchant(r)
@@ -568,9 +669,14 @@ func (h *handler) merchantResetPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var in struct {
-		Password string `json:"password"`
+		Password      string `json:"password"`
+		AdminPassword string `json:"admin_password"`
 	}
 	if err := bindOptional(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if _, err := h.verifyMyPassword(r, in.AdminPassword); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -607,11 +713,15 @@ func (h *handler) merchantResetPassword(w http.ResponseWriter, r *http.Request) 
 	httpx.OK(w, out)
 }
 
-// POST /merchants/{id}/reset-key
+// POST /merchants/{id}/reset-key {admin_password}
 // 重置 API 密钥：新密钥明文只在本次响应里返回一次；旧密钥立即失效。
 func (h *handler) merchantResetKey(w http.ResponseWriter, r *http.Request) {
 	m, err := h.loadMerchant(r)
 	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if err := h.reauthBody(r); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -630,16 +740,19 @@ func (h *handler) merchantResetKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.a.Trade.InvalidateMerchant(r.Context(), m.ID)
-	// 用旧密钥登录的会话一并失效
+	// 用旧密钥登录的会话一并失效。吊销失败时密钥已经更换，仍把新密钥返回（否则商户无法再用接口），
+	// 但在审计与响应里标明，提示操作者再「强制下线」一次
+	revokeFailed := false
 	if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, m.ID); err != nil {
-		h.a.Logger.Warn("admin: 重置密钥后吊销会话失败", "merchant_id", m.ID, "err", err)
+		h.a.Logger.Error("admin: 重置密钥后吊销会话失败", "merchant_id", m.ID, "err", err)
+		revokeFailed = true
 	}
-	h.audit(r, actMerchantKeyReset, idStr(m.ID), nil)
+	h.audit(r, actMerchantKeyReset, idStr(m.ID), map[string]any{"revoke_failed": revokeFailed})
 	w.Header().Set("Cache-Control", "no-store")
-	httpx.OK(w, map[string]any{"api_key": key})
+	httpx.OK(w, map[string]any{"api_key": key, "revoke_failed": revokeFailed})
 }
 
-// PUT /merchants/{id}/public-key {public_key}
+// PUT /merchants/{id}/public-key {public_key, admin_password}
 // 设置 / 清除商户 RSA 公钥（PEM 或 Base64）。签名方式为「仅 RSA」时不能清除。
 func (h *handler) merchantSetPublicKey(w http.ResponseWriter, r *http.Request) {
 	m, err := h.loadMerchant(r)
@@ -648,9 +761,14 @@ func (h *handler) merchantSetPublicKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		PublicKey string `json:"public_key"`
+		PublicKey     string `json:"public_key"`
+		AdminPassword string `json:"admin_password"`
 	}
 	if err := httpx.BindJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if _, err := h.verifyMyPassword(r, in.AdminPassword); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -678,7 +796,10 @@ func (h *handler) merchantSetPublicKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.a.Trade.InvalidateMerchant(r.Context(), m.ID)
-	h.audit(r, actMerchantPublicKey, idStr(m.ID), map[string]any{"cleared": norm == ""})
+	h.audit(r, actMerchantPublicKey, idStr(m.ID), map[string]any{"cleared": norm == "", "had_key": m.PublicKey != ""})
+	if norm != "" && norm != m.PublicKey {
+		h.securityAlert(r, "设置商户 RSA 公钥", m.ID, "配置公钥后，持有对应私钥的人可以用 RSA 签名调用该商户的全部 API（含代付）")
+	}
 	httpx.OK(w, map[string]any{"public_key": norm})
 }
 
@@ -754,7 +875,7 @@ func (h *handler) merchantKick(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"revoked": n})
 }
 
-// POST /merchants/{id}/reset-totp
+// POST /merchants/{id}/reset-totp {admin_password}
 // 关闭商户的二次验证（商户丢失验证器时使用）。
 func (h *handler) merchantResetTOTP(w http.ResponseWriter, r *http.Request) {
 	m, err := h.loadMerchant(r)
@@ -762,14 +883,21 @@ func (h *handler) merchantResetTOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if err := h.reauthBody(r); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
 	if _, err := store.MerchantUpdate(r.Context(), h.a.Pool, m.ID, store.Fields{"totp_secret": nil, "totp_enabled": false}); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	// 关闭二次验证后注销该商户的全部会话：之后的登录不再需要动态码，已有会话不能继续沿用
+	// 关闭二次验证后注销该商户的全部会话：之后的登录不再需要动态码，已有会话不能继续沿用。
+	// 吊销失败要让操作者知道（审计里标明并返回错误），而不是静默
 	n, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, m.ID)
 	if err != nil {
-		h.a.Logger.Warn("admin: 关闭商户二次验证后吊销会话失败", "merchant_id", m.ID, "err", err)
+		h.audit(r, actMerchantTOTPReset, idStr(m.ID), map[string]any{"was_enabled": m.TOTPEnabled, "revoke_failed": true})
+		httpx.Fail(w, r, fmt.Errorf("admin: 已关闭商户二次验证，但下线其会话失败：%w", err))
+		return
 	}
 	h.audit(r, actMerchantTOTPReset, idStr(m.ID), map[string]any{"was_enabled": m.TOTPEnabled, "sessions_revoked": n})
 	httpx.OK(w, map[string]any{"totp_enabled": false})

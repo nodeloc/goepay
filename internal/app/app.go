@@ -179,7 +179,8 @@ func (a *App) build() {
 	a.buildProfitShare()
 	a.buildApplyment() // 进件（需在子通道之后，见 ext_applyment.go）
 	a.buildMessaging()
-	a.buildLedger() // 账本对账告警（需在消息通知之后，见 ext_ledger.go）
+	a.buildLedger()   // 账本对账告警（需在消息通知之后，见 ext_ledger.go）
+	a.buildSecurity() // 登录安全告警（需在消息通知之后，见 ext_security.go）
 }
 
 // Start 完成需要数据库已迁移的启动动作：生成平台 RSA 密钥对（如尚未存在）、订阅配置失效广播。

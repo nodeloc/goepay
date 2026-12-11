@@ -15,14 +15,18 @@ import {
   toast,
   useApi,
   usePageMeta,
+  useSession,
 } from '@goepay/ui';
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { showSecret } from '../../components/Bits';
+import { formDialog } from '../../components/FormDialog';
 import { Async } from '../../components/Layout';
 import { enumOptions, groupOptions } from '../../lib/options';
+import { P } from '../../lib/perms';
 import { useDict, useGet, useInvalidate } from '../../lib/query';
 import type { Merchant, MerchantDetail } from '../../lib/types';
+import { adminPasswordField } from './ops';
 import './merchants.css';
 
 const T = {
@@ -74,6 +78,20 @@ const T = {
   badUrl: '网站地址须以 http:// 或 https:// 开头',
   on: '开启',
   off: '关闭',
+  securityTitle: '确认身份',
+  securityDesc: (fields: string) => `本次修改涉及「${fields}」，属于商户安全设置，需要再次输入你的登录密码。`,
+  securitySubmit: '确认并保存',
+  noSecurity: '修改代付开关、密钥登录或结算信息需要「商户安全设置」权限，请联系超级管理员',
+  securityLocked: '需要「商户安全设置」权限',
+};
+
+/** 属于「商户安全设置」的字段：修改时需要 merchant.security 权限并再次输入本人登录密码（与后端 securityFields 一致）。 */
+const SECURITY_FIELDS: Record<string, string> = {
+  transfer_enabled: T.transfer,
+  key_login: '密钥登录',
+  settle_type: T.settleType,
+  settle_account: T.settleAccount,
+  settle_name: T.settleName,
 };
 
 interface FormState {
@@ -198,6 +216,10 @@ function Form({ merchant }: { merchant?: Merchant }) {
   const navigate = useNavigate();
   const invalidate = useInvalidate();
   const editing = Boolean(merchant);
+  const { can } = useSession();
+  const canSecurity = can(P.merchantSecurity);
+  // 没有安全设置权限时：编辑页的结算信息只读；代付 / 密钥登录开关只读
+  const settleLocked = editing && !canSecurity;
   const [initial] = useState<FormState>(() => (merchant ? fromMerchant(merchant) : EMPTY));
   const [f, setF] = useState<FormState>(initial);
   const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({});
@@ -214,6 +236,19 @@ function Form({ merchant }: { merchant?: Merchant }) {
     setError(null);
     if (Object.keys(errs).length) return;
     const body = toBody(f);
+    // 涉及安全字段时先弹窗输入本人密码，由弹窗提交（密码错误时弹窗保持打开）；取消则什么也不做
+    const withSecurity = async <R,>(changed: string[], send: (extra: Record<string, unknown>) => Promise<R>): Promise<R | undefined> => {
+      if (changed.length === 0) return send({});
+      if (!canSecurity) throw new Error(T.noSecurity);
+      return formDialog<R>({
+        title: T.securityTitle,
+        description: T.securityDesc(changed.map((k) => SECURITY_FIELDS[k]).join('、')),
+        tone: 'danger',
+        submitText: T.securitySubmit,
+        fields: [adminPasswordField],
+        onSubmit: (v) => send({ admin_password: v.admin_password }),
+      });
+    };
     setBusy(true);
     try {
       if (merchant) {
@@ -224,7 +259,9 @@ function Form({ merchant }: { merchant?: Merchant }) {
           setError(T.nothing);
           return;
         }
-        await api.put<Merchant>(`/merchants/${merchant.id}`, diff);
+        const changed = Object.keys(diff).filter((k) => k in SECURITY_FIELDS);
+        const r = await withSecurity(changed, (extra) => api.put<Merchant>(`/merchants/${merchant.id}`, { ...diff, ...extra }));
+        if (!r) return;
         toast.success(T.saved);
         invalidate('/merchants', '/dict', '/badges');
         navigate(back);
@@ -232,7 +269,10 @@ function Form({ merchant }: { merchant?: Merchant }) {
         const create: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(body)) if (v !== '' && v !== null) create[k] = v;
         if (f.password) create.password = f.password;
-        const r = await api.post<{ merchant: Merchant; api_key: string }>('/merchants', create);
+        // 新建商户时只有打开代付 / 密钥登录才算安全设置（结算信息由管理员代填属于正常业务）
+        const changed = (['transfer_enabled', 'key_login'] as const).filter((k) => f[k]);
+        const r = await withSecurity(changed, (extra) => api.post<{ merchant: Merchant; api_key: string }>('/merchants', { ...create, ...extra }));
+        if (!r) return;
         toast.success(T.created);
         invalidate('/merchants', '/dict', '/badges');
         await showSecret({ title: T.keyTitle, items: [{ label: T.apiKey, value: r.api_key }] });
@@ -289,13 +329,13 @@ function Form({ merchant }: { merchant?: Merchant }) {
             <h4>{T.settle}</h4>
             <div className="ad-form-grid">
               <FormField label={T.settleType}>
-                <Select value={f.settle_type} options={enumOptions(dict, 'settle_type', false)} onChange={(v) => set('settle_type', v)} />
+                <Select value={f.settle_type} disabled={settleLocked} options={enumOptions(dict, 'settle_type', false)} onChange={(v) => set('settle_type', v)} />
               </FormField>
-              <FormField label={T.settleAccount}>
-                <Input value={f.settle_account} maxLength={128} autoComplete="off" onValueChange={(v) => set('settle_account', v)} />
+              <FormField label={T.settleAccount} help={settleLocked ? T.securityLocked : undefined}>
+                <Input value={f.settle_account} disabled={settleLocked} maxLength={128} autoComplete="off" onValueChange={(v) => set('settle_account', v)} />
               </FormField>
               <FormField label={T.settleName}>
-                <Input value={f.settle_name} maxLength={64} autoComplete="off" onValueChange={(v) => set('settle_name', v)} />
+                <Input value={f.settle_name} disabled={settleLocked} maxLength={64} autoComplete="off" onValueChange={(v) => set('settle_name', v)} />
               </FormField>
             </div>
           </div>
@@ -323,8 +363,8 @@ function Form({ merchant }: { merchant?: Merchant }) {
               <Switch label={T.payStatus} checked={f.pay_status} onCheckedChange={(v) => set('pay_status', v)} />
               <Switch label={T.settleStatus} checked={f.settle_status} onCheckedChange={(v) => set('settle_status', v)} />
               <Switch label={T.refund} checked={f.refund_enabled} onCheckedChange={(v) => set('refund_enabled', v)} />
-              <Switch label={T.transfer} checked={f.transfer_enabled} onCheckedChange={(v) => set('transfer_enabled', v)} />
-              <Switch label={T.keyLogin} checked={f.key_login} onCheckedChange={(v) => set('key_login', v)} />
+              <Switch label={T.transfer} checked={f.transfer_enabled} disabled={!canSecurity} onCheckedChange={(v) => set('transfer_enabled', v)} />
+              <Switch label={T.keyLogin} checked={f.key_login} disabled={!canSecurity} onCheckedChange={(v) => set('key_login', v)} />
             </div>
           </div>
 

@@ -7,6 +7,8 @@ export const P = {
   merchantView: 'merchant.view',
   merchantEdit: 'merchant.edit',
   merchantBalance: 'merchant.balance',
+  /** 商户安全设置（高危）：重置密码 / 密钥 / 二次验证、设置公钥、开关代付与密钥登录、改结算账户 */
+  merchantSecurity: 'merchant.security',
   channelView: 'channel.view',
   channelEdit: 'channel.edit',
   settleView: 'settle.view',

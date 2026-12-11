@@ -21,6 +21,7 @@ const (
 	actTOTPEnable  = "admin.totp.enable"
 	actTOTPDisable = "admin.totp.disable"
 	actSessionKick = "admin.session.revoke"
+	actReauthFail  = "admin.reauth.fail" // 敏感操作前的二次验证密码错误
 )
 
 // msgBadTOTP 是 auth.AdminLogin 在动态码错误时返回的文案。
@@ -132,14 +133,36 @@ func (h *handler) changePassword(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"relogin": true})
 }
 
-// verifyMyPassword 二次验证当前管理员的登录密码。
+// verifyMyPassword 二次验证当前管理员的登录密码（敏感操作前调用）。
+// 失败计入登录限速（账号维度为 "reauth:<管理员 ID>"，与登录同一套阶梯锁定），锁定期间返回 429；
+// 密码错误返回 422（不用 401，以免前端当作会话失效）。
 func (h *handler) verifyMyPassword(r *http.Request, password string) (*model.AdminUser, error) {
-	admin, err := store.AdminGet(r.Context(), h.a.Pool, me(r).SubjectID)
+	ctx := r.Context()
+	sess := me(r)
+	acct, ip := "reauth:"+idStr(sess.SubjectID), httpx.ClientIP(r)
+	if err := h.a.Auth.CheckLogin(ctx, auth.KindAdmin, acct, ip); err != nil {
+		return nil, err
+	}
+	admin, err := store.AdminGet(ctx, h.a.Pool, sess.SubjectID)
 	if err != nil {
 		return nil, notFound(err, "管理员不存在")
 	}
+	if password == "" {
+		return nil, model.Rejected("请输入你的登录密码")
+	}
 	if ok, _ := auth.VerifyPassword(admin.PasswordHash, password, ""); !ok {
+		res, ferr := h.a.Auth.LoginFailed(ctx, auth.KindAdmin, acct, ip)
+		if ferr != nil {
+			h.a.Logger.Warn("admin: 登记二次验证失败次数出错", "admin_id", admin.ID, "err", ferr)
+		}
+		h.audit(r, actReauthFail, admin.Username, map[string]any{"path": r.URL.Path, "fails": res.Fails})
+		if res.LockedFor > 0 {
+			return nil, model.ErrLoginLocked.WithMsg("密码错误次数过多，请 %d 分钟后再试", max(1, int(res.LockedFor/time.Minute)))
+		}
 		return nil, model.Rejected("登录密码不正确")
+	}
+	if err := h.a.Auth.LoginSucceededFrom(ctx, auth.KindAdmin, acct, ip); err != nil {
+		h.a.Logger.Warn("admin: 清除二次验证失败次数出错", "admin_id", admin.ID, "err", err)
 	}
 	return admin, nil
 }

@@ -8,6 +8,8 @@ import (
 
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
+
+	"github.com/nodeloc/goepay/internal/model"
 )
 
 // TOTP 参数：6 位数字、30 秒步长、SHA1（与主流验证器 App 兼容），允许前后各 1 个步长的时钟偏差。
@@ -43,11 +45,69 @@ func totpValid(secretB32, code string, at time.Time) bool {
 	return err == nil && ok
 }
 
+// 动态码错误的单独计数：同一主体 totpFailWindow 内错 totpMaxFails 次后，totpLockFor 内拒绝任何动态码
+// （即使正确），防止在登录、关闭二次验证等入口轮流猜测 6 位数字。
+const (
+	totpMaxFails   = 5
+	totpFailWindow = 15 * time.Minute
+	totpLockFor    = 15 * time.Minute
+)
+
+func totpKey(typ string, kind Kind, subjectID int64) string {
+	return "totp:" + typ + ":" + string(kind) + ":" + strconv.FormatInt(subjectID, 10)
+}
+
+// TOTPLocked 返回该主体的动态码输入还要锁定多久；未锁定（或 Redis 故障）返回 0。
+func (s *Service) TOTPLocked(ctx context.Context, kind Kind, subjectID int64) time.Duration {
+	d, err := s.d.Cache.TTL(ctx, totpKey("lock", kind, subjectID))
+	if err != nil {
+		return 0
+	}
+	return d
+}
+
+// TOTPLockedErr 是动态码输入被锁定时的提示（429，业务码与登录锁定相同）。
+func TOTPLockedErr(d time.Duration) error {
+	mins := int(d.Round(time.Minute) / time.Minute)
+	if mins < 1 {
+		mins = 1
+	}
+	return model.ErrLoginLocked.WithMsg("动态验证码错误次数过多，请 %d 分钟后再试", mins)
+}
+
+// totpFailed 登记一次动态码错误，达到上限时锁定动态码输入并发出告警。
+func (s *Service) totpFailed(ctx context.Context, kind Kind, subjectID int64) {
+	n, err := s.d.Cache.Incr(ctx, totpKey("fail", kind, subjectID), 1, totpFailWindow)
+	if err != nil {
+		s.d.Logger.Warn("auth: 登记动态码错误次数失败", "err", err)
+		return
+	}
+	if n < totpMaxFails {
+		return
+	}
+	if err := s.d.Cache.Set(ctx, totpKey("lock", kind, subjectID), "1", totpLockFor); err != nil {
+		s.d.Logger.Warn("auth: 锁定动态码输入失败", "err", err)
+		return
+	}
+	_ = s.d.Cache.Del(ctx, totpKey("fail", kind, subjectID))
+	s.alert(ctx, SecurityAlert{Event: AlertTOTPLocked, Kind: kind, Account: strconv.FormatInt(subjectID, 10), Fails: n, LockedFor: totpLockFor})
+}
+
 // TOTPVerify 校验动态码，并在有效期内禁止同一个码被重复使用（防重放）。
-// secretB32 为明文 base32 密钥。Redis 故障时仍按算法校验（仅失去防重放）。
+// secretB32 为明文 base32 密钥。Redis 故障时仍按算法校验（仅失去防重放与错误计数）。
+//
+// 错误（含重复使用）单独计数：连续错 totpMaxFails 次后锁定 totpLockFor，锁定期间一律返回 false；
+// 调用方可用 TOTPLocked 区分「锁定中」并给出 TOTPLockedErr 提示。校验通过时清零错误计数。
 func (s *Service) TOTPVerify(ctx context.Context, kind Kind, subjectID int64, secretB32, code string) bool {
+	if s.TOTPLocked(ctx, kind, subjectID) > 0 {
+		return false
+	}
 	code = strings.ReplaceAll(strings.TrimSpace(code), " ", "")
-	if secretB32 == "" || !totpValid(secretB32, code, s.d.Now()) {
+	if secretB32 == "" {
+		return false
+	}
+	if !totpValid(secretB32, code, s.d.Now()) {
+		s.totpFailed(ctx, kind, subjectID)
 		return false
 	}
 	usedKey := "totp:used:" + string(kind) + ":" + strconv.FormatInt(subjectID, 10) + ":" + code
@@ -56,7 +116,12 @@ func (s *Service) TOTPVerify(ctx context.Context, kind Kind, subjectID int64, se
 		s.d.Logger.Warn("auth: TOTP 防重放不可用（Redis 故障）", "err", err)
 		return true
 	}
-	return first
+	if !first {
+		s.totpFailed(ctx, kind, subjectID)
+		return false
+	}
+	_ = s.d.Cache.Del(ctx, totpKey("fail", kind, subjectID))
+	return true
 }
 
 // TOTPVerifySealed 与 TOTPVerify 相同，但接受落库的密文密钥（如 merchant.TOTPSecret），内部解密。

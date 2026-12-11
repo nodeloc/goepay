@@ -21,6 +21,9 @@ export class ApiError extends Error {
   }
 }
 
+/** 后端 CSRF 令牌缺失或不匹配时的业务码（HTTP 403）。与「没有权限」的 403 区分：遇到时重新取会话拿新令牌并重试一次。 */
+export const CODE_CSRF = 1005;
+
 /** 把任意异常转成可展示的文案。 */
 export function errorMessage(err: unknown, fallback: string = M.api.unknown): string {
   if (err instanceof ApiError) return err.msg || fallback;
@@ -76,6 +79,8 @@ export interface ApiClient {
   getCsrfToken(): string | null;
   /** 运行时替换 401 处理器（应用在路由就绪后注入） */
   setUnauthorizedHandler(fn: ((err: ApiError) => void) | undefined): void;
+  /** 不经 request 发出的请求（如文件下载）收到 401 时调用：清除 CSRF 令牌并触发统一的「跳登录」处理 */
+  notifyUnauthorized(err: ApiError): void;
 }
 
 const DEFAULT_EXEMPT = ['/auth/login', '/auth/register', '/auth/send-code', '/auth/reset-password'];
@@ -115,7 +120,8 @@ interface Envelope {
  * - 解析 `{code,msg,data}` 信封，成功时直接返回 data；
  * - HTTP 非 2xx 或 code 非 0 抛 `ApiError{status,code,msg}`；
  * - 写请求自动带 `X-CSRF-Token`（令牌来自会话接口，缺失时先取一次）；
- * - `credentials: 'same-origin'`；401 时调用 `onUnauthorized`。
+ * - `credentials: 'same-origin'`；401 时调用 `onUnauthorized`；
+ * - 写请求收到 CSRF 失败（403 + `CODE_CSRF`）时重新取会话拿新令牌并重试一次。
  */
 export function createClient(options: ClientOptions): ApiClient {
   const base = options.base.replace(/\/+$/, '');
@@ -165,11 +171,13 @@ export function createClient(options: ClientOptions): ApiClient {
 
     const msg = env && typeof env.msg === 'string' && env.msg ? env.msg : res.ok ? M.api.badResponse : statusMessage(res.status);
     const err = new ApiError(res.status, code, msg, env?.data);
-    if (res.status === 401 && !opts.skipAuthRedirect) {
-      csrf = null;
-      onUnauthorized?.(err);
-    }
+    if (res.status === 401 && !opts.skipAuthRedirect) unauthorized(err);
     throw err;
+  }
+
+  function unauthorized(err: ApiError) {
+    csrf = null;
+    onUnauthorized?.(err);
   }
 
   /** 写请求前确保拿到 CSRF 令牌；取不到（未登录）时照常发出，由后端决定。 */
@@ -188,8 +196,20 @@ export function createClient(options: ClientOptions): ApiClient {
 
   async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
     const m = method.toUpperCase();
-    if (m !== 'GET' && m !== 'HEAD') await ensureCsrf(path);
-    return send<T>(m, path, opts);
+    const write = m !== 'GET' && m !== 'HEAD';
+    if (write) await ensureCsrf(path);
+    try {
+      return await send<T>(m, path, opts);
+    } catch (err) {
+      // CSRF 令牌过期（如会话在别处重建）：丢弃旧令牌、重新取会话，拿到新令牌后重试一次；
+      // 「没有权限」的 403 不重试
+      if (write && err instanceof ApiError && err.status === 403 && err.code === CODE_CSRF) {
+        csrf = null;
+        await ensureCsrf(path);
+        if (csrf) return send<T>(m, path, opts);
+      }
+      throw err;
+    }
   }
 
   return {
@@ -208,5 +228,6 @@ export function createClient(options: ClientOptions): ApiClient {
     setUnauthorizedHandler: (fn) => {
       onUnauthorized = fn;
     },
+    notifyUnauthorized: unauthorized,
   };
 }

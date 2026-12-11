@@ -8,18 +8,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/model"
 )
 
-// 登录失败的限制分三个维度（失败计数都在 failWindow 内累计）：
+// 登录失败的限制分以下维度（失败计数都在 failWindow 内累计）：
 //
-//   - 账号 + 来源 IP：阶梯硬锁定（accountIPLadder），防「从一个来源对单个账号爆破」。只锁这个来源，
-//     攻击者从别的 IP 狂输错误口令，不会让真正的用户在自己的 IP 上被拒之门外；
-//   - 来源 IP（不分账号）：阶梯硬锁定（ipLadder，阈值更宽，避免误伤共享出口），防撞库；
-//   - 账号（不分来源）：不锁定，只在超过 accountSlowAfter 次后对该账号的每次登录尝试做渐进延迟
-//     （最长 accountSlowMax），拖慢分布式爆破；正确口令照常可以登录。
+//   - 账号 + 来源：阶梯硬锁定（accountIPLadder），防「从一个来源对单个账号爆破」；
+//   - 来源（不分账号）：阶梯硬锁定（ipLadder，阈值更宽，避免误伤共享出口），防撞库；
+//     IPv6 另按 /48 聚合一档（ip48Ladder），防在一整段地址里轮换；
+//   - 账号（不分来源）：超过 accountSlowAfter 次后对该账号的每次登录尝试做渐进延迟（最长 accountSlowMax）；
+//     超过 accountLockAfter 次后硬锁定 accountLockFor（锁定期间即使口令正确也拒绝，提示与其它锁定相同），
+//     并发出安全告警。这会让攻击者能短时锁住别人的账号，但换来的是分布式爆破无法持续进行；
+//     管理员可在后台手动解除锁定。
 //
-// 登录成功清除「账号」与「账号 + 本次 IP」的计数；IP 计数不清（防止用一个已知账号为撞库「续命」）。
+// 「来源」指 IPv4 地址或 IPv6 的 /64 网段（httpx.IPKey）：一台主机 / 一个家庭宽带通常分到整段 /64，
+// 按完整 IPv6 地址计数等于不限。
+//
+// 登录成功清除「账号」与「账号 + 本次来源」的计数；来源计数不清（防止用一个已知账号为撞库「续命」）。
+// 账号维度的硬锁定不因登录成功而解除（锁定期间根本无法登录成功）。
 // 管理员与商户（口令、短信验证码、扫码 login_ticket、密钥登录）共用这套规则。
 const failWindow = 24 * time.Hour
 
@@ -31,14 +38,36 @@ type lockStep struct {
 var (
 	accountIPLadder = []lockStep{{5, time.Minute}, {8, 5 * time.Minute}, {10, 15 * time.Minute}, {15, time.Hour}, {20, 24 * time.Hour}}
 	ipLadder        = []lockStep{{20, 5 * time.Minute}, {50, time.Hour}, {100, 24 * time.Hour}}
+	ip48Ladder      = []lockStep{{60, 5 * time.Minute}, {150, time.Hour}, {300, 24 * time.Hour}}
 )
 
-// 账号维度（不分来源）的渐进延迟：第 accountSlowAfter 次失败之后，每多一次失败延迟增加 accountSlowStep。
+// 账号维度（不分来源）：第 accountSlowAfter 次失败之后，每多一次失败延迟增加 accountSlowStep；
+// 达到 accountLockAfter 次时锁定 accountLockFor（此后窗口内每多一次失败都重新锁定 accountLockFor）。
 const (
 	accountSlowAfter = 10
 	accountSlowStep  = 500 * time.Millisecond
 	accountSlowMax   = 5 * time.Second
+	accountLockAfter = 20
+	accountLockFor   = 15 * time.Minute
 )
+
+// srcKey 是一个来源维度：计数键里的维度名、取值与锁定阶梯。
+type srcKey struct {
+	dim, v string
+	ladder []lockStep
+}
+
+// srcKeys 返回来源维度的计数键：IPv4 地址 / IPv6 的 /64；IPv6 另加 /48。
+func srcKeys(ip string) []srcKey {
+	if ip == "" {
+		return nil
+	}
+	out := []srcKey{{"ip", httpx.IPKey(ip), ipLadder}}
+	if httpx.IsIPv6(ip) {
+		out = append(out, srcKey{"ip48", httpx.IPPrefix(ip, 48), ip48Ladder})
+	}
+	return out
+}
 
 // sleepCtx 是默认的渐进延迟实现。ctx 取消时提前返回。
 func sleepCtx(ctx context.Context, d time.Duration) {
@@ -82,10 +111,10 @@ func lockKey(kind Kind, dim, v string) string {
 	return "login:lock:" + string(kind) + ":" + dim + ":" + shortHash(v)
 }
 
-// acctIPKey 是「账号 + 来源 IP」维度的键：login:<fail|lock>:<kind>:acctip:<账号哈希>:<IP 哈希>，
-// 账号哈希在前，管理员解锁时可以按前缀清掉该账号在所有来源上的锁定。
+// acctIPKey 是「账号 + 来源」维度的键：login:<fail|lock>:<kind>:acctip:<账号哈希>:<来源哈希>，
+// 账号哈希在前，管理员解锁时可以按前缀清掉该账号在所有来源上的锁定。来源为 httpx.IPKey（IPv6 按 /64）。
 func acctIPKey(typ string, kind Kind, acct, ip string) string {
-	return "login:" + typ + ":" + string(kind) + ":acctip:" + shortHash(acct) + ":" + shortHash(ip)
+	return "login:" + typ + ":" + string(kind) + ":acctip:" + shortHash(acct) + ":" + shortHash(httpx.IPKey(ip))
 }
 
 func lockedErr(d time.Duration) error {
@@ -96,12 +125,16 @@ func lockedErr(d time.Duration) error {
 	return model.ErrLoginLocked.WithMsg("登录失败次数过多，请 %d 分钟后再试", mins)
 }
 
-// CheckLogin 在校验口令之前调用：该账号在本来源 IP 上、或来源 IP 本身处于锁定期时返回 model.ErrLoginLocked（429）。
-// 账号（不分来源）失败过多时不拒绝，只做渐进延迟。
+// CheckLogin 在校验口令之前调用：该账号在本来源上、来源本身、或账号（不分来源）处于锁定期时返回
+// model.ErrLoginLocked（429，文案统一）。账号失败较多但未到锁定阈值时做渐进延迟。
 // Redis 故障时返回普通 error（登录本身也依赖 Redis 保存会话，此时应整体失败）。
 func (s *Service) CheckLogin(ctx context.Context, kind Kind, account, ip string) error {
 	acct := normAccount(account)
-	for _, k := range []string{acctIPKey("lock", kind, acct, ip), lockKey(kind, "ip", ip)} {
+	keys := []string{acctIPKey("lock", kind, acct, ip), lockKey(kind, "acct", acct)}
+	for _, k := range srcKeys(ip) {
+		keys = append(keys, lockKey(kind, k.dim, k.v))
+	}
+	for _, k := range keys {
 		ttl, err := s.d.Cache.TTL(ctx, k)
 		if err != nil {
 			return fmt.Errorf("auth: 读取登录锁定状态失败：%w", err)
@@ -133,6 +166,7 @@ type FailResult struct {
 }
 
 // LoginFailed 登记一次登录失败（口令错误、二次验证码错误、账号不存在都要登记），并按阶梯设置锁定。
+// 账号（不分来源）达到 accountLockAfter 次时锁定该账号并发出安全告警（见 SetAlert）。
 func (s *Service) LoginFailed(ctx context.Context, kind Kind, account, ip string) (FailResult, error) {
 	acct := normAccount(account)
 	n, err := s.d.Cache.Incr(ctx, acctIPKey("fail", kind, acct, ip), 1, failWindow)
@@ -151,13 +185,31 @@ func (s *Service) LoginFailed(ctx context.Context, kind Kind, account, ip string
 	if res.AccountFail, err = s.d.Cache.Incr(ctx, failKey(kind, "acct", acct), 1, failWindow); err != nil {
 		return res, err
 	}
-	if ip != "" {
-		ipN, err := s.d.Cache.Incr(ctx, failKey(kind, "ip", ip), 1, failWindow)
+	if res.AccountFail >= accountLockAfter {
+		// 账号维度的硬锁定：SetNX 判断是否为「新锁定」，只在新锁定时告警；已在锁定中则延长到 accountLockFor
+		fresh, err := s.d.Cache.SetNX(ctx, lockKey(kind, "acct", acct), "1", accountLockFor)
 		if err != nil {
 			return res, err
 		}
-		if d := lockFor(ipLadder, ipN); d > 0 {
-			if err := s.d.Cache.Set(ctx, lockKey(kind, "ip", ip), "1", d); err != nil {
+		if !fresh {
+			if _, err := s.d.Cache.Expire(ctx, lockKey(kind, "acct", acct), accountLockFor); err != nil {
+				return res, err
+			}
+		} else {
+			s.alert(ctx, SecurityAlert{
+				Event: AlertAccountLocked, Kind: kind, Account: acct, IP: ip, Fails: res.AccountFail, LockedFor: accountLockFor,
+			})
+		}
+		res.LockedFor = max(res.LockedFor, accountLockFor)
+		res.Remaining = 0
+	}
+	for _, k := range srcKeys(ip) {
+		ipN, err := s.d.Cache.Incr(ctx, failKey(kind, k.dim, k.v), 1, failWindow)
+		if err != nil {
+			return res, err
+		}
+		if d := lockFor(k.ladder, ipN); d > 0 {
+			if err := s.d.Cache.Set(ctx, lockKey(kind, k.dim, k.v), "1", d); err != nil {
 				return res, err
 			}
 			if d > res.LockedFor {
@@ -181,11 +233,11 @@ func (s *Service) LoginSucceeded(ctx context.Context, kind Kind, account string)
 	return s.d.Cache.Del(ctx, failKey(kind, "acct", normAccount(account)))
 }
 
-// Unlock 由管理员手动解除某账号的登录限制：清除账号计数，以及该账号在所有来源 IP 上的计数与锁定。
+// Unlock 由管理员手动解除某账号的登录限制：清除账号计数与账号维度的锁定，以及该账号在所有来源上的计数与锁定。
 // 需要按前缀扫描 Redis 键，只用于低频的后台操作。
 func (s *Service) Unlock(ctx context.Context, kind Kind, account string) error {
 	acct := normAccount(account)
-	if err := s.LoginSucceeded(ctx, kind, account); err != nil {
+	if err := s.d.Cache.Del(ctx, failKey(kind, "acct", acct), lockKey(kind, "acct", acct)); err != nil {
 		return err
 	}
 	rdb := s.d.Cache.Client()

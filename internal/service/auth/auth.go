@@ -54,7 +54,33 @@ type Service struct {
 	d    Deps
 	opts Options
 
-	delay func(ctx context.Context, d time.Duration) // 登录渐进延迟；nil 表示真实等待（测试可替换）
+	delay   func(ctx context.Context, d time.Duration) // 登录渐进延迟；nil 表示真实等待（测试可替换）
+	onAlert func(ctx context.Context, a SecurityAlert) // 安全告警（见 SetAlert）
+}
+
+// 安全告警的种类。
+const (
+	AlertAccountLocked = "account_locked" // 账号（不分来源）登录失败次数过多，已锁定
+	AlertTOTPLocked    = "totp_locked"    // 动态验证码连续错误，已暂停动态码输入
+)
+
+// SecurityAlert 是认证服务发出的安全告警（app 把它接到消息通知的「安全告警」事件）。
+type SecurityAlert struct {
+	Event     string // AlertXxx
+	Kind      Kind
+	Account   string // 登录账号（已规整为小写）；TOTP 锁定时为主体 ID
+	IP        string
+	Fails     int64
+	LockedFor time.Duration
+}
+
+// SetAlert 设置安全告警的接收函数（构造完成后、开始服务前调用一次）。告警只是通知，不影响登录流程。
+func (s *Service) SetAlert(fn func(ctx context.Context, a SecurityAlert)) { s.onAlert = fn }
+
+func (s *Service) alert(ctx context.Context, a SecurityAlert) {
+	if s.onAlert != nil {
+		s.onAlert(context.WithoutCancel(ctx), a)
+	}
 }
 
 // New 创建认证服务。
