@@ -198,6 +198,10 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
   名单是下单请求与支付结果通知里参与签名的参数名：`pid, type, out_trade_no, notify_url, return_url, name, money, param, clientip, device, timestamp, method, auth_code, sub_openid, sub_appid, is_applet, fee_mode, trade_no, trade_status, api_trade_no, buyer, addtime, endtime`。
   普通的 `&`、`=` 不受影响：`name=A&B 套餐`、`param=uid=1&sku=2`、`return_url=https://shop.example/back?a=b&c=d` 都可以；
   `sign`、`sign_type` 不参与签名，回调地址里自带 `&sign=` 也不受影响。只有查询参数恰好与接口参数同名（如回调地址里的 `&type=1`、`&name=x`）才会被拒绝。
+- **这项检查的边界**：它保证订单号、金额、回调地址等接口参数不能被换成「串里另一处」的内容。值仍可能在原位置被截短或加长——
+  例如商户签名的 `notify_url=https://shop.example/n?a=1&o=2` 可以被改写成 `notify_url=https://shop.example/n?a=1` 外加一个平台不读取的参数 `o=2`
+  （要求 `o` 不是接口参数，且按参数名排序恰好落在 `notify_url` 与下一个参数之间）。这只是在相邻字段之间挪动商户自己签过的文本，
+  换不出新的订单号、金额或地址；要彻底消除只能拒绝一切未知参数，会破坏与易支付商户代码的兼容。
 - **仍然存在的局限（V1 通知）**：平台发给商户的 V1 通知（MD5）用同样的规则签名。经过上面的检查，由 GoePay 受理的订单其 `name`、`param` 里不会再有
   `&<通知字段名>=`，一条真实通知无法被重新切分成另一笔订单的通知；但规则本身没有变——只按字段白名单取值、或者自己再拼接参数验签的商户代码仍可能被绕过，
   协议也无法阻止值里的其它 `&`。V2 通知（RSA）带 `timestamp`、由平台私钥签名，但待签名串的拼接规则相同。
