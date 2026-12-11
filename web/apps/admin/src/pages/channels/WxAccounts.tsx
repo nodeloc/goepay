@@ -22,6 +22,7 @@ const T = {
   secretSet: (m: string) => `已设置（${m}）`,
   secretUnset: '未设置',
   secretHelpEdit: '不回显；留空表示不修改',
+  secretReenter: '修改了 AppID：请重新填写 AppSecret',
   status: '状态',
   enabled: '启用',
   created: '添加时间',
@@ -63,6 +64,8 @@ export default function WxAccounts() {
           autoComplete: 'new-password',
           placeholder: a ? T.secretHelpEdit : undefined,
           help: a ? (a.appsecret_set ? `${T.secretSet(a.appsecret_masked)}，${T.secretHelpEdit}` : T.secretUnset) : undefined,
+          // 换 AppID 等于换了一个公众号 / 小程序：旧的 AppSecret 不能沿用（后端同样校验）
+          validate: (v, all) => (a && a.appsecret_set && String(all.appid).trim() !== a.appid && !String(v).trim() ? T.secretReenter : undefined),
         },
         { name: 'status', label: T.enabled, type: 'switch', value: a ? a.status === 1 : true },
       ],

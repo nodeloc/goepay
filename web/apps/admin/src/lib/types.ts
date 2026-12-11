@@ -408,6 +408,8 @@ export interface ChannelDetail {
   config_masked?: Record<string, string>;
   config_set?: Record<string, boolean>;
   config_error?: string;
+  /** 接口地址、验签公钥 / 证书这类参数的键：改动它们时，已保存的密钥必须在同一次保存里重新填写 */
+  trust_inputs?: string[];
   /** 插件 webhook_by_channel 时：本通道的 Webhook 地址，需要登记到上游后台 */
   webhook_url?: string;
   refs?: Record<string, number>;
@@ -592,6 +594,8 @@ export interface SettingItem {
   note?: string;
   secret: boolean;
   hidden: boolean;
+  /** 只有超级管理员可以修改（站点地址、审计保留期、资金与登录方式开关、与密钥成对的地址 / 公钥等） */
+  super_only?: boolean;
   value: string;
   is_set: boolean;
   min?: number;
