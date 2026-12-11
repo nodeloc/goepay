@@ -336,7 +336,7 @@ paths:
       tags: [V2 支付]
       operationId: v2RefundQuery
       summary: 退款查询
-      description: "`status` 只有成功（1）与非成功（0）两个值：处理中与失败都是 0，用 `msg` 区分（「退款处理中」/「退款失败：原因」）。"
+      description: "`status` 只有成功（1）与非成功（0）两个值：处理中与失败都是 0，用 `msg` 区分（「退款处理中」/「退款失败：原因」）。上游答复退款异常、平台转人工处理的退款同样显示为「退款处理中」，人工核对后变为成功或失败。"
       x-goepay-sign: { request: RSA, response: RSA }
       requestBody:
         required: true

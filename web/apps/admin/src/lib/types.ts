@@ -211,6 +211,8 @@ export interface RefundDetail {
   refund: Refund;
   order: Order | null;
   can_sync: boolean;
+  /** 异常待人工（status=3）的退款可人工标记成功 / 确认失败 */
+  can_resolve: boolean;
 }
 
 // ---------- 商户 ----------

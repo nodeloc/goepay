@@ -483,6 +483,8 @@
 
 参数：`created_from`、`created_to`、`refund_no`、`out_refund_no`、`trade_no`、`status`（0 处理中 1 成功 2 失败）、`sort`。
 
+退款单在平台内部还有一个「异常待人工」状态（上游返回退款异常、需平台人工核对），商户侧一律显示为 `status = 0` 处理中、`err_msg` 为空，`status=0` 筛选也包含它；平台核对后会转为成功或失败（失败时退回扣的余额）。管理后台发起的退款，`out_refund_no` 会是 `ADMRF-` 开头的单号。
+
 ```json
 {
   "refund_no": "2026010215100012345",

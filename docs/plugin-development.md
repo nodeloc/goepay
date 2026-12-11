@@ -46,7 +46,7 @@ type Plugin interface {
 | `Returner` | 解析买家同步跳转回来的参数 | 5.4 |
 | `Querier` | 主动查单（补单） | 6.1 |
 | `Closer` | 关闭未支付订单 | 6.1 |
-| `Refunder` / `RefundQuerier` | 原路退款 / 查询退款 | 6.2 |
+| `Refunder` / `RefundQuerier` / `RefundIdempotent` | 原路退款 / 查询退款 / 声明退款可安全重发 | 6.2 |
 | `Transferer` | 代付、代付查询、余额 | 6.3 |
 | `Complainer` | 交易投诉的拉取与处理 | 6.4 |
 | `ProfitSharer` | 订单分账 | 6.5 |
@@ -364,9 +364,21 @@ RefundQuery(ctx, req) (*RefundResult, error)
 
 - **幂等键是 `RefundNo`。** 把它作为上游的商户退款单号（或幂等请求头）原样送出。上层在结果未知时会用同一个 `RefundNo` 重试，上游必须能认出这是同一笔退款。绝不能在插件里自己生成退款单号。
 - 定位原交易时，优先用上游单号 `Order.APITradeNo`，没有再用平台订单号 `Order.TradeNo`。
-- `RefundResult.Status` 三选一：`StatusSuccess`（钱已退出）、`StatusProcessing`（已受理，结果待查）、`StatusFailed`（上游明确拒绝或退款失败，`Msg` 写明原因）。
+- `RefundResult.Status` 四选一：`StatusSuccess`（钱已退出）、`StatusProcessing`（已受理，结果待查）、`StatusFailed`（上游明确拒绝或退款失败，`Msg` 写明原因）、
+  `StatusAbnormal`（上游答复「退款异常」，钱既没退出也不会自动退回，需要人工到上游处理，例如微信支付 V3 的 `ABNORMAL`、V2 的 `CHANGE`）。
+  `StatusAbnormal` 不会触发补偿，退款单转为「异常待人工」并告警；**不要**把这类状态映射成 `StatusFailed`，否则平台会把钱退回商户余额，而上游之后可能仍把钱退给买家。
 - **拿不准就返回处理中。** 例如支付宝重复请求时不会再次标记资金变动，此时不能判成功，返回处理中让 `RefundQuery` 去确认。
+- **查不到要说清楚。** `RefundQuery` 在上游明确答复「没有这笔退款」时返回 `StatusFailed` 并置 `RefundResult.NotFound = true`（如支付宝 `TRADE_NOT_EXIST` 或查询结果里没有退款状态、微信 `REFUNDNOTEXIST` / `RESOURCE_NOT_EXISTS`、Stripe 列表里没有这笔）。
+  上层对发起不满 5 分钟的「查不到」按处理中处理（上游可能尚未落单），超过后才判失败；不带 `NotFound` 的 `StatusFailed` 按上游明确失败处理。
 - 上游不支持按商户退款单号查询时，可以像 `paypal` 那样用相同的幂等键重放退款请求来取得最新状态，但要在注释里讲清楚这样做的含义。
+- **没有 `RefundQuery` 的插件**：结果未知的退款，上层默认**不会**再调一次 `Refund`（无法确认上游是否按 `RefundNo` 去重，重发可能重复退款），而是转为「异常待人工」。
+  只有上游确实按商户退款单号幂等（同一单号重复提交不会重复出款）时，才实现可选接口 `channel.RefundIdempotent` 并返回 `true`；上层据此用同一个 `RefundNo` 重发取结果，
+  重发得到 `StatusFailed` 时也不直接判失败（可能是「单号已存在」之类的拒绝），而是转人工。
+
+```go
+// RefundIdempotent 声明上游按退款单号幂等：同一 RefundNo 重复调用 Refund 不会重复退款。
+func (p *Plugin) RefundIdempotent() bool { return true }
+```
 
 `demopay` 的 `Refund` 是这套规则的最小实现。
 

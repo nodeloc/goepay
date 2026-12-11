@@ -48,6 +48,8 @@ const T = {
   rangeHint: '筛选范围内',
   pendingAlert: (n: number) => `${n} 笔退款处理中`,
   pendingAlertBody: '上游异步处理的退款会由定时任务自动查询收敛；也可以打开详情手动向上游查询。',
+  abnormalAlert: (n: number) => `${n} 笔退款异常待人工`,
+  abnormalAlertBody: '上游返回退款异常，或通道无法查询退款结果，系统不会自动补偿。请打开详情，到上游核对后标记成功或确认失败。',
   field: '单号类型',
   keyword: '单号',
   keywordPh: '输入完整单号',
@@ -95,7 +97,7 @@ export default function Refunds() {
   // 各状态的数量（与当前筛选同范围、不含状态条件）：接口不返回 status_counts，这里各取一次 total
   const base = { refund_no: f.refund_no, out_refund_no: f.out_refund_no, trade_no: f.trade_no, merchant_id: f.merchant_id, source: f.source, from: f.from, to: f.to, page_size: 1 };
   const counts = useQueries({
-    queries: [0, 1, 2].map((s) => ({
+    queries: [0, 1, 2, 3].map((s) => ({
       queryKey: [api.base, '/refunds', { ...base, status: s, _count: 1 }],
       queryFn: ({ signal }: { signal: AbortSignal }) => api.get<Paged<Refund>>('/refunds', { ...base, status: s }, { signal }),
       staleTime: 10_000,
@@ -103,7 +105,7 @@ export default function Refunds() {
   });
   const cnt = counts.map((c) => c.data?.total);
   const ready = cnt.every((n) => n !== undefined);
-  const [pending, success, failed] = cnt.map((n) => n ?? 0);
+  const [pending, success, failed, abnormal] = cnt.map((n) => n ?? 0);
 
   const setKeyword = (v: string) => {
     for (const x of FIELDS) if (x.value !== field && d[x.value] !== '') list.setDraft(x.value, '');
@@ -138,7 +140,7 @@ export default function Refunds() {
       key: 'status',
       title: T.colStatus,
       render: (r) => (
-        <TwoLine top={<StatusBadge kind="refund" value={r.status} />} bottom={r.status === 2 && r.err_msg ? <span className="ad-danger-text ad-ellipsis" title={r.err_msg}>{r.err_msg}</span> : ''} />
+        <TwoLine top={<StatusBadge kind="refund" value={r.status} />} bottom={(r.status === 2 || r.status === 3) && r.err_msg ? <span className="ad-danger-text ad-ellipsis" title={r.err_msg}>{r.err_msg}</span> : ''} />
       ),
     },
     {
@@ -170,6 +172,11 @@ export default function Refunds() {
         <StatCard label={T.kDeduct} loading={list.loading} value={formatMoney(sum?.deduct_amount)} foot={T.kDeductFoot} />
       </StatGrid>
 
+      {abnormal > 0 && (
+        <Alert tone="danger" title={T.abnormalAlert(abnormal)}>
+          {T.abnormalAlertBody}
+        </Alert>
+      )}
       {pending > 0 && (
         <Alert tone="warning" title={T.pendingAlert(pending)}>
           {T.pendingAlertBody}
@@ -206,7 +213,7 @@ export default function Refunds() {
             label={T.tabs}
             value={f.status}
             onChange={(v) => list.setFilters({ status: v })}
-            counts={ready ? [pending, success, failed] : undefined}
+            counts={ready ? [pending, success, failed, abnormal] : undefined}
             items={[{ value: '', label: T.all }, ...statusOptions('refund', false).map((o, i) => ({ value: o.value, label: o.label, countIndex: i }))]}
           />
           {!f.from && !f.to && <span className="ad-tools-note gp-hide-narrow">{T.defaultRange}</span>}

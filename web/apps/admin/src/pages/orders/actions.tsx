@@ -1,5 +1,6 @@
 import { ApiError, StatusBadge, Tag, confirm, errorMessage, formatMoney, toast, useApi } from '@goepay/ui';
 import { formDialog } from '../../components/FormDialog';
+import { newBizNo } from '../../lib/bizno';
 import { useInvalidate, useSetData } from '../../lib/query';
 import type { Order, OrderDetail, Refund } from '../../lib/types';
 
@@ -30,7 +31,7 @@ export const OT = {
   refundAmountHelp: '默认退还剩余可退的全部金额',
   refundReason: '退款原因',
   refundOutNo: '退款单号',
-  refundOutNoHelp: '可留空，由系统生成',
+  refundOutNoHelp: '打开弹窗时已自动生成；同一单号重复提交只会退款一次（返回已有退款单）',
   refundSubmit: '确认退款',
   refundOk: '退款成功',
   refundPending: '已提交，上游处理中，可稍后在退款记录里查询结果',
@@ -80,6 +81,8 @@ export function useOrderActions() {
     close: (o: Pick<Order, 'trade_no'>) => simple(o, 'close', OT.closeTitle, OT.closeConfirm, OT.closeOk, 'danger'),
     refund: async (o: Pick<Order, 'trade_no' | 'refundable'>): Promise<Refund | undefined> => {
       const left = o.refundable || '0.00';
+      // 打开弹窗时生成退款单号，弹窗内重试（如网络超时后再点提交）复用同一个，后端据此去重
+      const outRefundNo = newBizNo('ADMRF');
       const r = await formDialog<Refund>({
         title: OT.refundTitle,
         description: OT.refundDesc(left),
@@ -96,7 +99,7 @@ export function useOrderActions() {
             validate: (v) => (typeof v === 'string' && cents(v) > cents(left) ? OT.refundTooMuch : cents(String(v)) <= 0 ? '退款金额必须大于 0' : undefined),
           },
           { name: 'reason', label: OT.refundReason, type: 'textarea', maxLength: 200, rows: 2 },
-          { name: 'out_refund_no', label: OT.refundOutNo, maxLength: 64, help: OT.refundOutNoHelp },
+          { name: 'out_refund_no', label: OT.refundOutNo, maxLength: 64, value: outRefundNo, help: OT.refundOutNoHelp },
         ],
         onSubmit: async (v) => {
           try {
@@ -116,7 +119,7 @@ export function useOrderActions() {
         },
       });
       if (r) {
-        toast.success(r.status === 0 ? OT.refundPending : OT.refundOk);
+        toast.success(r.status === 0 || r.status === 3 ? OT.refundPending : OT.refundOk);
         done(o, undefined);
       }
       return r;

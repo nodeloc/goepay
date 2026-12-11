@@ -1,6 +1,7 @@
 import { confirm, errorMessage, formatMoney, toast, useApi } from '@goepay/ui';
 import { showSecret } from '../../components/Bits';
 import { formDialog } from '../../components/FormDialog';
+import { newBizNo } from '../../lib/bizno';
 import { useInvalidate } from '../../lib/query';
 import type { BalanceRecord, Merchant } from '../../lib/types';
 
@@ -16,6 +17,7 @@ export const OT = {
   allowNegative: '允许扣成负数',
   allowNegativeHelp: '仅扣减时有效；默认余额不足时拒绝',
   balanceDone: (b: string) => `余额已调整，当前余额 ${formatMoney(b)}`,
+  balanceDup: (b: string) => `该调整已处理过（重复提交），未再次变动余额；当时调整后余额 ${formatMoney(b)}`,
   resetPwd: '重置登录密码',
   resetPwdDesc: '重置后该商户的全部登录会话会被下线，并解除登录锁定。',
   newPwd: '新密码',
@@ -87,7 +89,9 @@ export function useMerchantOps() {
 
   return {
     adjustBalance: async (m: M) => {
-      const r = await formDialog<{ record: BalanceRecord; balance: string }>({
+      // 打开弹窗时生成幂等键，弹窗内重试复用同一个：超时后再点提交不会重复调账
+      const requestId = newBizNo('ADJ');
+      const r = await formDialog<{ record: BalanceRecord; balance: string; duplicate?: boolean }>({
         title: `${OT.balance}（商户 ${m.id}）`,
         tone: 'danger',
         submitText: OT.balance,
@@ -98,7 +102,8 @@ export function useMerchantOps() {
           { name: 'allow_negative', label: OT.allowNegative, type: 'checkbox', help: OT.allowNegativeHelp, visible: (v) => v.direction === '2' },
         ],
         onSubmit: (v) =>
-          api.post<{ record: BalanceRecord; balance: string }>(`/merchants/${m.id}/balance`, {
+          api.post<{ record: BalanceRecord; balance: string; duplicate?: boolean }>(`/merchants/${m.id}/balance`, {
+            request_id: requestId,
             direction: Number(v.direction),
             amount: v.amount,
             remark: v.remark,
@@ -106,7 +111,8 @@ export function useMerchantOps() {
           }),
       });
       if (!r) return false;
-      toast.success(OT.balanceDone(r.balance));
+      if (r.duplicate) toast.info(OT.balanceDup(r.balance));
+      else toast.success(OT.balanceDone(r.balance));
       refresh();
       return true;
     },

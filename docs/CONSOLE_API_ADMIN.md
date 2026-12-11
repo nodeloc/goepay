@@ -267,7 +267,7 @@
 | --- | --- |
 | `order_status` | 0 未支付、1 已支付、2 已退款、3 已冻结 |
 | `biz_type` | 0 API订单、2 余额充值、3 收款码、9 测试支付 |
-| `refund_status` | 0 处理中、1 退款成功、2 退款失败 |
+| `refund_status` | 0 处理中、1 退款成功、2 退款失败、3 异常待人工（见第 6 节） |
 | `refund_source` | 0 API、1 商户后台、2 管理后台、3 系统 |
 | `notify_status` | 0 待投递、1 成功、2 已放弃 |
 | `merchant_status` | 1 正常、2 待审核、0 已封禁 |
@@ -292,7 +292,7 @@
 | `direction` | 1 收入、2 支出 |
 | `balance_biz` | `order_income` 订单收入、`order_fee` 订单服务费、`refund` 订单退款、`refund_fee_return` 退款退回、`settle` 余额结算、`settle_return` 结算退回、`transfer` 代付转账、`transfer_return` 代付退回、`recharge` 余额充值、`adjust` 后台调账、`order_freeze` 订单冻结、`order_unfreeze` 订单解冻 |
 | `black_kind` | 0 支付账号、1 IP地址 |
-| `risk_kind` | `keyword` 违禁词、`blacklist` 黑名单、`domain` 域名未授权、`rate_limit` 频率限制、`notify_fail` 通知失败、`amount_mismatch` 金额不符、`closed_paid` 关闭后到账 |
+| `risk_kind` | `keyword` 违禁词、`blacklist` 黑名单、`domain` 域名未授权、`rate_limit` 频率限制、`notify_fail` 通知失败、`amount_mismatch` 金额不符、`closed_paid` 关闭后到账、`refund_manual` 退款待人工 |
 | `job_status` | 0 未运行、1 成功、2 失败 |
 | `actor_type` | 0 系统、1 管理员、2 商户 |
 | `status` | 1 启用、0 停用（通用开关） |
@@ -563,14 +563,14 @@
 `POST /orders/{trade_no}/refund`（请求体可省略，省略即全额退款）：
 
 ```json
-{"amount": "5.00", "reason": "协商退款", "out_refund_no": ""}
+{"amount": "5.00", "reason": "协商退款", "out_refund_no": "ADMRF-20260102150405-0a1b2c3"}
 ```
 
 | 字段 | 说明 |
 | --- | --- |
 | `amount` | 退款金额；不传或 `"0"` 表示退剩余可退金额的全部 |
 | `reason` | 退款原因，最长 200 |
-| `out_refund_no` | 自定义退款单号，最长 64；不传由系统生成 |
+| `out_refund_no` | 退款单号（幂等键），最长 64；同一商户下重复提交返回已有退款单，不会重复退款。**建议传**：管理后台前端在打开退款弹窗时生成（`ADMRF-时间-随机`），弹窗内重试复用同一个。不传时由系统生成，但不做去重（网络超时后重试可能产生第二笔退款） |
 | `no_deduct` | 「不扣商户余额」；当前版本不支持，传 `true` 返回 422 |
 
 成功（含「上游处理中」）返回：
@@ -581,7 +581,7 @@
             "source": 2, "operator": "admin", "err_msg": "", "created_at": "…", "finished_at": "…"}}
 ```
 
-`status = 0` 表示上游处理中，可稍后调 `POST /refunds/{refund_no}/sync`。上游明确拒绝时返回失败信封并带上已置为失败的退款单：
+`status = 0` 表示上游处理中，可稍后调 `POST /refunds/{refund_no}/sync`；`status = 3` 表示异常待人工（见第 6 节）。上游明确拒绝时返回失败信封并带上已置为失败的退款单：
 
 ```json
 {"code": 1104, "msg": "退款失败：…", "data": {"refund": {"…": "", "status": 2, "err_msg": "…"}}}
@@ -598,14 +598,27 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | GET | `/refunds/export` | `order.view` | 导出 CSV |
 | GET | `/refunds/{refund_no}` | `order.view` | 退款详情 |
 | POST | `/refunds/{refund_no}/sync` | `order.refund` | 向上游查询处理中的退款 |
+| POST | `/refunds/{refund_no}/resolve` | `order.refund` | 人工处理异常待人工的退款 |
 
 - `GET /refunds` 参数：`merchant_id`、`refund_no`、`out_refund_no`、`trade_no`、`status`、`source`、`from`、`to`（默认最近 30 天）、
   `sort`（`created_at` 默认倒序、`amount`）。分页结构另带 `summary: {"count": 2, "amount": "12.00", "deduct_amount": "11.88"}`。
   列表项是退款单字段（见上一节）加 `status_text`、`source_text`、`merchant_name`。
 - `GET /refunds/export`：参数同列表（同样默认最近 30 天），最多 100000 行。列：退款单号、商户退款单号、平台订单号、商户号、退款金额、扣商户余额、
   状态、来源、上游退款单号、操作人、失败原因、创建时间、完成时间。审计 `refund.export`。
-- `GET /refunds/{refund_no}`：`{"refund": {...}, "order": {…订单列表项…}, "can_sync": false}`；`can_sync` 在退款处理中时为真。原订单已不存在时 `order` 为 `null`。
-- `POST /refunds/{refund_no}/sync`：无请求体，返回最新的退款详情（结构同上）。
+- `GET /refunds/{refund_no}`：`{"refund": {...}, "order": {…订单列表项…}, "can_sync": false, "can_resolve": false}`；`can_sync` 在退款处理中时为真，
+  `can_resolve` 在异常待人工时为真。原订单已不存在时 `order` 为 `null`。
+- `POST /refunds/{refund_no}/sync`：无请求体，返回最新的退款详情（结构同上）。查询规则：
+  - 上游查不到这笔退款（`RefundResult.NotFound`）时，发起不满 5 分钟按处理中处理（上游可能还没落单），超过 5 分钟才按失败处理并退回商户余额；
+  - 通道不支持查询退款时，只有声明了「按退款单号幂等」的插件才会用同一退款单号重发一次；重发被拒绝不直接判失败，而是转为异常待人工；
+    未声明幂等的插件不会重发，直接转为异常待人工（避免重复退款）。
+- `POST /refunds/{refund_no}/resolve`：`{"result": "success", "note": "已在上游商户平台核对"}`。`result` 为 `success`（标记退款成功，不再变动余额）
+  或 `fail`（确认失败：退回发起时扣的商户余额、恢复订单可退金额，并恢复退款时调低 / 取消 / 回退的分账，与上游明确失败的处理相同）；
+  `note` 必填，最长 200：确认失败时写入退款单的失败原因（`人工确认失败：…`），两种结果都记入审计。只能处理 `status = 3` 的退款，其它状态返回 422；并发处理时后到的返回 409。
+  返回最新的退款详情；审计 `refund.resolve`（含 `from`、`status`、`reason`）。
+
+**异常待人工（`status = 3`）**：上游返回「退款异常」（微信支付 V3 `ABNORMAL`、V2 `CHANGE`，通常是买家账户异常、需走线下或上游后台处理），
+或通道无法查询退款结果且重发不安全时进入该状态。系统**不自动补偿也不自动重发**，商户余额保持发起时扣回的状态，并记风控事件 `refund_manual`；
+商户后台与对外接口把它显示为「处理中」。待办计数（`GET /badges`、仪表盘）中的「处理中的退款」包含该状态。
 
 ## 7. 通知记录
 
@@ -733,11 +746,12 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 ### POST /merchants/{id}/balance
 
 ```json
-{"direction": 2, "amount": "30.00", "remark": "扣回多付款项", "allow_negative": false}
+{"request_id": "ADJ-20260102150405-0a1b2c3", "direction": 2, "amount": "30.00", "remark": "扣回多付款项", "allow_negative": false}
 ```
 
 | 字段 | 说明 |
 | --- | --- |
+| `request_id` | 幂等键，最长 64，全局唯一。管理后台前端在打开弹窗时生成，弹窗内重试复用同一个。同一 `request_id` 重复提交不再调账，返回首次的流水并带 `duplicate: true`；若商户、方向或金额与首次不同返回 409。不传时不做幂等（兼容旧调用方） |
 | `direction` | 1 增加、2 扣减 |
 | `amount` | 大于 0，单次不超过 10000000.00 元 |
 | `remark` | 调整原因，必填，最长 200；流水备注会自动附上操作人 |
@@ -749,8 +763,10 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 {"record": {"id": 2, "merchant_id": 1000, "direction": 2, "amount": "30.00", "balance_before": "100.00",
             "balance_after": "70.00", "biz_type": "adjust", "trade_no": "", "remark": "扣回多付款项（操作人：admin）",
             "created_at": "…"},
- "balance": "70.00"}
+ "balance": "70.00", "duplicate": false}
 ```
+
+`duplicate = true` 时 `record` 是首次请求生成的流水、`balance` 是当时的调整后余额，且不再写审计日志（首次已写，审计详情含 `request_id`）。
 
 ## 9. 商户组与支付规则
 
@@ -1331,7 +1347,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | 模块 | 动作 |
 | --- | --- |
 | 认证与个人 | `login`、`login_fail`、`logout`、`password.change`、`admin.totp.enable`、`admin.totp.disable`、`admin.session.revoke` |
-| 订单 | `order.refund`、`order.sync`、`order.renotify`、`order.freeze`、`order.unfreeze`、`order.close`、`order.channel`、`order.export`、`refund.sync`、`refund.export`、`notify.resend_failed` |
+| 订单 | `order.refund`、`order.sync`、`order.renotify`、`order.freeze`、`order.unfreeze`、`order.close`、`order.channel`、`order.export`、`refund.sync`、`refund.resolve`、`refund.export`、`notify.resend_failed` |
 | 商户 | `merchant.create`、`merchant.update`、`merchant.password.admin_reset`、`merchant.key.admin_reset`、`merchant.public_key.admin_update`、`merchant.balance.adjust`、`merchant.unlock`、`merchant.kick`、`merchant.totp.admin_reset`、`merchant.impersonate`、`merchant.export` |
 | 商户组、域名、邀请码 | `group.create`、`group.update`、`group.delete`、`group.rules.update`、`domain.review`、`domain.admin_add`、`domain.admin_delete`、`invite.create`、`invite.delete` |
 | 资金明细 | `balance.export` |
@@ -1345,7 +1361,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 ## 20. 路由一览
 
-核心路由共 143 条，扩展功能的路由列在表末（商户增值 24 条，见第 21 节；分账与子通道 26 条，见第 22 节；账户与触达 19 条，见第 23 节；统计补充 7 条，见第 4 节；财务总账 8 条，见第 24 节）；全部在 `/admin/api` 之下。
+核心路由共 144 条，扩展功能的路由列在表末（商户增值 24 条，见第 21 节；分账与子通道 26 条，见第 22 节；账户与触达 19 条，见第 23 节；统计补充 7 条，见第 4 节；财务总账 8 条，见第 24 节）；全部在 `/admin/api` 之下。
 
 | 模块 | 路由 |
 | --- | --- |
@@ -1353,7 +1369,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | 字典（8） | `GET /dict`、`GET /dict/enums`、`GET /dict/pay-types`、`GET /dict/channels`、`GET /dict/groups`、`GET /dict/merchants`、`GET /perms`、`GET /badges` |
 | 仪表盘与统计（7） | `GET /dashboard`、`GET /dashboard/trend`、`GET /stats/report`、`GET /stats/overview`、`GET /stats/trend`、`GET /stats/report/export`、`POST /stats/recalc` |
 | 订单（10） | `GET /orders`、`GET /orders/export`、`GET /orders/{trade_no}`、`POST /orders/{trade_no}/refund`、`POST /orders/{trade_no}/sync`、`POST /orders/{trade_no}/renotify`、`POST /orders/{trade_no}/freeze`、`POST /orders/{trade_no}/unfreeze`、`POST /orders/{trade_no}/close`、`POST /orders/{trade_no}/channel` |
-| 退款（4） | `GET /refunds`、`GET /refunds/export`、`GET /refunds/{refund_no}`、`POST /refunds/{refund_no}/sync` |
+| 退款（5） | `GET /refunds`、`GET /refunds/export`、`GET /refunds/{refund_no}`、`POST /refunds/{refund_no}/sync`、`POST /refunds/{refund_no}/resolve` |
 | 通知（3） | `GET /notify-tasks`、`POST /notify-tasks/{id}/resend`、`POST /notify-tasks/resend-failed` |
 | 商户（14） | `GET /merchants`、`GET /merchants/export`、`POST /merchants`、`GET /merchants/{id}`、`PUT /merchants/{id}`、`GET /merchants/{id}/logs`、`POST /merchants/{id}/reset-password`、`POST /merchants/{id}/reset-key`、`PUT /merchants/{id}/public-key`、`POST /merchants/{id}/unlock`、`POST /merchants/{id}/kick`、`POST /merchants/{id}/reset-totp`、`POST /merchants/{id}/impersonate`、`POST /merchants/{id}/balance` |
 | 商户组（6） | `GET /groups`、`POST /groups`、`GET /groups/{id}`、`PUT /groups/{id}`、`DELETE /groups/{id}`、`PUT /groups/{id}/rules` |
@@ -1888,6 +1904,10 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
   - 顺序保证：退款先完成全部校验（状态、可退金额、余额）再动分账；待分账 / 分账失败的调低与退款扣款在同一事务里；
     分账成功时的回退在上游退款之前进行（同一订单的退款按订单串行，并发的第二笔返回 409「该订单有退款正在处理，请稍后再试」），
     若之后退款失败，已回退给商户的预扣按超出部分扣回，并记风控事件 `ps_return_fail`，提示人工重新分账。
+  - 退款失败（上游明确失败，或异常待人工后「确认失败」）时，在退回商户余额的同一事务里恢复本次退款对分账的改动：
+    调低的接收方金额与预扣、全额退款取消的分账单在分账单仍为待分账 / 分账失败（或被本次退款取消）时原样恢复；
+    分账单已在其间被发起或完结时，不再改分账单，只把应补的预扣记为待付（商户承担部分从商户余额扣回）并记风控事件 `ps_return_fail`，提示人工补分。
+    逐笔调整记录在 `ps_refund_adjusts`，回退单按 `ps_returns.refund_no` 归属到退款单，保证恢复只做一次。
 - 账本自洽：所有余额变化都经资金明细记录；一张分账单的 `profit_share` 合计减去 `profit_share_return` 合计，等于「商户承担且已分出、未回退」的金额加上仍预扣的 `reserved`。
 
 ### 22.4 枚举（GET /profit-share/dict）

@@ -78,7 +78,7 @@ export default function Refunds() {
           <Input name="trade_no" autoComplete="off" spellCheck={false} placeholder={T.exact} value={d.trade_no} onValueChange={(v) => list.setDraft('trade_no', v.trim())} />
         </FormField>
         <FormField layout="inline" label={T.status}>
-          <Select options={statusOptions('refund')} value={d.status} onChange={(v) => list.setDraft('status', v)} />
+          <Select options={statusOptions('refund').filter((o) => o.value !== '3') /* 异常待人工只在管理后台出现，商户侧显示为处理中 */} value={d.status} onChange={(v) => list.setDraft('status', v)} />
         </FormField>
         <FormField layout="inline" label={T.created}>
           <DateRangePicker
