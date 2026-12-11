@@ -11,6 +11,7 @@ const (
 	KeyOrderQueryBatch             = "order_query_batch"               // 主动查单每轮最多处理的订单数
 	KeyOrderQueryIntervalSeconds   = "order_query_interval_seconds"    // 同一订单两次主动查单的最小间隔
 	KeyNotifyLimitIPPerMinute      = "notify_limit_ip_per_minute"      // 上游异步通知入口：同一来源每分钟验签失败上限
+	KeyAPIV2FundsAllowMD5          = "api_v2_funds_allow_md5"          // V2 退款 / 代付接口是否接受 MD5 签名（默认否，只接受 RSA）
 )
 
 func init() {
@@ -32,5 +33,9 @@ func init() {
 		Def{Key: KeyNotifyLimitIPPerMinute, Group: GroupRisk, Title: "上游通知：同一来源每分钟验签失败上限", Type: TypeInt, Default: "120", Min: i64(0),
 			Note: "适用于上游通道 / 进件渠道的异步通知入口：只统计订单不存在、验签失败的请求（真实回调不计数），" +
 				"超限后该来源本分钟内的通知直接返回 429；上游通常会稍后重发。0 表示不限"},
+		Def{Key: KeyAPIV2FundsAllowMD5, Group: GroupRisk, Title: "V2 退款 / 代付接口允许 MD5 签名", Type: TypeBool, Default: "0", SuperOnly: true,
+			Note: "默认关闭：V2 的退款（/api/pay/refund）与代付（/api/transfer/submit、query、balance）只接受 RSA 签名，" +
+				"商户的 MD5 密钥泄露后不能直接把余额代付出去。开启后恢复易支付的行为（这些接口同时接受带 timestamp 的 MD5 签名），" +
+				"仅在有只支持 MD5 的存量对接、且无法改造时开启；V1 的 /api.php?act=refund 不受此项影响"},
 	)
 }

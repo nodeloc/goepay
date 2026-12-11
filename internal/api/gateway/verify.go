@@ -14,6 +14,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/service/trade"
 	"github.com/nodeloc/goepay/internal/sign"
 )
@@ -34,6 +35,8 @@ type verified struct {
 	Cred        *trade.MerchantCred
 	PID         int64
 	SignVersion int16 // 订单回调用哪种签名：请求用 RSA 验签 → V2（平台 RSA 私钥），用 MD5 → V1（商户密钥）
+
+	once string // 防重放登记用的 Redis 键（见 onceKey），首次使用时计算并固定下来
 }
 
 // 时间戳允许的最大偏差（秒）。
@@ -48,11 +51,15 @@ const timestampSkew = 300
 //	签名相关                  -3
 //
 // defaultType 是未传 sign_type 时采用的算法：V1 接口为 MD5，V2 接口为 RSA（因此 defaultType 也用来区分两代接口）。
-// 仅 RSA 的商户（key_type=1）拒绝 MD5。
+// 仅 RSA 的商户（key_type=1）拒绝 MD5。forceRSA 为 true 的接口（V2 的退款与代付，见 fundsForceRSA）只接受 RSA 签名。
 // timestamp：RSA 请求、以及 V2 接口的全部请求（不论签名类型）必须带 timestamp，且与服务器时间相差不超过 300 秒——
 // V2 写接口的防重放依赖这个时间窗（见 once）。V1 接口用 MD5 时保持易支付的行为，不要求 timestamp。
 // 比较签名用常数时间（sign 包内实现）。验签通过后标记 channel.MarkVerified（入口只对验签失败的请求按来源限流）。
-func (h *handler) verify(r *http.Request, p map[string]string, defaultType string) (*verified, *apiError) {
+//
+// 「商户已被封禁」在验签通过之后才返回：封禁与否不是公开信息，验签之前就返回会让任何人凭商户号探测出哪些商户被封禁。
+// 被封禁的商户与正常商户走完全相同的验签步骤（同样的查库、同样的签名计算），签名不对时得到的是同样的签名错误，
+// 响应内容与耗时都不区分两者。（「商户不存在」沿用易支付的行为，仍在验签前返回。）
+func (h *handler) verify(r *http.Request, p map[string]string, defaultType string, forceRSA bool) (*verified, *apiError) {
 	if len(p) == 0 {
 		return nil, apiErr(-4, "未传入任何参数")
 	}
@@ -73,9 +80,6 @@ func (h *handler) verify(r *http.Request, p map[string]string, defaultType strin
 		return nil, apiErr(-1, msgInternal)
 	}
 	m := cred.Merchant
-	if m.Status == model.MerchantBanned {
-		return nil, apiErr(-1, "商户已被封禁")
-	}
 
 	signType := strings.ToUpper(trim(p, "sign_type"))
 	if signType == "" {
@@ -83,6 +87,10 @@ func (h *handler) verify(r *http.Request, p map[string]string, defaultType strin
 	}
 	if signType != sign.TypeMD5 && signType != sign.TypeRSA {
 		return nil, apiErr(-3, "不支持的签名类型(sign_type)")
+	}
+	if forceRSA && signType != sign.TypeRSA {
+		// 与商户无关的接口级规则（文案同易支付的 forceRsa 分支），在验签前返回不泄露任何商户信息
+		return nil, apiErr(-3, "该接口只能使用RSA签名类型")
 	}
 	if m.KeyType == model.KeyTypeRSAOnly && signType != sign.TypeRSA {
 		return nil, apiErr(-3, "该商户只能使用RSA签名类型")
@@ -124,10 +132,23 @@ func (h *handler) verify(r *http.Request, p map[string]string, defaultType strin
 		v.SignVersion = model.SignV1
 	}
 	channel.MarkVerified(r.Context())
+	if m.Status == model.MerchantBanned {
+		return nil, apiErr(-1, "商户已被封禁")
+	}
 	if !h.allowPID(r, pid) {
 		return nil, apiErr(-1, msgTooMany)
 	}
 	return v, nil
+}
+
+// fundsForceRSA 判断 V2 的资金接口（退款 /api/pay/refund、代付 /api/transfer/*）此刻是否只接受 RSA 签名。
+//
+// 易支付的 V2 接口同时接受 MD5 与 RSA（sign_type 缺省即 MD5）。但 MD5 密钥是一个对称密钥：它同时用于 V1 下单、
+// 回调验签、/api.php 的明文鉴权，商户常把它配置在多处（建站程序、插件、发卡系统），泄露面远大于只留在商户
+// 服务器上的 RSA 私钥——拿到这一个密钥就能把商户余额代付出去，或发起退款。因此默认要求这些接口使用 RSA；
+// 确有只会 MD5 的存量对接时，超级管理员可以打开「V2 退款 / 代付接口允许 MD5 签名」（api_v2_funds_allow_md5）恢复易支付的行为。
+func (h *handler) fundsForceRSA(ctx context.Context) bool {
+	return !h.a.Conf.GetBool(ctx, sysconf.KeyAPIV2FundsAllowMD5)
 }
 
 // onceTTL 是 V2 写操作「签名 → 首次响应」缓存的有效期：覆盖整个可接受的时间戳窗口（前后各 timestampSkew 秒），
@@ -142,15 +163,27 @@ type onceEntry struct {
 	Body    string `json:"body,omitempty"`
 }
 
+// onceKey 返回这次请求在防重放登记里的键：商户号 + 待签名串（即签名覆盖的全部内容）的散列。
+//
+// 不能用请求里的 sign 原文做键：同一份签名有很多种等价写法——MD5 签名大小写都接受（2^n 种），RSA 签名的 base64
+// 可以带首尾空白、中间换行、把 + 写成空格——每换一种写法就是一个新键，截获的请求在时间窗内可以被反复重放。
+// 待签名串是规范化之后的内容：参数按名排序、去掉 sign / sign_type / 空值，任何能通过验签的写法得到的都是同一个串
+// （不在签名范围内的参数不存在：非空参数全部参与签名）。MD5 与 RSA-PKCS#1 v1.5 都是确定性签名，
+// 所以对正常的商户请求来说，「内容相同」与此前的「签名相同」是同一件事，行为没有变化。
+//
+// 键在首次使用时算好并记在 v 上：处理函数可能改写 v.Params（如付款码支付补上 type），不能在收尾时重新计算。
 func onceKey(v *verified) string {
-	sum := sha256.Sum256([]byte(v.Params["sign"]))
-	return "gw:v2once:" + strconv.FormatInt(v.PID, 10) + ":" + hex.EncodeToString(sum[:16])
+	if v.once == "" {
+		sum := sha256.Sum256([]byte(sign.Content(v.Params)))
+		v.once = "gw:v2once:" + strconv.FormatInt(v.PID, 10) + ":" + hex.EncodeToString(sum[:16])
+	}
+	return v.once
 }
 
-// onceBegin 是 V2 写操作（下单、退款、关单、代付提交）的防重放：以「商户 + 签名」为键在 Redis 里登记。
+// onceBegin 是 V2 写操作（下单、退款、关单、代付提交）的防重放：以「商户 + 签名覆盖的内容」为键在 Redis 里登记。
 //
 //   - 首次出现：登记为「处理中」，返回一个缓冲响应的 writer，处理完由 onceFinish 把响应存起来再写给客户端；
-//   - 同一签名再次出现（商户 SDK 原样重试、网络重放）：不再执行业务，原样返回首次的响应（含当时的平台签名），
+//   - 同一份已签名的内容再次出现（商户 SDK 原样重试、网络重放，签名换一种等价写法也一样）：不再执行业务，原样返回首次的响应（含当时的平台签名），
 //     首次还在处理中时提示稍后重试；签名被拿到别的写接口上使用时按签名错误（-3）拒绝。
 //
 // 业务上的幂等仍由商户单号（out_trade_no / out_refund_no / out_biz_no）保证。Redis 故障时放行（与限速一致），并记日志。

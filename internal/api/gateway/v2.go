@@ -20,12 +20,16 @@ import (
 type v2Func func(r *http.Request, v *verified) (obj, error)
 
 // v2 包装 V2 接口的公共流程：读参数（表单或 JSON）→ 验签 → 处理 → 成功响应附加平台 RSA 签名。
-func (h *handler) v2(fn v2Func) http.HandlerFunc { return h.v2With(fn, false) }
+func (h *handler) v2(fn v2Func) http.HandlerFunc { return h.v2With(fn, false, false) }
 
 // v2Once 与 v2 相同，另加写操作的防重放：同一签名再次到达时原样返回首次的响应（见 onceBegin）。
-func (h *handler) v2Once(fn v2Func) http.HandlerFunc { return h.v2With(fn, true) }
+func (h *handler) v2Once(fn v2Func) http.HandlerFunc { return h.v2With(fn, true, false) }
 
-func (h *handler) v2With(fn v2Func, once bool) http.HandlerFunc {
+// v2Funds / v2OnceFunds 用于资金接口（退款、代付）：默认只接受 RSA 签名（见 fundsForceRSA）。
+func (h *handler) v2Funds(fn v2Func) http.HandlerFunc     { return h.v2With(fn, false, true) }
+func (h *handler) v2OnceFunds(fn v2Func) http.HandlerFunc { return h.v2With(fn, true, true) }
+
+func (h *handler) v2With(fn v2Func, once, funds bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			// 与易支付一致：这些接口只读 POST 参数，其它方法等同于没有传参
@@ -37,7 +41,7 @@ func (h *handler) v2With(fn v2Func, once bool) http.HandlerFunc {
 			fail(w, -1, model.ErrMsg(err, msgInternal))
 			return
 		}
-		v, aerr := h.verify(r, p, sign.TypeRSA)
+		v, aerr := h.verify(r, p, sign.TypeRSA, funds && h.fundsForceRSA(r.Context()))
 		if aerr != nil {
 			fail(w, aerr.Code, aerr.Msg)
 			return
