@@ -1721,8 +1721,11 @@ export const merchantMock: MockRoutes = {
     const next = typeof req.body.new_password === 'string' ? req.body.new_password : '';
     if (next.length < 8 || next.length > 128) reject(400, '新密码长度应为 8–128 个字符');
     if (m.password === '') {
-      // 尚未设置密码的账号：用商户密钥作为凭据
-      if (str(req.body.key) !== m.key) reject(422, '商户密钥不正确', 1101);
+      // 尚未设置密码的账号：凭发往绑定邮箱 / 已验证手机号的验证码（scene=reset）首次设置，商户密钥不能作为凭据
+      if (!m.email && !m.phone) reject(422, '账号没有绑定邮箱或已验证的手机号，无法自助设置登录密码，请联系平台重置登录密码');
+      const code = str(req.body.email_code) || str(req.body.sms_code);
+      if (!code) reject(400, '账号尚未设置登录密码：请先获取发往绑定邮箱或手机号的验证码，再设置密码（商户密钥不能作为凭据）');
+      if (code !== EMAIL_CODE) reject(422, '验证码错误或已过期', 1103);
     } else {
       const old = typeof req.body.old_password === 'string' ? req.body.old_password : '';
       if (!old) reject(400, '请输入原密码');

@@ -2,7 +2,6 @@ package account
 
 import (
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"regexp"
 	"slices"
@@ -147,14 +146,19 @@ func (s *Service) ChangeEmail(ctx context.Context, merchantID int64, in ChangeEm
 // ChangePasswordInput 是修改密码入参。
 type ChangePasswordInput struct {
 	OldPassword string // 已设置密码的账号必填
-	Key         string // 尚未设置密码的账号（如仅用密钥登录的导入商户）用 API 密钥证明身份
+	EmailCode   string // 尚未设置密码的账号：发往账号绑定邮箱的验证码（scene=reset）
+	SMSCode     string // 尚未设置密码的账号：发往账号已验证手机号的短信验证码（scene=reset），与 EmailCode 二选一
 	NewPassword string
 	IP          string
 	KeepToken   string // 当前会话令牌：其它会话会被下线
 }
 
 // ChangePassword 修改登录密码并吊销其它会话。原密码错误计入二次验证限速。
-// 账号尚未设置密码时，改为校验 API 密钥（首次设置密码）。
+//
+// 账号尚未设置密码时（只用密钥登录的导入商户、第三方登录注册的账号）是「首次设置」：必须证明自己控制着账号
+// 绑定的邮箱或已验证的手机号（见 verifyOwnerCode）。商户密钥不能作为凭据——会话本身就可能是用密钥登录得到的，
+// 再用同一个密钥设置密码等于没有验证：泄露的 API 密钥会被升级成对账号的完全控制（登录密码是查看 / 重置密钥、
+// 改结算账号、提现等敏感操作的二次验证凭据）。
 func (s *Service) ChangePassword(ctx context.Context, merchantID int64, in ChangePasswordInput) error {
 	if err := auth.ValidatePassword(in.NewPassword); err != nil {
 		return err
@@ -164,8 +168,9 @@ func (s *Service) ChangePassword(ctx context.Context, merchantID int64, in Chang
 		return err
 	}
 	first := m.PasswordHash == ""
+	by := "password"
 	if first {
-		if err := s.verifyKeyProof(ctx, m, in.Key, in.IP); err != nil {
+		if by, err = s.verifyOwnerCode(ctx, m, in.EmailCode, in.SMSCode); err != nil {
 			return err
 		}
 	} else {
@@ -189,33 +194,47 @@ func (s *Service) ChangePassword(ctx context.Context, merchantID int64, in Chang
 	if _, err := s.d.Auth.RevokeOthers(ctx, auth.KindMerchant, merchantID, in.KeepToken); err != nil {
 		return fmt.Errorf("account: 密码已修改，但下线其它会话失败：%w", err)
 	}
-	s.audit(ctx, merchantID, in.IP, ActionPasswordChange, midStr(merchantID), map[string]any{"first": first})
+	s.audit(ctx, merchantID, in.IP, ActionPasswordChange, midStr(merchantID), map[string]any{"first": first, "by": by})
 	return nil
 }
 
-// verifyKeyProof 用 API 密钥证明身份（仅用于尚未设置登录密码的账号），失败计入二次验证限速。
-func (s *Service) verifyKeyProof(ctx context.Context, m *model.Merchant, key, ip string) error {
-	if key == "" {
-		return model.BadRequest("账号尚未设置登录密码，请输入商户密钥以完成首次设置")
-	}
-	acct := reauthAccount(m.ID)
-	if err := s.d.Auth.CheckLogin(ctx, auth.KindMerchant, acct, ip); err != nil {
-		return err
-	}
-	plain, err := s.d.Secret.Open(m.APIKey)
-	if err != nil {
-		return fmt.Errorf("account: 商户密钥解密失败：%w", err)
-	}
-	if plain == "" || subtle.ConstantTimeCompare([]byte(key), []byte(plain)) != 1 {
-		res, _ := s.d.Auth.LoginFailed(ctx, auth.KindMerchant, acct, ip)
-		s.audit(ctx, m.ID, ip, ActionReauthFail, midStr(m.ID), map[string]any{"fails": res.Fails, "by": "key"})
-		if res.LockedFor > 0 {
-			return model.ErrLoginLocked.WithMsg("验证失败次数过多，请稍后再试")
+// 首次设置登录密码时的提示。
+var (
+	errFirstPasswordNeedCode = model.BadRequest("账号尚未设置登录密码：请先获取发往绑定邮箱或手机号的验证码，再设置密码（商户密钥不能作为凭据）")
+	errFirstPasswordNoOwner  = model.Rejected("账号没有绑定邮箱或已验证的手机号，无法自助设置登录密码，请联系平台重置登录密码")
+)
+
+// verifyOwnerCode 是「首次设置登录密码」的身份证明：发往账号绑定邮箱的验证码，或发往账号已验证手机号的短信验证码
+// （都用找回密码的场景 scene=reset，经 /auth/send-code 获取），返回用的是哪一种（email / sms）。
+//
+// 这与未登录的「找回密码」要求的是同一个凭据，所以不会比找回密码更弱；区别只是当前会话得以保留。
+// 验证码的错误次数上限、一次性核销都在 verifyCodeAs 里。既没有邮箱也没有已验证手机号的账号（平台手工创建、
+// 只发了商户号与密钥）不能自助设置，由平台在管理后台重置登录密码。
+func (s *Service) verifyOwnerCode(ctx context.Context, m *model.Merchant, emailCode, smsCode string) (string, error) {
+	emailCode, smsCode = strings.TrimSpace(emailCode), strings.TrimSpace(smsCode)
+	hasEmail := m.Email != nil && *m.Email != ""
+	hasPhone := s.PhoneVerified(ctx, m)
+	switch {
+	case !hasEmail && !hasPhone:
+		return "", errFirstPasswordNoOwner
+	case emailCode != "" && smsCode != "":
+		return "", model.BadRequest("邮箱验证码与短信验证码请只填写一项")
+	case emailCode != "":
+		if !hasEmail {
+			return "", model.BadRequest("账号没有绑定邮箱，请改用短信验证码")
 		}
-		return model.NewBizError(CodeBadPassword, 422, "商户密钥不正确")
+		email, err := NormalizeEmail(*m.Email)
+		if err != nil {
+			return "", errFirstPasswordNoOwner
+		}
+		return "email", s.verifyCode(ctx, SceneReset, email, emailCode)
+	case smsCode != "":
+		if !hasPhone {
+			return "", model.BadRequest("账号没有已验证的手机号，请改用邮箱验证码")
+		}
+		return "sms", s.verifySMSCode(ctx, SceneReset, *m.Phone, smsCode)
 	}
-	_ = s.d.Auth.LoginSucceededFrom(ctx, auth.KindMerchant, acct, ip)
-	return nil
+	return "", errFirstPasswordNeedCode
 }
 
 // revokeOthers 下线其它会话；失败只记日志（主操作已完成）。

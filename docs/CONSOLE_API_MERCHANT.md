@@ -993,11 +993,20 @@
 
 成功后其它会话下线，当前会话保留。原密码错误返回 422 / 1101；新密码 8–128 个字符，不能与原密码相同。
 
-**尚未设置密码的账号**（`has_password = false`）首次设置时不传 `old_password`，改传商户密钥作为凭据：
+**尚未设置密码的账号**（`has_password = false`，如只用密钥登录的导入商户）首次设置时不传 `old_password`，
+改传发往账号**绑定邮箱**或**已验证手机号**的验证码（二选一），验证码用 `POST /auth/send-code`（`scene = "reset"`，
+`email` / `phone` 填账号自己的邮箱 / 手机号）获取：
 
 ```json
-{"new_password": "新密码", "key": "商户密钥"}
+{"new_password": "新密码", "email_code": "123456"}
+{"new_password": "新密码", "sms_code": "123456"}
 ```
+
+验证码错误返回 422 / 1103；没有带验证码返回 400。账号既没有绑定邮箱、也没有已验证的手机号时返回 422，
+不能自助设置，由平台在管理后台重置登录密码。
+
+> 商户密钥（`key`）**不能**作为首次设置密码的凭据：会话本身可能就是用密钥登录得到的，再用同一个密钥设置密码
+> 等于没有验证，泄露的 API 密钥会被升级成对账号的完全控制。早期版本接受 `key`，现在带 `key` 的请求按「没有带验证码」处理。
 
 ### 11.4 `POST /account/email`
 
@@ -1103,7 +1112,7 @@
 | GET | `/account/profile` | 是 | | 商户资料 |
 | PUT | `/account/profile` | 是 | 清空手机号时 | 修改资料（不能改手机号） |
 | POST | `/account/email` | 是 | 是 | 更换邮箱 |
-| POST | `/account/password` | 是 | 原密码 | 修改密码 |
+| POST | `/account/password` | 是 | 原密码（首次设置为邮箱 / 短信验证码） | 修改密码 |
 | POST | `/account/totp/setup` | 是 | 是 | 开始绑定二次验证 |
 | POST | `/account/totp/enable` | 是 | | 确认绑定 |
 | POST | `/account/totp/disable` | 是 | 是 | 解绑二次验证 |

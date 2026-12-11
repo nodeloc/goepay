@@ -91,9 +91,12 @@ const T = {
   pwSetTitle: '设置登录密码',
   oldPassword: '当前密码',
   oldRequired: '请输入当前密码',
-  key: '商户密钥',
-  keyHelp: '账号还没有登录密码：请输入商户密钥（API 接入里的 MD5 密钥）作为凭据',
-  keyRequired: '请输入商户密钥',
+  pwCodeEmail: '邮箱验证码',
+  pwCodeSms: '短信验证码',
+  pwCodeHelp: (to: string) => `账号还没有登录密码：验证码将发送到 ${to}，验证通过后即可设置`,
+  pwCodeRequired: '请输入 6 位验证码',
+  pwCodeSent: (to: string) => `验证码已发送到 ${to}`,
+  pwNoOwner: '账号没有绑定邮箱或已验证的手机号，无法自助设置登录密码，请联系平台重置登录密码。',
   newPassword: '新密码',
   newHelp: `${PASSWORD_MIN}–128 个字符，建议同时包含字母和数字`,
   newShort: `密码至少 ${PASSWORD_MIN} 位`,
@@ -260,7 +263,7 @@ export default function Security() {
       <Sessions />
       <LoginLogs />
 
-      {dialog === 'password' && <PasswordDialog hasPassword={m.has_password} onClose={close} />}
+      {dialog === 'password' && <PasswordDialog hasPassword={m.has_password} email={m.email} verifiedPhone={phone?.phone_verified ? phone.phone : null} onClose={close} />}
       {dialog === 'email' && <EmailDialog current={m.email} onClose={close} />}
       {dialog === 'phone' && phone && <PhoneDialog info={phone} onClose={close} />}
       {dialog === 'totp-setup' && <TotpSetupDialog onClose={close} />}
@@ -271,24 +274,50 @@ export default function Security() {
 
 // ---------- 修改 / 设置密码 ----------
 
-function PasswordDialog({ hasPassword, onClose }: { hasPassword: boolean; onClose: () => void }) {
+function PasswordDialog({ hasPassword, email, verifiedPhone, onClose }: { hasPassword: boolean; email: string | null; verifiedPhone: string | null; onClose: () => void }) {
   const api = useApi();
   const invalidate = useInvalidate();
   const { refresh } = useSession();
   const formId = useId();
   const [oldPw, setOldPw] = useState('');
-  const [key, setKey] = useState('');
+  const [code, setCode] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
-  const [errors, setErrors] = useState<Partial<Record<'old' | 'key' | 'new' | 'confirm' | 'form', string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<'old' | 'code' | 'new' | 'confirm' | 'form', string>>>({});
   const [busy, setBusy] = useState(false);
+  const [left, setLeft] = useState(0);
+  const [sending, setSending] = useState(false);
+  // 首次设置：凭发往账号绑定邮箱（没有邮箱时为已验证手机号）的验证码证明身份，商户密钥不能作为凭据
+  const via: 'email' | 'sms' | null = hasPassword ? null : email ? 'email' : verifiedPhone ? 'sms' : null;
+  const target = via === 'email' ? maskEmail(email ?? '') : via === 'sms' ? maskPhone(verifiedPhone ?? '') : '';
+  const blocked = !hasPassword && via === null;
+
+  useEffect(() => {
+    if (left <= 0) return;
+    const t = window.setTimeout(() => setLeft((n) => n - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [left]);
+
+  const send = async () => {
+    if (via === null) return;
+    setSending(true);
+    try {
+      await api.post('/auth/send-code', via === 'email' ? { email, scene: 'reset' } : { phone: verifiedPhone, scene: 'reset' });
+      toast.success(T.pwCodeSent(target));
+      setLeft(60);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSending(false);
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || blocked) return;
     const fe: typeof errors = {};
     if (hasPassword && !oldPw) fe.old = T.oldRequired;
-    if (!hasPassword && !key.trim()) fe.key = T.keyRequired;
+    if (!hasPassword && code.length !== 6) fe.code = T.pwCodeRequired;
     if (newPw.length < PASSWORD_MIN) fe.new = T.newShort;
     else if (hasPassword && newPw === oldPw) fe.new = T.newSame;
     if (confirmPw !== newPw) fe.confirm = T.confirmMismatch;
@@ -296,13 +325,15 @@ function PasswordDialog({ hasPassword, onClose }: { hasPassword: boolean; onClos
     if (Object.keys(fe).length > 0) return;
     setBusy(true);
     try {
-      await api.post('/account/password', hasPassword ? { old_password: oldPw, new_password: newPw } : { new_password: newPw, key: key.trim() });
+      const body = hasPassword ? { old_password: oldPw, new_password: newPw } : via === 'email' ? { new_password: newPw, email_code: code } : { new_password: newPw, sms_code: code };
+      await api.post('/account/password', body);
       toast.success(T.pwSaved);
       await refresh();
       invalidate('/account');
       onClose();
     } catch (err) {
-      if (isCode(err, CODE.badPassword)) setErrors(hasPassword ? { old: errorMessage(err) } : { key: errorMessage(err) });
+      if (hasPassword && isCode(err, CODE.badPassword)) setErrors({ old: errorMessage(err) });
+      else if (!hasPassword && isCode(err, CODE.badEmailCode)) setErrors({ code: errorMessage(err) });
       else setErrors({ form: errorMessage(err) });
     } finally {
       setBusy(false);
@@ -321,27 +352,35 @@ function PasswordDialog({ hasPassword, onClose }: { hasPassword: boolean; onClos
           <Button onClick={onClose} disabled={busy}>
             {T.cancel}
           </Button>
-          <Button type="submit" form={formId} variant="primary" loading={busy}>
+          <Button type="submit" form={formId} variant="primary" loading={busy} disabled={blocked}>
             {T.save}
           </Button>
         </>
       }
     >
       <form id={formId} className="mc-form" onSubmit={submit} noValidate>
+        {blocked && <Alert tone="warning">{T.pwNoOwner}</Alert>}
         {hasPassword ? (
           <FormField label={T.oldPassword} required error={errors.old}>
             <PasswordInput name="current-password" autoComplete="current-password" value={oldPw} onValueChange={setOldPw} data-autofocus />
           </FormField>
         ) : (
-          <FormField label={T.key} required error={errors.key} help={T.keyHelp}>
-            <PasswordInput name="merchant-key" autoComplete="off" spellCheck={false} value={key} onValueChange={setKey} data-autofocus />
-          </FormField>
+          !blocked && (
+            <FormField label={via === 'email' ? T.pwCodeEmail : T.pwCodeSms} required error={errors.code} help={T.pwCodeHelp(target)}>
+              <div className="gp-inline">
+                <Input name="owner_code" icon="shield" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder={T.codePlaceholder} value={code} onValueChange={(v) => setCode(v.replace(/\D/g, ''))} wrapStyle={{ flex: 1, minWidth: 0 }} data-autofocus />
+                <Button loading={sending} disabled={left > 0} onClick={() => void send()} style={{ minWidth: 104 }}>
+                  {left > 0 ? T.resend(left) : T.send}
+                </Button>
+              </div>
+            </FormField>
+          )
         )}
         <FormField label={T.newPassword} required error={errors.new} help={T.newHelp}>
-          <PasswordInput name="new-password" autoComplete="new-password" maxLength={128} value={newPw} onValueChange={setNewPw} />
+          <PasswordInput name="new-password" autoComplete="new-password" maxLength={128} value={newPw} onValueChange={setNewPw} disabled={blocked} />
         </FormField>
         <FormField label={T.confirm} required error={errors.confirm}>
-          <PasswordInput name="new-password-confirm" autoComplete="new-password" maxLength={128} value={confirmPw} onValueChange={setConfirmPw} />
+          <PasswordInput name="new-password-confirm" autoComplete="new-password" maxLength={128} value={confirmPw} onValueChange={setConfirmPw} disabled={blocked} />
         </FormField>
         {errors.form && <Alert tone="danger">{errors.form}</Alert>}
       </form>
