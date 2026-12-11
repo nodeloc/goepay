@@ -15,14 +15,14 @@ GoePay is a payment aggregation system built with **Go, PostgreSQL and Redis**. 
 - **Money correctness first**: balances only change through the ledger; payment confirmation, refunds, settlements, payouts and profit sharing are idempotent and transactional; when an upstream result is unknown the operation stays *processing* and is reconciled by a query job instead of being marked failed.
 - **Secure defaults**: no default account or password, sensitive fields encrypted at rest, SSRF-safe merchant callbacks, and dangerous settings rejected in production mode.
 
-Most of the documentation is written in Chinese, because the primary audience is operators and merchants of epay-compatible sites. Contributions to English documentation are welcome.
+Most of the documentation is written in Chinese, because the primary audience is operators and merchants of epay-compatible sites. **The user interface (admin console, merchant portal, payment pages) is currently Chinese-only as well** — there is no English UI yet. Contributions to English documentation and UI translations are welcome.
 
 ## Project status
 
 > [!IMPORTANT]
 > **GoePay has not had a stable release yet (0.1.0 is in development) and has not been proven in production.**
 >
-> - All upstream channel plugins (Alipay, WeChat Pay v2/v3, epay upstream, PayPal, Stripe) **have only been tested against simulated servers in automated tests; none has been exercised against the real providers yet.** Request signing, response verification and callback parsing follow each provider's public documentation and are checked independently by fake upstreams in the tests, but real-world behaviour may still differ.
+> - All upstream channel plugins (Alipay, WeChat Pay v2/v3, epay upstream, PayPal, Stripe), as well as service-provider mode and the merchant onboarding plugins (WeChat Pay sub-merchant applyments, Alipay third-party app authorisation), **have only been tested against simulated servers in automated tests; none has been exercised against the real providers yet.** Request signing, response verification and callback parsing follow each provider's public documentation and are checked independently by fake upstreams in the tests, but real-world behaviour may still differ.
 > - Before taking real payments, run the full flow — payment, callback, refund, and any payout / profit-sharing / complaint features you rely on — with small amounts on your own merchant account.
 > - If you find a mismatch with a real provider, please open an issue or a pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
@@ -35,18 +35,21 @@ Most of the documentation is written in Chinese, because the primary audience is
 | Merchant API | **V1** (MD5): `/submit.php`, `/mapi.php`, `/api.php` (query, settlements, orders, refund); **V2** (RSA-SHA256): `/api/pay/submit\|create\|query\|refund\|refundquery\|close`, `/api/merchant/info\|orders`, `/api/transfer/submit\|query\|balance`. Compatible with the epay protocol; differences are listed in [api-compat.md](docs/api-compat.md) (Chinese) |
 | Payment pages | Cashier (buyer picks a method), QR page (server-side QR code + status polling), redirect / H5, WeChat in-app JSAPI (OAuth for openid), Alipay in-app JSAPI, return and result pages, merchant pay codes, developer docs at `/doc` |
 | Channel plugins | `alipay`, `wxpay` (WeChat Pay APIv2), `wxpayn` (WeChat Pay APIv3), `epay` (an upstream epay site), `paypal`, `stripe`; `mock` test channel (only registered when explicitly enabled). See the capability matrix below |
+| Service-provider mode | The platform collects payments on behalf of sub-merchants as a service provider / third-party app: `wxpayn` `sp_mode` + `sub_mchid` / `sub_appid` (partner APIs), `wxpay` `sub_mch_id` / `sub_appid`, `alipay` app authorisation token `app_auth_token`. The platform channel holds the provider credentials; sub-channels only carry the sub-merchant identifiers (see [plugin-development.md](docs/plugin-development.md), Chinese) |
 | Routing | Payment types, channels (amount range, time window, daily amount / count limits, rate, cost), channel rotations (sequential / weighted), merchant group rules (per payment type: fixed channel / rotation / disabled, group rate) |
-| Funds | Fee borne by merchant or buyer, platform-collected funds credited to balance or direct-to-merchant channels charged a service fee, balance ledger, balance top-up |
+| Funds | Fee borne by merchant or buyer, platform-collected funds credited to balance or direct-to-merchant channels charged a service fee, balance records, balance top-up |
+| Double-entry ledger | Every money movement posts a balanced journal voucher in the same transaction (vouchers are immutable and balance-checked at commit); daily roll-up and automatic reconciliation (global debits/credits, merchant balances against business tables) with a platform alert on mismatch; admin "Finance / General ledger": trial balance, vouchers, reconciliation runs, CSV export |
 | Refunds | Full / partial, idempotent by refund number; unknown upstream outcomes stay processing until a query job resolves them |
 | Settlement | Daily auto settlement and on-demand requests, minimum amount and fee rules, batches, CSV export, rejection with balance return, one-click payout through a payout-capable channel |
 | Payouts | Merchant payout API and portal, idempotent by business number, reconciled by a query job |
 | Merchant callbacks | Outbox pattern (written in the same transaction as the credit), back-off retries (now / 1 m / 9 m / 40 m / 1 h), manual resend, SSRF protection |
 | Risk control | Blacklist (buyer account / IP), product-name keyword filter, authorised domains, order and API rate limits, channel limits, login brute-force protection, risk event log |
 | Complaints | Data model and handling UI for admins and merchants; scheduled sync, reply and completion for Alipay and WeChat Pay APIv3 channels |
-| Statistics | Dashboard, trends, reports and success rates by day / merchant / channel / payment type, backed by incrementally updated aggregate tables |
-| Admin console | Orders, refunds, callback log, merchants, merchant groups, balance records, channels, payment types, rotations, WeChat accounts, settlements, payouts, complaints, risk, domain review, invite codes, announcements, system settings, administrators and RBAC, audit log, scheduled jobs |
-| Merchant portal | Sign-up (optional invite code, email / SMS verification), sign-in (password / API key / TOTP), overview, orders, refunds, ledger, settlements, payouts, complaints, API keys and RSA public key, authorised domains, top-up, test payment, pay code, profile and security |
+| Statistics | Dashboard, trends, reports and success rates by day / merchant / channel / payment type; regional statistics (buyer province from the IP address, using the ip2region offline database downloaded with `make ipdb`), payer (buyer account) statistics, payout statistics by payee account / channel / merchant, complaint statistics, all exportable to CSV; daily and regional statistics in the merchant portal. Backed by incrementally updated aggregate tables |
+| Admin console | Orders, refunds, callback log, merchants, merchant groups, balance records, channels, payment types, rotations, WeChat accounts, settlements, payouts, complaints, risk, domain review, invite codes, announcements, merchant onboarding, general ledger, system settings, administrators and RBAC, audit log, scheduled jobs |
+| Merchant portal | Sign-up (optional invite code, email / SMS verification), sign-in (password / API key / TOTP), overview, orders, refunds, ledger, settlements, payouts, complaints, API keys and RSA public key, authorised domains, top-up, test payment, pay code, onboarding applications, daily and regional statistics, profile and security |
 | Operations | CLI (migrations, administrators, key generation, import), health check, structured logs, Docker / docker compose / systemd / Caddy / Nginx examples |
+| Language | **The admin console, merchant portal and payment pages are currently available in Simplified Chinese only**; most documentation is in Chinese as well |
 
 ### Extensions
 
@@ -54,6 +57,7 @@ Most of the documentation is written in Chinese, because the primary audience is
 | --- | --- |
 | Profit sharing | Receivers, per-channel / per-merchant rules, delayed sharing, result reconciliation, return of shared funds before refunds (Alipay, WeChat Pay v2/v3) |
 | Sub-channels | Merchants' own credentials attached to a platform channel, rotated by weight / amount range, with optional review |
+| Merchant onboarding (applyments) | Admins configure onboarding channels (onboarding plugin + service-provider payment channel + fee); merchants fill in a plugin-defined multi-step form in the portal, submit, track progress and sign, and a sub-channel is created automatically on completion. Submission is three-state (unknown outcomes are resolved by a query job); ID and bank details are encrypted at rest and only masked values are returned. Built-in plugins: `wxpay_sp` (WeChat Pay APIv3 sub-merchant applyments) and `alipay_auth` (Alipay third-party app authorisation) |
 | Internal transfers | Merchant-to-merchant transfers, idempotent, recorded on both ledgers |
 | User groups | Purchasable groups with expiry |
 | Deposits | Security deposits that can be required before accepting payments |
@@ -133,7 +137,7 @@ Requires Go (see `go.mod`) and Docker for local PostgreSQL and Redis; building t
 
 ```sh
 make dev-up                                   # local PostgreSQL (127.0.0.1:5546) and Redis (127.0.0.1:6391)
-cp .env.example .env
+cp .env.example .env                          # defaults to GOEPAY_ENV=dev, site http://127.0.0.1:8190/, the make dev-up databases; development only
 # generate a master key and put it into .env (replacing the empty GOEPAY_MASTER_KEY= line)
 sed -i "s|^GOEPAY_MASTER_KEY=.*|$(go run ./cmd/goepay keygen 2>/dev/null)|" .env
 # to try the whole flow without a real provider, set GOEPAY_ENABLE_MOCK_CHANNEL=true in .env (development only)
@@ -145,6 +149,8 @@ make run                                      # HTTP server + background jobs at
 
 - Admin console: `http://127.0.0.1:8190/admin/`; merchant portal: `http://127.0.0.1:8190/merchant/`; developer docs: `http://127.0.0.1:8190/doc`.
 - Until the web UI is built, the consoles show a placeholder page. Build it with `cd web && pnpm install && pnpm build`, then rebuild / rerun the Go program (the output is embedded in the binary). For front-end work, `pnpm dev:admin` / `pnpm dev:merchant` start hot-reload dev servers proxying the API to port 8190, and `pnpm mock:admin` / `pnpm mock:merchant` preview the UI without a backend.
+- If you already run PostgreSQL / Redis elsewhere, change `GOEPAY_DATABASE_URL` and `GOEPAY_REDIS_URL` in `.env`; if port 8190 is taken, change both `GOEPAY_HTTP_ADDR` and `GOEPAY_SITE_URL`.
+- The root `.env.example` is for local development only. For production use `deploy/.env.example` (Docker Compose), or follow the [deployment guide](docs/deployment.md) and set `GOEPAY_ENV=prod` with an https site URL (`prod` refuses to start with an http site URL).
 - `make help` lists all development targets; see [CONTRIBUTING.md](CONTRIBUTING.md) for running tests.
 
 ## Migrating from epay
@@ -183,6 +189,6 @@ Please do not report vulnerabilities in public issues; see [SECURITY.md](SECURIT
 
 ## License
 
-GoePay is released under the [Apache License 2.0](LICENSE); see also [NOTICE](NOTICE).
+GoePay is released under the [Apache License 2.0](LICENSE); see also [NOTICE](NOTICE). Third-party components shipped in the binary and image, their licenses, and source availability for the MPL-2.0 component are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 Names such as "epay / 易支付" are used only to describe protocol compatibility. GoePay is an independent implementation and is not affiliated with epay or any payment provider mentioned in this repository.

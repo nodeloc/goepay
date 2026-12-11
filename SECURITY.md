@@ -6,7 +6,9 @@ GoePay 处理资金与支付凭据，我们非常重视安全问题。
 
 **请不要在公开的 Issue、Pull Request 或讨论区报告安全漏洞。**
 
-请发送邮件到 **security@example.com**（占位地址，正式发布前由维护者替换为真实的安全联系邮箱），或使用代码托管平台提供的私密漏洞报告功能（如 GitHub 的 *Report a vulnerability*，在仓库启用后可用）。
+请通过 GitHub 的私密漏洞报告（Security Advisories）提交：打开 **<https://github.com/nodeloc/goepay/security/advisories/new>**，或在仓库的 *Security* 页点击 *Report a vulnerability*。报告只有你与维护者可见，后续沟通、修复协作与公告发布都在这份私密公告里进行。
+
+如果你无法使用 GitHub 的私密报告，请在 GitHub 上联系仓库维护者、**只说明需要一个私密渠道**（不要附带任何漏洞细节），维护者会与你另行约定。
 
 报告中请尽量包含：
 

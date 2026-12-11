@@ -1,0 +1,16 @@
+# 按 SHA 固定的 GitHub Actions 与按 digest 固定的 Dockerfile 基础镜像需要定期更新：
+# Dependabot 每周检查一次，同时更新 SHA / digest 与版本号注释。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

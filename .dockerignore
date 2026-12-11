@@ -8,6 +8,10 @@
 !internal/
 !migrations/
 !web/
+# 许可证与第三方许可证清单随镜像分发
+!LICENSE
+!NOTICE
+!THIRD_PARTY_LICENSES.md
 
 # 放行目录里仍需排除的内容
 **/node_modules/
