@@ -48,7 +48,7 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 每次进入都会请求上游，按 IP 限速防止被刷
-	if !h.allow(r, "submit", httpx.ClientIP(r), submitLimitPerMinute) {
+	if !h.allow(r, "submit", httpx.ClientKey(r), submitLimitPerMinute) {
 		h.message(w, r, http.StatusTooManyRequests, "warn", "操作过于频繁", "请稍等片刻再刷新页面。")
 		return
 	}

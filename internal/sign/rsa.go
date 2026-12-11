@@ -18,11 +18,34 @@ var (
 	ErrInvalidPrivateKey = errors.New("RSA 私钥格式不正确")
 	ErrInvalidPublicKey  = errors.New("RSA 公钥格式不正确")
 	ErrWeakKey           = errors.New("RSA 密钥长度不足 2048 位")
+	ErrKeyTooLarge       = errors.New("RSA 密钥长度超过 4096 位")
+	ErrKeyExponent       = errors.New("RSA 公钥指数必须是 65537")
 	ErrVerify            = errors.New("签名校验失败")
 )
 
-// minKeyBits 是接受的最小 RSA 模长。
-const minKeyBits = 2048
+// 接受的 RSA 密钥参数。上限是为了挡住「超大密钥」：验签耗时随模长与公钥指数增长，
+// 一把几万位、指数也巨大的公钥能让每次验签（哪怕签名是错的）耗掉近百毫秒 CPU，
+// 而公钥由商户自己上传、验签发生在鉴权之前，等于一个放大倍数很高的 CPU 攻击面。
+// 正常生成的密钥（OpenSSL、各语言标准库、本项目的 SDK 与 GenerateKeyPair）都是 2048~4096 位、指数 65537。
+const (
+	minKeyBits  = 2048
+	maxKeyBits  = 4096
+	keyExponent = 65537
+)
+
+// checkKey 校验 RSA 公钥参数（私钥校验它的公钥部分）。
+func checkKey(pub *rsa.PublicKey) error {
+	switch bits := pub.N.BitLen(); {
+	case bits < minKeyBits:
+		return ErrWeakKey
+	case bits > maxKeyBits:
+		return ErrKeyTooLarge
+	}
+	if pub.E != keyExponent {
+		return ErrKeyExponent
+	}
+	return nil
+}
 
 // derBytes 从多种写法中取出 DER：
 //   - 易支付协议的密钥格式：base64(DER)，无 PEM 头，可能夹带空白/换行；
@@ -53,6 +76,7 @@ func derBytes(s string) ([]byte, error) {
 }
 
 // ParsePrivateKey 解析 RSA 私钥：base64(DER) 或 PEM；PKCS#8 优先，兼容 PKCS#1。
+// 只接受 2048~4096 位、公钥指数 65537 的密钥（见 checkKey）。
 func ParsePrivateKey(s string) (*rsa.PrivateKey, error) {
 	der, err := derBytes(s)
 	if err != nil {
@@ -70,13 +94,15 @@ func ParsePrivateKey(s string) (*rsa.PrivateKey, error) {
 	} else {
 		return nil, ErrInvalidPrivateKey
 	}
-	if key.N.BitLen() < minKeyBits {
-		return nil, ErrWeakKey
+	if err := checkKey(&key.PublicKey); err != nil {
+		return nil, err
 	}
 	return key, nil
 }
 
 // ParsePublicKey 解析 RSA 公钥：base64(DER) 或 PEM；PKIX(SubjectPublicKeyInfo) 优先，兼容 PKCS#1。
+// 只接受 2048~4096 位、公钥指数 65537 的密钥（见 checkKey）。验签用的商户公钥每次从库里读出后都经这里解析，
+// 所以早先已经存进去的超大公钥同样会在这里被拒绝（表现为验签失败）。
 func ParsePublicKey(s string) (*rsa.PublicKey, error) {
 	der, err := derBytes(s)
 	if err != nil {
@@ -94,8 +120,8 @@ func ParsePublicKey(s string) (*rsa.PublicKey, error) {
 	} else {
 		return nil, ErrInvalidPublicKey
 	}
-	if key.N.BitLen() < minKeyBits {
-		return nil, ErrWeakKey
+	if err := checkKey(key); err != nil {
+		return nil, err
 	}
 	return key, nil
 }

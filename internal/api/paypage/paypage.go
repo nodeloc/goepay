@@ -113,7 +113,7 @@ func (h *Handler) Routes(r chi.Router) {
 		Limit:  statusLimitPerMinute,
 		Window: time.Minute,
 		Key: func(r *http.Request) string {
-			return httpx.ClientIP(r) + "|" + chi.URLParam(r, "trade_no")
+			return httpx.ClientKey(r) + "|" + chi.URLParam(r, "trade_no")
 		},
 	})).Get("/pay/status/{trade_no}/{token}", h.status)
 	r.HandleFunc("/pay/return/{trade_no}/{token}", h.returnLanding)

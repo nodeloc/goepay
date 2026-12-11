@@ -180,7 +180,7 @@ func (h *Handler) payCodeSubmit(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusBadRequest, "页面已过期，请重新提交")
 		return
 	}
-	if !h.allow(r, "paycode", httpx.ClientIP(r), payCodeLimitPerMin) {
+	if !h.allow(r, "paycode", httpx.ClientKey(r), payCodeLimitPerMin) {
 		reject(http.StatusTooManyRequests, "操作过于频繁，请稍后再试")
 		return
 	}
