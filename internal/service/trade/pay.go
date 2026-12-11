@@ -130,9 +130,13 @@ func (s *Service) PayOrder(ctx context.Context, o *model.Order, in PayInput) (*m
 }
 
 // channelOrder 把订单转成插件可见的形状（金额为买家实付）。
+//
+// 插件看到的 TradeNo 是这笔订单在上游的商户订单号（model.Order.UpstreamTradeNo：设置了「上游订单号前缀」时为
+// 前缀 + 平台订单号），而不是平台订单号本身。这里是交易核心把订单交给插件的唯一出口：下单、付款码、查单、关单、
+// 退款与退款查询都经过它，所以插件无需关心前缀；插件带回来的商户订单号则要与同一个值比对（见 upstream.go）。
 func channelOrder(o *model.Order) *channel.Order {
 	co := &channel.Order{
-		TradeNo:    o.TradeNo,
+		TradeNo:    o.UpstreamTradeNo(),
 		APITradeNo: o.APITradeNo,
 		Name:       o.Name,
 		Amount:     o.PayAmount,

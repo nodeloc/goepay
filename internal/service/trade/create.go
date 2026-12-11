@@ -162,9 +162,19 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*model.
 		}
 	}
 
+	// 发给上游的商户订单号在下单时就定下来（前缀 + 平台订单号），之后修改系统配置不影响这笔订单（见 upstream.go）
+	prefix, err := s.upstreamPrefix(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// 乐观插入：绝大多数请求是新订单；撞到 (merchant_id, out_trade_no) 唯一约束再走复用逻辑
 	for attempt := 0; ; attempt++ {
 		o.TradeNo = s.d.IDGen.TradeNo(ctx)
+		o.UpstreamNo = ""
+		if prefix != "" {
+			o.UpstreamNo = prefix + o.TradeNo
+		}
 		if o.OutTradeNo == "" {
 			o.OutTradeNo = o.TradeNo // 内部订单（充值、测试、收款码）没有商户订单号
 		}

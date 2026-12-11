@@ -172,6 +172,51 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+// 上游订单号前缀：字母开头、最多 8 位字母或数字；只有超级管理员可改；可以清空。
+func TestUpstreamTradeNoPrefix(t *testing.T) {
+	s, d, _ := newSvc(t)
+	ctx := testutil.Ctx(t)
+	def, ok := sysconf.Lookup(sysconf.KeyUpstreamTradeNoPrefix)
+	if !ok || !def.SuperOnly || def.Default != "" || def.Secret {
+		t.Fatalf("定义不符：%+v", def)
+	}
+	if p, ok := s.UpstreamTradeNoPrefix(ctx); p != "" || !ok {
+		t.Fatalf("默认应为空：%q %v", p, ok)
+	}
+	for _, bad := range []string{"1GP", "G-P", "G P", "gp_", "ABCDEFGHI", "前缀", "GP\nX"} {
+		err := s.Set(ctx, sysconf.KeyUpstreamTradeNoPrefix, bad)
+		if be, ok := model.AsBizError(err); !ok || be.HTTPStatus != 400 {
+			t.Errorf("%q 应返回 400 业务错误，实际 %v", bad, err)
+		}
+	}
+	if p, _ := s.UpstreamTradeNoPrefix(ctx); p != "" {
+		t.Fatalf("非法值不应落库：%q", p)
+	}
+	for _, good := range []string{"G", "GP", "gp2", "ABCDEFGH"} {
+		if err := s.Set(ctx, sysconf.KeyUpstreamTradeNoPrefix, good); err != nil {
+			t.Fatalf("%q 应可保存：%v", good, err)
+		}
+		if p, ok := s.UpstreamTradeNoPrefix(ctx); p != good || !ok {
+			t.Fatalf("读到 %q %v，want %q", p, ok, good)
+		}
+	}
+	// 清空
+	if err := s.Set(ctx, sysconf.KeyUpstreamTradeNoPrefix, ""); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := s.UpstreamTradeNoPrefix(ctx); p != "" || !ok {
+		t.Fatalf("清空后应为空：%q %v", p, ok)
+	}
+	// 绕过设置页直接改库的非法值：不当作「没有前缀」
+	if err := store.SysConfigSet(ctx, d.Pool, sysconf.KeyUpstreamTradeNoPrefix, "bad prefix!", false); err != nil {
+		t.Fatal(err)
+	}
+	s.Invalidate(ctx)
+	if p, ok := s.UpstreamTradeNoPrefix(ctx); ok || p != "" {
+		t.Fatalf("库里的非法值应报告为不可用：%q %v", p, ok)
+	}
+}
+
 func TestSecretItems(t *testing.T) {
 	s, d, _ := newSvc(t)
 	ctx := testutil.Ctx(t)

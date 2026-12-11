@@ -254,6 +254,39 @@ type Order struct {
 
 	SubChannelID int64 `db:"sub_channel_id" json:"sub_channel_id"` // 下单时选中的子通道，0 = 未使用（0003 迁移追加）
 	Province     int16 `db:"province" json:"province"`             // 买家 IP 所在省份（GB/T 2260 两位代码，0 = 未知；0009 迁移追加）
+
+	// UpstreamNo 是发给上游通道的商户订单号（0014 迁移追加）：下单时按系统配置「上游订单号前缀」定为 前缀 + TradeNo，
+	// 之后不再变化；空串表示沿用 TradeNo（升级前的订单、未设置前缀时下的订单）。读取一律经 UpstreamTradeNo。
+	UpstreamNo string `db:"upstream_no" json:"upstream_no"`
+}
+
+// UpstreamTradeNo 返回这笔订单在上游通道那边的商户订单号（out_trade_no）：下单、查单、关单、退款、分账都用它，
+// 上游通知 / 查单结果里的商户订单号也必须与它一致。商户接口、商户回调与买家页面仍然只使用 TradeNo。
+func (o *Order) UpstreamTradeNo() string {
+	if o.UpstreamNo != "" {
+		return o.UpstreamNo
+	}
+	return o.TradeNo
+}
+
+// MaxUpstreamPrefixLen 是「上游订单号前缀」的最大长度：前缀 + 19 位平台订单号不超过 27 位，
+// 低于各上游对商户订单号的长度限制（微信 32、支付宝 64）。
+const MaxUpstreamPrefixLen = 8
+
+// ValidUpstreamPrefix 判断上游订单号前缀是否合法：字母开头，只含字母与数字，1 到 MaxUpstreamPrefixLen 位。
+// 字母开头保证带前缀的单号不会与纯数字的平台订单号（以及其它易支付系统的订单号）相同。
+func ValidUpstreamPrefix(p string) bool {
+	if len(p) == 0 || len(p) > MaxUpstreamPrefixLen {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !letter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // IsClosed 订单是否已关闭（未支付且 closed_at 非空）。

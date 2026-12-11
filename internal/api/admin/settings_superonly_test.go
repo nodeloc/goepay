@@ -20,6 +20,7 @@ func TestSettingsSuperOnly(t *testing.T) {
 		sysconf.KeySMSProvider, sysconf.KeySMSKeyID,
 		sysconf.KeyOAuthWechatAccountID, sysconf.KeyOAuthAlipayAppID, sysconf.KeyOAuthAlipayPublicKey, sysconf.KeyOAuthAlipayGateway,
 		sysconf.KeyNoticeTelegramBase,
+		sysconf.KeyUpstreamTradeNoPrefix,
 	}
 	for _, k := range keys {
 		if d, ok := sysconf.Lookup(k); !ok || !d.SuperOnly {
@@ -35,6 +36,8 @@ func TestSettingsSuperOnly(t *testing.T) {
 		sysconf.KeyOAuthAlipayGateway:   "https://gw.attacker.example.com/gateway.do",
 		sysconf.KeyOAuthAlipayPublicKey: "MIIB-attacker",
 		sysconf.KeyNoticeTelegramBase:   "https://tg.attacker.example.com",
+		// 上游订单号前缀决定平台订单在上游的命名空间，改它相当于改所有通道的下单参数
+		sysconf.KeyUpstreamTradeNoPrefix: "EVIL",
 	}
 	for k, v := range evil {
 		conf.put("/settings", map[string]any{"values": map[string]any{k: v}}).fail(http.StatusForbidden, 0)
@@ -43,7 +46,15 @@ func TestSettingsSuperOnly(t *testing.T) {
 	if e.a.Conf.GetString(e.ctx, sysconf.KeySMTPHost) != "" || e.a.Conf.GetString(e.ctx, sysconf.KeyNoticeTelegramBase) != "" {
 		t.Fatal("被拒绝的修改不应生效")
 	}
-	// 超管可以改
+	if e.a.Conf.GetString(e.ctx, sysconf.KeyUpstreamTradeNoPrefix) != "" {
+		t.Fatal("被拒绝的修改不应生效")
+	}
+	// 超管可以改；格式不对的前缀被拒绝
+	c.put("/settings", map[string]any{"values": map[string]any{sysconf.KeyUpstreamTradeNoPrefix: "9x"}}).fail(http.StatusBadRequest, 0)
+	c.put("/settings", map[string]any{"values": map[string]any{sysconf.KeyUpstreamTradeNoPrefix: "GP"}}).ok()
+	if e.a.Conf.GetString(e.ctx, sysconf.KeyUpstreamTradeNoPrefix) != "GP" {
+		t.Fatal("超管应能设置上游订单号前缀")
+	}
 	c.put("/settings", map[string]any{"values": map[string]any{sysconf.KeySMTPHost: "smtp.example.com"}}).ok()
 	if e.a.Conf.GetString(e.ctx, sysconf.KeySMTPHost) != "smtp.example.com" {
 		t.Fatal("超管应能修改")

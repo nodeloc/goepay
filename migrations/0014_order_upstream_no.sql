@@ -1,0 +1,13 @@
+-- 0014：订单发给上游通道的「商户订单号」（orders.upstream_no）。
+--
+-- 平台订单号（trade_no）的格式与其它易支付系统相同（yyyyMMddHHmmss + 5 位数字）。同一个上游商户号 / 应用
+-- 若还被另一套系统使用，两边的订单号就在同一个命名空间里：对方系统里一笔已付款的订单，可能恰好与本平台
+-- 一笔从未提交给上游的订单同号，本平台主动查单时会把它当成自己的订单入账。
+--
+-- 设置了系统配置「上游订单号前缀」（upstream_trade_no_prefix）后，下单时把 前缀 + trade_no 记在这一列，
+-- 之后该订单发给上游的商户订单号（下单、查单、关单、退款、分账、通知核对）都用它；修改或清空前缀不影响已有订单。
+-- 空串表示沿用 trade_no：升级前的订单、未设置前缀时下的订单都是这样。
+--
+-- 带常量默认值的 ADD COLUMN 只改系统表、不重写数据（PostgreSQL 11+），大表上也是瞬间完成。
+-- 不建索引：按上游订单号反查订单时，由代码枚举「去掉前缀后的 trade_no」走主键（见 store.OrderGetByUpstreamNo）。
+ALTER TABLE orders ADD COLUMN upstream_no TEXT NOT NULL DEFAULT '';

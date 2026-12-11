@@ -47,6 +47,9 @@ type Def struct {
 	SuperOnly bool   `json:"super_only,omitempty"`
 	Min       *int64 `json:"min,omitempty"` // TypeInt 的下限
 	Max       *int64 `json:"max,omitempty"` // TypeInt 的上限
+
+	// Check 可选（追加字段）：类型校验通过之后对非空值再做的格式校验；返回的错误消息会直接展示给管理员。
+	Check func(v string) error `json:"-"`
 }
 
 var (
@@ -103,6 +106,11 @@ func normalize(d Def, v string) (string, error) {
 	}
 	if v == "" {
 		return "", nil // 空值 = 未设置，读取时回落默认值
+	}
+	if d.Check != nil {
+		if err := d.Check(v); err != nil {
+			return "", err
+		}
 	}
 	switch d.Type {
 	case TypeInt:

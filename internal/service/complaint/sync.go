@@ -182,9 +182,10 @@ func (s *Service) save(ctx context.Context, channelID int64, in *channel.Complai
 	return store.ComplaintUpsert(ctx, s.d.Pool, c)
 }
 
-// findOrder 按上游给出的订单号找平台订单：先按平台订单号，再按上游交易号；必须是同一通道的订单。找不到返回 (nil, nil)。
+// findOrder 按上游给出的订单号找平台订单：先按订单在上游的商户订单号（设置了「上游订单号前缀」时带前缀，
+// 未设置时就是平台订单号），再按上游交易号；必须是同一通道的订单。找不到返回 (nil, nil)。
 func (s *Service) findOrder(ctx context.Context, channelID int64, no string) (*model.Order, error) {
-	o, err := store.OrderGet(ctx, s.d.Pool, no)
+	o, err := store.OrderGetByUpstreamNo(ctx, s.d.Pool, no)
 	if errors.Is(err, store.ErrNotFound) {
 		o, err = store.OrderGetByAPITradeNo(ctx, s.d.Pool, no)
 	}

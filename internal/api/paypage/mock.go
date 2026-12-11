@@ -44,13 +44,16 @@ func (h *Handler) mockOrder(w http.ResponseWriter, r *http.Request) (*model.Orde
 
 // mockEntry 处理 mock 插件生成的不带令牌的地址（二维码内容、跳转地址）：确认是 mock 通道的订单后补上令牌。
 // 这等于把 mock 订单的页面令牌交给了任何知道订单号的人——只对测试通道的订单成立，可以接受。
+//
+// 地址里的单号是 mock「上游」收到的商户订单号，即订单的上游订单号（设置了「上游订单号前缀」时带前缀），
+// 所以按上游订单号反查；之后的页面地址用的是平台订单号。
 func (h *Handler) mockEntry(w http.ResponseWriter, r *http.Request) {
-	tradeNo := chi.URLParam(r, "trade_no")
-	if !tradeNoRe.MatchString(tradeNo) {
+	upNo := chi.URLParam(r, "trade_no")
+	if !tradeNoRe.MatchString(upNo) {
 		h.gone(w, r)
 		return
 	}
-	o, err := store.OrderGet(r.Context(), h.a.Pool, tradeNo)
+	o, err := store.OrderGetByUpstreamNo(r.Context(), h.a.Pool, upNo)
 	if errors.Is(err, store.ErrNotFound) {
 		h.gone(w, r)
 		return
@@ -64,7 +67,7 @@ func (h *Handler) mockEntry(w http.ResponseWriter, r *http.Request) {
 		h.gone(w, r)
 		return
 	}
-	http.Redirect(w, r, h.pagePath(trade.PageMock, tradeNo), http.StatusFound)
+	http.Redirect(w, r, h.pagePath(trade.PageMock, o.TradeNo), http.StatusFound)
 }
 
 // mockPage 展示模拟收银页。
@@ -105,7 +108,9 @@ func (h *Handler) mockPay(w http.ResponseWriter, r *http.Request) {
 			h.message(w, r, http.StatusUnprocessableEntity, "error", "无法模拟支付", "测试通道尚未配置通知签名密钥，请在后台的通道设置中填写。")
 			return
 		}
-		form := mock.SignNotify(secret, o.TradeNo, o.PayAmount, "MOCK"+o.TradeNo, "mock_buyer")
+		// 模拟的上游只认识下单时收到的商户订单号（订单的上游订单号）
+		upNo := o.UpstreamTradeNo()
+		form := mock.SignNotify(secret, upNo, o.PayAmount, "MOCK"+upNo, "mock_buyer")
 		ack := h.trade.HandleUpstreamNotify(ctx, trade.UpstreamNotify{
 			TradeNo: o.TradeNo, Method: http.MethodPost, Form: form, Body: []byte(form.Encode()),
 			Header:   http.Header{"Content-Type": {"application/x-www-form-urlencoded"}},
