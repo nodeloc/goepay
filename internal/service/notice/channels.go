@@ -197,7 +197,7 @@ type Message struct {
 	Event      string            // 事件种类
 	EventTitle string            // 事件名称
 	Title      string            // 标题
-	Content    string            // 正文（纯文本）
+	Content    string            // 正文（纯文本；钉钉 / 企业微信为已转义变量的 Markdown，见 renderMarkdown）
 	MerchantID int64             // 接收方：0 = 平台
 	DeliveryID int64             // 投递记录 ID（Webhook 的幂等标识；测试发送为 0）
 	Data       map[string]string // 结构化数据（Webhook 用）
@@ -244,8 +244,9 @@ func (s *Service) deliver(ctx context.Context, kind string, c ReceiverConfig, ms
 		}
 		return nil
 	case model.NoticeWecom:
+		// 标题与正文已按 Markdown 渲染（变量已转义，见 renderMarkdown），这里不再转义
 		body := map[string]any{"msgtype": "markdown", "markdown": map[string]any{
-			"content": "**" + mdEscape(msg.Title) + "**\n" + clip(msg.Content, 3500)}}
+			"content": "**" + msg.Title + "**\n" + clip(msg.Content, 3500)}}
 		return s.postRobot(ctx, strings.TrimRight(ep.Wecom, "/")+"/cgi-bin/webhook/send?key="+url.QueryEscape(c.Key), body, "企业微信")
 	case model.NoticeDingtalk:
 		u := strings.TrimRight(ep.Dingtalk, "/") + "/robot/send?access_token=" + url.QueryEscape(c.Key)
@@ -254,7 +255,7 @@ func (s *Service) deliver(ctx context.Context, kind string, c ReceiverConfig, ms
 			u += "&timestamp=" + ts + "&sign=" + url.QueryEscape(sign)
 		}
 		body := map[string]any{"msgtype": "markdown", "markdown": map[string]any{
-			"title": clip(msg.Title, 60), "text": "### " + mdEscape(msg.Title) + "\n\n" + strings.ReplaceAll(clip(msg.Content, 3500), "\n", "  \n")}}
+			"title": clip(msg.Title, 60), "text": "### " + msg.Title + "\n\n" + strings.ReplaceAll(clip(msg.Content, 3500), "\n", "  \n")}}
 		return s.postRobot(ctx, u, body, "钉钉")
 	case model.NoticeTelegram:
 		u := strings.TrimRight(ep.Telegram, "/") + "/bot" + c.Token + "/sendMessage"
@@ -411,10 +412,6 @@ func dingtalkSign(secretKey string, at time.Time) (ts, sign string) {
 	mac := hmac.New(sha256.New, []byte(secretKey))
 	mac.Write([]byte(ts + "\n" + secretKey))
 	return ts, base64.StdEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func mdEscape(s string) string {
-	return strings.NewReplacer("*", "\\*", "_", "\\_", "`", "\\`").Replace(s)
 }
 
 // clip 按字符截断。

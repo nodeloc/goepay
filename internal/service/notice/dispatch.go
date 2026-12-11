@@ -114,8 +114,10 @@ func (s *Service) dispatchOne(ctx context.Context, tx pgx.Tx, ev *model.NoticeEv
 	}
 	s.commonVarsInto(ctx, vars, def, mid, ev.CreatedAt)
 	allowed := allowedVars(def)
-	title, content := tc.of(def)
-	title, content = render(title, allowed, vars), render(content, allowed, vars)
+	tplTitle, tplContent := tc.of(def)
+	title, content := render(tplTitle, allowed, vars), render(tplContent, allowed, vars)
+	// 钉钉 / 企业微信按 Markdown 发送：变量取值先转义，防止借商品名称等可控内容注入链接、标题
+	mdTitle, mdContent := renderMarkdown(tplTitle, allowed, vars), renderMarkdown(tplContent, allowed, vars)
 	data := map[string]string{}
 	for k := range allowed {
 		if v, ok := vars[k]; ok {
@@ -145,6 +147,9 @@ func (s *Service) dispatchOne(ctx context.Context, tx pgx.Tx, ev *model.NoticeEv
 		d := &model.NoticeDelivery{
 			EventID: ev.ID, Event: ev.Event, MerchantID: ev.MerchantID, ReceiverID: r.ID, Kind: r.Kind,
 			Title: title, Content: content, Payload: payload, NextAt: s.now(),
+		}
+		if markdownKind(r.Kind) {
+			d.Title, d.Content = mdTitle, mdContent
 		}
 		ok, err := store.NoticeDeliveryInsert(ctx, tx, d)
 		if err != nil {
