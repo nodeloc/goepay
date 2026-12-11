@@ -27,7 +27,8 @@
 | `/mapi.php` 返回 | `payurl`、`qrcode`、`urlscheme` 三者只返回一个；`device=jump` 只返回 `payurl` |
 | `/api.php` | `pid` + 商户密钥直接鉴权；`act=query` 字段为 `orders` / `orders_today` / `orders_lastday`（与易支付程序的实际输出一致）；没有结算记录时 `act=settle` 返回 `code=-1` |
 | 只收 POST 的接口 | 用 GET 访问 V2 接口返回 `{"code":-4,"msg":"未传入任何参数"}`；`/api/*` 下不存在的路径返回 `{"code":-4,"msg":"No Route"}` |
-| 支付结果通知 | GET 请求商户的 `notify_url`，参数拼在地址后；V1 字段为 `pid, trade_no, out_trade_no, type, name, money, trade_status, param, sign, sign_type`，V2 另有 `api_trade_no, buyer, addtime, endtime, timestamp`；`trade_status` 固定为 `TRADE_SUCCESS` |
+| 支付结果通知 | GET 请求商户的 `notify_url`，参数拼在地址后；V1 字段为 `pid, trade_no, out_trade_no, type, name, money, trade_status, param, sign, sign_type`，V2 另有 `api_trade_no, buyer, addtime, endtime, timestamp`；`trade_status` 固定为 `TRADE_SUCCESS`（订单之后被退款也一样，见 2.19） |
+| 商户直清通道的手续费 | 订单走「商户直清」通道（货款直接进商户自己的收款账户，平台从商户余额扣手续费）时，商户余额不足以支付这笔订单的手续费就拒绝下单：`{"code":-1,"msg":"当前商户余额不足，无法完成支付，请商户登录用户中心充值余额"}`（判定规则与文案同易支付）。下单接口与收银台选择支付方式时都会检查 |
 | 通知重试 | 立即、1 分钟、9 分钟、40 分钟、1 小时，共 5 次（平台可调低次数）；之后可在后台或商户中心手动重发 |
 | 同步跳转 | 买家付款后带着与异步通知相同的参数跳回 `return_url` |
 
@@ -49,6 +50,7 @@
 - 与易支付文档对 V2 通知的字段描述一致；这里单独列出，是因为在 V1 / V2 之间切换签名方式的商户最容易在这里出错。
 - **你需要做什么**：验签时把收到的**全部**参数交给签名函数，不要按固定的字段白名单取值——平台今后可能增加字段。
   另外，`notify_url` 不要自带查询参数（`?a=b`）：这些参数不在签名范围内，带着它们验签会失败；需要透传数据请用 `param`。这一点两边相同。
+  （查询参数恰好与接口参数同名时，下单请求本身会被拒绝，见 2.15。）
 - 依据：`internal/service/trade/notify.go`；网关测试 `TestVerifyErrors`（V1 接口用 RSA 签名时订单回调走 V2，反之亦然）。
 
 ### 2.3 金额最多两位小数，多了直接拒绝
@@ -140,12 +142,14 @@
     （覆盖整个 ±300 秒时间窗）**只执行一次**：同一签名再次到达时不再执行业务，而是原样返回第一次的响应（响应头带 `X-GoePay-Replayed: 1`）。
     第一次仍在处理中时返回 `{"code":-1,"msg":"请求正在处理中，请稍后重试"}`；第一次因平台内部错误（系统繁忙）失败时不缓存，可以重试。
     同一签名被用在另一个接口上返回 `code=-3`「签名已被使用（重复的请求），请更新 timestamp 后重新签名」。查询类接口不受影响。
+    「同一份签名」按**签名覆盖的内容**（商户号 + 待签名串）识别，而不是按 `sign` 字段的原文：把 MD5 签名改成大写、
+    给 RSA 签名的 Base64 加上换行或空白、换一种 `sign_type` 的写法，得到的仍是同一次请求。
   - V2 退款 `/api/pay/refund` **必须带 `out_refund_no`**，V2 代付 `/api/transfer/submit` **必须带 `out_biz_no`**（缺少返回 `code=-1`
     「商户退款单号(out_refund_no)不能为空」/「商户代付单号(out_biz_no)不能为空」）：签名缓存过期后的重试由这两个幂等键保证不会重复退款 / 付款。
 - **你需要做什么**：V2 请求一律带上当前的 `timestamp`；退款、代付带上商户单号。网络超时后可以直接原样重发同一份已签名的请求（在时间窗内会拿到首次的结果），
   也可以重新签名后用同一个商户单号重试。官方 SDK 每次调用都会带 `timestamp` 并重新签名。
 - 依据：`internal/api/gateway/verify.go`（`verify`、`onceBegin`、`onceFinish`）、`internal/api/gateway/v2.go`（`v2Refund`、`v2TransferSubmit`）；
-  网关测试 `TestV2WriteReplayReturnsFirstResponse`、`TestV2RequiresTimestampForMD5`、`TestV2RefundAndTransferRequireMerchantNo`。
+  网关测试 `TestV2WriteReplayReturnsFirstResponse`、`TestV2ReplayIgnoresSignatureEncoding`、`TestV2RequiresTimestampForMD5`、`TestV2RefundAndTransferRequireMerchantNo`。
 
 ### 2.12.1 V1 接口的已知风险（保持易支付兼容，未收紧）
 
@@ -154,6 +158,7 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
 - 使用 MD5 签名时**不要求 `timestamp`**，也没有签名防重放：截获的一份已签名请求可以被重复提交。下单有商户订单号去重，影响有限；
   `/api.php?act=refund` 没有商户退款单号，重放可能造成重复退款请求（金额受订单可退余额限制）。
 - `/api.php` 的查询 / 退款以明文密钥鉴权，密钥会随每次请求传输。
+- V1 通知（MD5）的待签名串不转义，存在参数被重新切分的歧义，见 2.15。
 - **建议**：新接入或能改代码的商户尽量改用 V2 接口与 RSA 签名，退款使用 `/api/pay/refund` + `out_refund_no`；只用 V1 的商户务必全程 HTTPS，
   并在不需要时关闭商户的「API 退款」开关。平台可把商户设置为「仅 RSA」，此时 MD5 与 `/api.php` 一律拒绝。
 
@@ -167,12 +172,88 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
 - **主动查单不再只看状态**：上游查单响应缺少金额、金额与订单金额不一致、或订单号不一致时不入账（报错，等待上游通知或人工处理）。
 - 依据：`internal/channel/epay`（`loadConfig`、`sanitizeValue`、`parse`、`query.go`）；测试 `TestNotifyRejectsResplitSignature`、`TestSubmitSanitizesName`、`TestAPIURLRequiresHTTPS`。
 
+### 2.14 V2 的退款与代付接口只接受 RSA 签名
+
+- **易支付**：V2 接口同时接受 MD5 与 RSA 签名（`sign_type` 缺省按 MD5），退款、代付也不例外；只有个别接口强制 RSA（返回「该接口只能使用RSA签名类型」）。
+- **GoePay**：`/api/pay/refund`、`/api/transfer/submit`、`/api/transfer/query`、`/api/transfer/balance` 这四个资金接口**默认只接受 RSA 签名**，
+  用 `sign_type=MD5` 调用返回 `{"code":-3,"msg":"该接口只能使用RSA签名类型"}`。其它 V2 接口（下单、查询、关单、商户信息、订单列表）照旧接受 MD5。
+  原因：MD5 密钥是一个到处配置的对称密钥——V1 下单、通知验签、`/api.php` 明文鉴权用的都是它，常被写进建站程序、插件和发卡系统的配置里；
+  只凭它就能把商户余额代付出去或发起退款，泄露的代价过大。RSA 私钥只留在商户自己的服务器上，平台只保存公钥。
+- 平台确有只会 MD5 的存量对接时，超级管理员可以在后台「风控设置」打开「V2 退款 / 代付接口允许 MD5 签名」（`api_v2_funds_allow_md5`，默认关闭），恢复易支付的行为。
+  V1 的 `/api.php?act=refund`（明文密钥）不受这个开关影响，由商户的「API 退款」开关与「仅 RSA」设置控制（见 2.12.1）。
+- **你需要做什么**：调用 V2 退款 / 代付接口的商户，在商户中心「API 接入」里登记 RSA 公钥，改用 RSA 签名（官方 SDK 的 V2 客户端默认就是 RSA）。
+- 依据：`internal/api/gateway/verify.go`（`verify` 的 `forceRSA`、`fundsForceRSA`）、`internal/api/gateway/gateway.go`（路由）；网关测试 `TestV2FundsEndpointsRequireRSA`。
+  易支付一侧依据公开发行版的 `ApiHelper::api_verify`（`$forceRsa` 分支）。
+
+### 2.15 下单参数的值里不能出现「&参数名=」；V1 通知签名的局限
+
+- **背景**：待签名串是把参数按名排序后以 `k=v` 用 `&` 连接，**值不做任何转义**。于是「某个值里带着 `&out_trade_no=A`」与「多出一个 `out_trade_no=A` 参数」
+  得到的是同一个串、同一个签名。买家只要能影响下单请求里某一个参与签名的值（商品名、`param`，或浏览器里能看到的 `/submit.php` 地址），
+  就可以在不知道密钥的情况下把参数重新切分成另一组——例如换掉 `out_trade_no` 或 `notify_url`——而签名照样通过。这是协议本身的性质，易支付同样存在。
+- **GoePay**：四个下单入口（`/submit.php`、`/mapi.php`、`/api/pay/submit`、`/api/pay/create`）拒绝以下请求，返回 `code=-1`（页面跳转接口为提示页）：
+  - 任何参数的**值**里出现 `&<接口参数名>=`（如 `&out_trade_no=`、`&money=`、`&notify_url=`、`&param=`、`&trade_status=`）：
+    「参数(name)的值中含有「&out_trade_no=」，与接口参数同名会造成签名歧义，请去掉或更换该字段名」；
+  - 任何参数**名**里带 `&` 或 `=`：「参数名不能包含 & 或 =」。
+
+  名单是下单请求与支付结果通知里参与签名的参数名：`pid, type, out_trade_no, notify_url, return_url, name, money, param, clientip, device, timestamp, method, auth_code, sub_openid, sub_appid, is_applet, fee_mode, trade_no, trade_status, api_trade_no, buyer, addtime, endtime`。
+  普通的 `&`、`=` 不受影响：`name=A&B 套餐`、`param=uid=1&sku=2`、`return_url=https://shop.example/back?a=b&c=d` 都可以；
+  `sign`、`sign_type` 不参与签名，回调地址里自带 `&sign=` 也不受影响。只有查询参数恰好与接口参数同名（如回调地址里的 `&type=1`、`&name=x`）才会被拒绝。
+- **这项检查的边界**：它保证订单号、金额、回调地址等接口参数不能被换成「串里另一处」的内容。值仍可能在原位置被截短或加长——
+  例如商户签名的 `notify_url=https://shop.example/n?a=1&o=2` 可以被改写成 `notify_url=https://shop.example/n?a=1` 外加一个平台不读取的参数 `o=2`
+  （要求 `o` 不是接口参数，且按参数名排序恰好落在 `notify_url` 与下一个参数之间）。这只是在相邻字段之间挪动商户自己签过的文本，
+  换不出新的订单号、金额或地址；要彻底消除只能拒绝一切未知参数，会破坏与易支付商户代码的兼容。
+- **仍然存在的局限（V1 通知）**：平台发给商户的 V1 通知（MD5）用同样的规则签名。经过上面的检查，由 GoePay 受理的订单其 `name`、`param` 里不会再有
+  `&<通知字段名>=`，一条真实通知无法被重新切分成另一笔订单的通知；但规则本身没有变——只按字段白名单取值、或者自己再拼接参数验签的商户代码仍可能被绕过，
+  协议也无法阻止值里的其它 `&`。V2 通知（RSA）带 `timestamp`、由平台私钥签名，但待签名串的拼接规则相同。
+- **你需要做什么**：
+  - 透传数据（`param`）和回调地址里不要使用与接口参数同名的字段；需要结构化数据时用 JSON 或 Base64 编码后再放进 `param`；
+  - 验签通过之后，**以自己系统里该 `out_trade_no` 的订单为准核对 `money`**（以及 `pid`、`trade_status`），不要只信任通知里带回的字段；
+  - 能改代码的商户改用 V2（RSA）下单：此时通知由平台私钥签名，商户密钥不参与，伪造与重放都更难；配合上一条核对金额。
+- 依据：`internal/api/gateway/resplit.go`（`resplitRisk`）、`internal/api/gateway/v1.go`（`parseOrderParams`）；网关测试 `TestOrderParamsRejectResplit`
+  （构造了一份签名相同、参数被重新切分的请求）。对接上游易支付通道时的同类处理见 2.13。
+
+### 2.16 冻结中的订单不能通过商户接口退款
+
+- **易支付**：已冻结的订单（`status=3`）也可以发起退款，此时不扣商户余额（冻结时已经扣回）。
+- **GoePay**：订单被平台冻结期间，商户接口（V1 `/api.php?act=refund`、V2 `/api/pay/refund`）与商户中心发起的退款一律拒绝：
+  `{"code":-1,"msg":"订单已被平台冻结，暂不能退款，请联系平台处理"}`。冻结订单的退款不扣商户余额、也不检查余额，放开给商户等于让平台垫付；
+  冻结通常意味着订单有争议，是否退款由平台在管理后台决定（后台退款不受影响）。订单解冻后商户接口恢复可用。
+- **你需要做什么**：退款返回这条提示时不要重试，联系平台处理。
+- 依据：`internal/service/trade/refund.go`（`refundableStatus`）；测试 `TestFrozenOrderRefundRejectedOnMerchantAPI`、`TestRefundFrozenOrderIsPlatformOnly`、`TestRefundFrozenOrderByAdmin`。
+
+### 2.17 商户发起的代付受结算开关与门禁约束
+
+- **GoePay**：商户通过 `/api/transfer/submit` 或商户中心发起的代付，除了平台与商户的代付开关，还要求商户的**结算开关是打开的**，
+  并且没有被系统门禁（平台启用「未实名 / 保证金未缴足时关闭结算与代付」时）限制——代付与结算一样是把余额转出本商户。
+  结算被关闭时返回 `code=-1`「该商户的结算功能已关闭，暂不能转出资金」；门禁命中时提示完成实名认证或缴足保证金。每次发起都实时判断。
+- **易支付**：代付只检查代付权限与余额（未验证所有版本）。
+- **你需要做什么**：一般无需调整；代付返回上述提示时，登录商户中心查看结算状态、实名与保证金。
+- 依据：`internal/service/payout/transfer.go`（`checkOutflow`）、`internal/service/growth/gate.go`（`CheckOutflow`）；测试 `TestMerchantTransferRespectsSettleGate`。
+
+### 2.18 「商户已被封禁」在验签通过之后才提示
+
+- **GoePay**：被封禁的商户调用接口时，只有签名（或 `/api.php` 的密钥）正确才会得到 `{"code":-1,"msg":"商户已被封禁"}`；
+  签名不对时得到的是与正常商户完全相同的签名错误。封禁与否不是公开信息，不应该让任何人凭商户号探测出来。
+  （「商户不存在」沿用易支付的行为，仍在验签之前返回。）
+- **你需要做什么**：无。错误码与文案没有变化，只是检查顺序不同。
+- 依据：`internal/api/gateway/verify.go`（`verify`、`checkKey`）；网关测试 `TestBannedMerchantNotEnumerable`。
+
+### 2.19 已退款订单的通知仍是 `TRADE_SUCCESS`
+
+- **两边相同**：支付结果通知与同步跳转的 `trade_status` 固定为 `TRADE_SUCCESS`，表示「这笔订单支付成功过」，不反映之后的退款。
+  订单被部分或全额退款之后重发的通知（后台 / 商户中心手动重发、自动重试）内容与第一次完全一样；易支付的 `creat_callback` 同样写死 `TRADE_SUCCESS`。
+- **不同之处**：易支付在订单已退款（`status=2`）后，买家再打开支付页会被带到平台的错误页而不是商户的 `return_url`；
+  GoePay 仍会带着签名参数跳回 `return_url`（参数与付款当时的跳转完全相同，不包含新的信息）。
+- **你需要做什么**：通知与同步跳转只用来确认「已支付」，并做好幂等（同一 `trade_no` 只发货一次）；需要订单当前状态（是否已退款、已退金额）时调用订单查询接口，
+  看 `status`（2 为已退款，含部分退款）与 `refundmoney`。
+- 依据：`internal/service/trade/notify.go`（`NotifyParams`）；易支付一侧依据公开发行版的 `creat_callback` 与 `getshop.php`。
+
 ## 3. GoePay 额外支持或更严格的地方（一般无需调整）
 
 | 项目 | 说明 |
 | --- | --- |
 | JSON 请求体 | 除表单外，接口也接受 `Content-Type: application/json` 的 JSON 对象（数字按原文、布尔转 `1` / `0`，嵌套对象与数组忽略） |
-| 签名算法与接口路径解耦 | V1 接口接受 `sign_type=RSA`（带 `timestamp`）的请求；V2 接口接受 `sign_type=MD5` 的请求。商户设置为「仅 RSA」时一律拒绝 MD5，也不能使用 `/api.php` |
+| 签名算法与接口路径解耦 | V1 接口接受 `sign_type=RSA`（带 `timestamp`）的请求；V2 接口接受 `sign_type=MD5` 的请求（退款与代付接口除外，默认只接受 RSA，见 2.14）。商户设置为「仅 RSA」时一律拒绝 MD5，也不能使用 `/api.php` |
 | MD5 签名大小写 | 请求里的 MD5 签名大小写都接受；平台发出的签名始终是小写 |
 | 时间戳 | RSA 签名的请求、以及 V2 接口的全部请求（含 MD5 签名）必须带 `timestamp`，与服务器时间相差不超过 300 秒（易支付一侧未验证；见 2.12） |
 | 回调地址校验 | `notify_url`、`return_url` 必须是 `http://` 或 `https://` 开头的地址，否则下单失败 |
@@ -201,6 +282,9 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
 - [ ] 通知地址可以从公网访问，不是内网地址（2.9）。
 - [ ] HTTP 客户端能处理 429 并按 `Retry-After` 重试（2.4）。
 - [ ] V2 请求都带 `timestamp`（MD5 签名也要）；V2 退款带 `out_refund_no`、代付带 `out_biz_no`（2.12）。
+- [ ] V2 退款、代付接口使用 RSA 签名，已在商户中心登记公钥（2.14）。
+- [ ] `name`、`param`、回调地址里没有 `&out_trade_no=`、`&money=`、`&type=` 这类与接口参数同名的片段；验签后以自己系统里的订单核对金额（2.15）。
+- [ ] 通知与同步跳转只用来确认「已支付」；是否已退款以订单查询为准（2.19）。
 
 官方 SDK（仓库 `sdk/` 目录，Go / PHP / Python / Node.js）已经按上述规则实现：金额只接受两位小数以内的字符串、验签使用全部参数、通知处理示例只输出 `success`、429 作为接口错误抛出并带重试秒数。
 

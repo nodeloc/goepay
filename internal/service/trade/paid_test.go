@@ -180,17 +180,30 @@ func TestMarkPaidDirectChannelChargesFee(t *testing.T) {
 	e := newEnv(t, func(c *model.Channel) {
 		c.Mode, c.RateBP = model.ChannelModeDirect, 9900 // 商户直清，平台服务费 1%
 	})
-	o := e.paid(10000)
+	e.give(100) // 下单时余额要够付服务费（见 checkDirectBalance）
+	// 两笔订单都在余额够付时下单（选路时的检查不预占余额），随后先后付款
+	o, o2 := e.order(10000), e.order(10000)
+	o, err := e.a.Trade.MarkPaid(e.ctx, o.TradeNo, paidInfo(o.PayAmount))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if o.ChannelMode != model.ChannelModeDirect || o.MerchantAmount != 9900 {
 		t.Fatalf("订单计费不正确：%+v", o)
 	}
-	// 货款不进余额，只扣 1.00 服务费（余额不足时扣成负数）
-	if got := e.balance(); got != -100 {
-		t.Fatalf("直清订单应只扣服务费，余额应为 -1.00，得到 %s", got)
+	// 货款不进余额，只扣 1.00 服务费
+	if got := e.balance(); got != 0 {
+		t.Fatalf("直清订单应只扣服务费，余额应为 0.00，得到 %s", got)
 	}
 	rs := e.records(o.TradeNo)
 	if len(rs) != 1 || rs[0].BizType != model.BalOrderFee || rs[0].Direction != model.DirExpense || rs[0].Amount != 100 {
 		t.Fatalf("应有一条服务费支出流水：%+v", rs)
+	}
+	// 第二笔付款时余额已经不够：货款已经到了商户手里，服务费照记，余额扣成负数
+	if _, err := e.a.Trade.MarkPaid(e.ctx, o2.TradeNo, paidInfo(o2.PayAmount)); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.balance(); got != -100 {
+		t.Fatalf("在途订单付款后余额应为 -1.00，得到 %s", got)
 	}
 	e.verifyLedger()
 }

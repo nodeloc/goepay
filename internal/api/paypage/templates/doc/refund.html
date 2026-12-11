@@ -13,8 +13,9 @@
 商户退款单号|out_refund_no|否|String|R20260101120000001|建议传入：同一个退款单号重复请求只会退一次
 时间戳|timestamp|是|String|1767240000|
 签名|sign|是|String||
-签名类型|sign_type|是|String|RSA|
+签名类型|sign_type|是|String|RSA|本接口只接受 ^RSA^
 `}}
+<p class="note">退款接口<strong>只接受 RSA 签名</strong>：用 <code>sign_type=MD5</code> 调用会返回 <code>code=-3</code>「该接口只能使用RSA签名类型」。请先在商户中心登记 RSA 公钥。（平台管理员可以为存量对接放开 MD5，默认关闭。）</p>
 
 <h2 id="response">返回参数</h2>
 {{table "字段|变量名|类型|示例|说明" `
@@ -37,5 +38,6 @@
   <li><strong>余额。</strong>款项已经进入商户余额的订单，退款时会从余额中扣回，余额不足时退款被拒绝。扣减的金额见 <code>reducemoney</code>。</li>
   <li><strong>到账时间。</strong>多数情况下退款立即完成；上游需要处理时间时，退款单会保持「处理中」，可以用<a href="/doc/refundquery">退款查询</a>确认最终结果。</li>
   <li><strong>通道限制。</strong>个别上游只支持全额退款，部分退款会返回错误。</li>
+  <li><strong>冻结中的订单。</strong>订单被平台冻结期间不能通过接口退款，返回「订单已被平台冻结，暂不能退款，请联系平台处理」；请联系平台，不要重试。</li>
 </ul>
 {{end}}

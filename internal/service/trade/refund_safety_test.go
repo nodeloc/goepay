@@ -3,6 +3,7 @@ package trade_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/nodeloc/goepay/internal/channel/chutil"
 	"github.com/nodeloc/goepay/internal/channel/mock"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/service/ledger"
 	"github.com/nodeloc/goepay/internal/service/trade"
 	"github.com/nodeloc/goepay/internal/store"
 )
@@ -248,7 +250,7 @@ func TestRefundAfterUnfreezeDeductsMerchantAmountOnce(t *testing.T) {
 	if err := e.a.Trade.Freeze(e.ctx, o.TradeNo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.refund(o.TradeNo, 5000, ""); err != nil {
+	if _, err := e.refund(o.TradeNo, 5000, "", byAdmin); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.a.Trade.Unfreeze(e.ctx, o.TradeNo); err != nil {
@@ -278,6 +280,62 @@ func TestRefundAfterUnfreezeDeductsMerchantAmountOnce(t *testing.T) {
 	b, _ := e.refund(o2.TradeNo, 0, "")
 	if a.DeductAmount != 6000 || b.DeductAmount != 3700 || e.balance() != 0 {
 		t.Fatalf("冻结又解冻（无退款）：扣 %s + %s，余额 %s", a.DeductAmount, b.DeductAmount, e.balance())
+	}
+	e.verifyLedger()
+}
+
+// 回归（安全审查 B1）：冻结中的订单只有平台（管理后台 / 系统）可以退款。冻结期间的退款不扣商户余额、也不检查余额，
+// 修复前商户用接口（来源 API）或商户中心（来源 商户后台）就能对冻结订单发起退款，由平台垫付。
+func TestRefundFrozenOrderIsPlatformOnly(t *testing.T) {
+	e := newEnv(t, func(c *model.Channel) { c.RateBP = 9800 })
+	o := e.paid(10000)
+	// 商户把这笔收入提走之后订单被冻结：余额被扣成负数
+	if _, err := e.a.Ledger.ChangeAuto(e.ctx, ledger.ChangeInput{
+		MerchantID: e.m.ID, Direction: model.DirExpense, Amount: e.balance(), BizType: model.BalAdjust, Remark: "测试扣款（模拟已提现）",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.a.Trade.Freeze(e.ctx, o.TradeNo); err != nil {
+		t.Fatal(err)
+	}
+	bal := e.balance()
+	if bal != -9800 {
+		t.Fatalf("前提：冻结后余额应为 -98.00：%s", bal)
+	}
+
+	for _, src := range []int16{model.RefundSourceAPI, model.RefundSourceMerchant} {
+		_, err := e.refund(o.TradeNo, 1000, "", func(in *trade.RefundInput) { in.Source = src })
+		if be := wantBiz(t, err, 422); !strings.Contains(be.Msg, "冻结") {
+			t.Fatalf("来源 %d：应提示订单已冻结，得到 %q", src, be.Msg)
+		}
+		_, err = e.refund(o.TradeNo, 0, "", func(in *trade.RefundInput) { in.Source = src })
+		wantBiz(t, err, 422)
+	}
+	if cur := e.getOrder(o.TradeNo); cur.Refunded != 0 || cur.Status != model.OrderFrozen || e.balance() != bal {
+		t.Fatalf("被拒绝的退款不应改变订单与余额：%+v 余额 %s", cur, e.balance())
+	}
+	var n int
+	if err := e.a.Pool.QueryRow(e.ctx, `SELECT count(*) FROM refunds WHERE trade_no = $1`, o.TradeNo).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("不应生成退款单：%d %v", n, err)
+	}
+
+	// 管理后台照常可以退款（不扣商户余额，订单保持冻结）
+	rf, err := e.refund(o.TradeNo, 3000, "", byAdmin)
+	if err != nil || rf.Status != model.RefundSuccess || rf.DeductAmount != 0 {
+		t.Fatalf("管理后台应可退款冻结订单：%v %+v", err, rf)
+	}
+	if cur := e.getOrder(o.TradeNo); cur.Refunded != 3000 || cur.Status != model.OrderFrozen || e.balance() != bal {
+		t.Fatalf("后台退款后：%+v 余额 %s", cur, e.balance())
+	}
+	// 解冻后恢复为普通订单：商户可以按正常规则退剩余部分（要有余额）
+	if err := e.a.Trade.Unfreeze(e.ctx, o.TradeNo); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.refund(o.TradeNo, 1000, "")
+	wantBiz(t, err, model.CodeInsufficientBalance)
+	e.give(10000)
+	if rf, err := e.refund(o.TradeNo, 1000, ""); err != nil || rf.DeductAmount != 1000 {
+		t.Fatalf("解冻后商户退款应正常扣余额：%v %+v", err, rf)
 	}
 	e.verifyLedger()
 }

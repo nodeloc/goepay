@@ -79,10 +79,16 @@ func (h *handler) emailChange(w http.ResponseWriter, r *http.Request) {
 type passwordChangeReq struct {
 	OldPassword string `json:"old_password"`
 	NewPassword string `json:"new_password"`
-	Key         string `json:"key"` // 仅「尚未设置登录密码」的账号首次设置时使用：商户密钥
+	// 仅「尚未设置登录密码」的账号首次设置时使用：发往账号绑定邮箱 / 已验证手机号的验证码
+	// （经 /auth/send-code scene=reset 获取），二选一
+	EmailCode string `json:"email_code"`
+	SMSCode   string `json:"sms_code"`
+	// 已停用：早期版本用商户密钥作为首次设置的凭据。字段保留只为让旧前端得到明确的提示而不是「未知字段」
+	Key string `json:"key"`
 }
 
 // passwordChange POST /account/password：修改登录密码，成功后其它会话下线、当前会话保留。
+// 账号尚未设置密码时为首次设置：{new_password, email_code | sms_code}，不再接受商户密钥（key）。
 func (h *handler) passwordChange(w http.ResponseWriter, r *http.Request) {
 	var in passwordChangeReq
 	if err := httpx.BindJSON(r, &in); err != nil {
@@ -90,7 +96,7 @@ func (h *handler) passwordChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.a.Account.ChangePassword(r.Context(), auth.MerchantID(r.Context()), account.ChangePasswordInput{
-		OldPassword: in.OldPassword, NewPassword: in.NewPassword, Key: in.Key, IP: httpx.ClientIP(r),
+		OldPassword: in.OldPassword, NewPassword: in.NewPassword, EmailCode: in.EmailCode, SMSCode: in.SMSCode, IP: httpx.ClientIP(r),
 		KeepToken: auth.TokenFromRequest(r, auth.KindMerchant),
 	}); err != nil {
 		httpx.Fail(w, r, err)

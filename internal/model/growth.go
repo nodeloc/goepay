@@ -248,10 +248,24 @@ type InviteRebate struct {
 	SettledAt       *time.Time   `db:"settled_at" json:"settled_at"`
 	Remark          string       `db:"remark" json:"remark"`
 	CreatedAt       time.Time    `db:"created_at" json:"created_at"`
+	// DebtAt（迁移 0015）非空表示已入账的返利在订单退款后没能从邀请人余额全部扣回：邀请人余额不足，
+	// 欠款为 Debt()，记录的是首次发现的时间。欠款扣清后清空。
+	DebtAt *time.Time `db:"debt_at" json:"debt_at"`
 }
 
 // Net 返回返利净额（返利金额 − 应冲回金额）。
 func (r *InviteRebate) Net() money.Amount { return r.Amount - r.Reversed }
+
+// Debt 返回已入账返利上尚未从邀请人余额扣回的冲回金额（未入账的返利没有欠款，冲回在入账时直接少记）。
+func (r *InviteRebate) Debt() money.Amount {
+	if r.Status != RebateSettled {
+		return 0
+	}
+	return max(r.Reversed-r.ReversedApplied, 0)
+}
+
+// RiskRebateDebt 是风控事件类型（risk_events.kind）的补充：邀请返利冲回时邀请人余额不足，欠款待追回。
+const RiskRebateDebt = "rebate_debt"
 
 // ---------------------------------------------------------------- 实名认证
 

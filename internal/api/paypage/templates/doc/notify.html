@@ -32,7 +32,7 @@
 <h2 id="handle">处理步骤</h2>
 <ol>
   <li><strong>验签。</strong>对收到的全部参数（除 <code>sign</code>、<code>sign_type</code> 与空值）生成待签名串并校验。平台今后可能增加字段，不要写死字段列表。</li>
-  <li><strong>确认状态。</strong><code>trade_status</code> 等于 <code>TRADE_SUCCESS</code> 才表示支付成功。</li>
+  <li><strong>确认状态。</strong><code>trade_status</code> 等于 <code>TRADE_SUCCESS</code> 才表示支付成功。它表示「这笔订单支付成功过」，不反映之后的退款：订单被退款后重发的通知内容不变，需要订单当前状态时请调用<a href="/doc/query">订单查询</a>。</li>
   <li><strong>核对订单。</strong>用 <code>out_trade_no</code> 找到你的订单，确认 <code>money</code> 与订单金额一致。</li>
   <li><strong>幂等地更新订单。</strong>同一笔订单的通知可能到达多次，已处理过的直接跳到下一步。</li>
   <li><strong>返回 <code>success</code>。</strong>建议响应体只包含这 7 个字母。平台判定时会忽略前后空白，并接受以 <code>success</code> 开头的应答（不区分大小写）。</li>

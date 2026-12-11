@@ -2,6 +2,7 @@ package gateway_test
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,5 +130,97 @@ func TestV2RefundAndTransferRequireMerchantNo(t *testing.T) {
 	wantCode(t, e.v2("/api/transfer/submit", map[string]string{"type": "alipay", "account": "payee@example.com", "name": "张三", "money": "1.00"}), -1, "out_biz_no")
 	if e.balance(e.m.ID) != before {
 		t.Fatal("缺少商户代付单号时不应代付")
+	}
+}
+
+// 回归（安全审查 B5）：V2 写接口的防重放按「签名覆盖的内容」登记，而不是按请求里 sign 的原文。
+// 修复前把同一个签名换一种等价写法（MD5 改大小写，RSA 的 base64 加首尾空白、把 + 写成空格）就是一个新的缓存键，
+// 截获的请求在时间窗内可以被反复执行。
+func TestV2ReplayIgnoresSignatureEncoding(t *testing.T) {
+	e := newEnv(t)
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	replayed := func(first, again resp, what string) {
+		t.Helper()
+		if again.Body != first.Body || again.Header.Get("X-GoePay-Replayed") != "1" {
+			t.Fatalf("%s：应原样返回首次的响应而不是重新执行\n首次：%s\n重放：%d %s", what, first.Body, again.Status, again.Body)
+		}
+	}
+	with := func(p map[string]string, sig string) map[string]string {
+		out := make(map[string]string, len(p))
+		for k, v := range p {
+			out[k] = v
+		}
+		out["sign"] = sig
+		return out
+	}
+
+	// MD5：签名的大小写
+	p := e.orderParams("6.00")
+	p["method"], p["timestamp"] = "web", now
+	md5Signed := e.v1Sign(p)
+	first := e.post("/api/pay/create", md5Signed)
+	wantCode(t, first, 0, "")
+	upper := strings.ToUpper(md5Signed["sign"])
+	if upper == md5Signed["sign"] {
+		t.Fatal("测试前提不成立：MD5 签名里没有字母")
+	}
+	replayed(first, e.post("/api/pay/create", with(md5Signed, upper)), "MD5 大写签名")
+	mixed := []byte(md5Signed["sign"])
+	for i, c := range mixed {
+		if c >= 'a' && c <= 'f' {
+			mixed[i] = c - 'a' + 'A'
+			break
+		}
+	}
+	replayed(first, e.post("/api/pay/create", with(md5Signed, string(mixed))), "MD5 大小写混写签名")
+	// sign_type 的大小写、省略与否也不产生新的键（内容相同即同一次请求）
+	lower := with(md5Signed, upper)
+	lower["sign_type"] = "md5"
+	replayed(first, e.post("/api/pay/create", lower), "sign_type 小写")
+	// 换了写法的签名拿到别的写接口上：仍按签名错误拒绝
+	wantCode(t, e.post("/api/pay/close", with(md5Signed, upper)), -3, "签名已被使用")
+	if n := e.count(`SELECT count(*) FROM orders WHERE merchant_id = $1 AND out_trade_no = $2`, e.m.ID, p["out_trade_no"]); n != 1 {
+		t.Fatalf("重放不应生成新订单：%d", n)
+	}
+
+	// RSA：base64 的等价写法
+	paid := e.paidOrder("10.00")
+	before := e.balance(e.m.ID)
+	var rf map[string]string
+	for i := 0; ; i++ {
+		// 取一个 base64 里带 + 的签名，才能覆盖「+ 写成空格」这种写法
+		rf = e.v2Sign(map[string]string{"trade_no": paid, "money": "1.00", "out_refund_no": "ENC" + strconv.Itoa(i) + "-" + paid})
+		if strings.Contains(rf["sign"], "+") {
+			break
+		}
+		if i > 200 {
+			t.Fatal("没有得到带 + 的签名")
+		}
+	}
+	firstRefund := e.post("/api/pay/refund", rf)
+	wantCode(t, firstRefund, 0, "退款成功")
+	after := e.balance(e.m.ID)
+	if after == before {
+		t.Fatal("首次退款应扣减余额")
+	}
+	for what, sig := range map[string]string{
+		"末尾换行":   rf["sign"] + "\n",
+		"首尾空白":   " \t" + rf["sign"] + "\r\n",
+		"+ 写成空格": strings.ReplaceAll(rf["sign"], "+", " "),
+	} {
+		replayed(firstRefund, e.post("/api/pay/refund", with(rf, sig)), "RSA 签名"+what)
+	}
+	wantCode(t, e.post("/api/pay/close", with(rf, rf["sign"]+"\n")), -3, "签名已被使用")
+	if got := e.balance(e.m.ID); got != after {
+		t.Fatalf("重放不应再扣余额：%s != %s", got, after)
+	}
+	if n := e.count(`SELECT count(*) FROM refunds WHERE trade_no = $1`, paid); n != 1 {
+		t.Fatalf("重放不应生成新的退款单：%d", n)
+	}
+
+	// 内容不同（新的 timestamp 重新签名）是一次新的请求：照常执行，由商户单号保证幂等
+	wantCode(t, e.v2("/api/pay/refund", map[string]string{"trade_no": paid, "money": "1.00", "out_refund_no": rf["out_refund_no"]}), 0, "退款成功")
+	if got := e.balance(e.m.ID); got != after {
+		t.Fatalf("同一退款单号重试不应再扣余额：%s != %s", got, after)
 	}
 }

@@ -24,7 +24,7 @@ const (
 	KeyInviteCapProfit   = "invite_cap_profit"    // 单笔返利不超过该订单的平台利润
 	KeyInviteValidDays   = "invite_valid_days"    // 返利有效期（天），0 = 长期
 	KeyInviteCapAmount   = "invite_cap_amount"    // 每个被邀请商户累计返利上限，0 = 不封顶
-	KeyInviteSettleDays  = "invite_settle_days"   // 返利入账延迟（天），0 = 即时
+	KeyInviteSettleDays  = "invite_settle_days"   // 返利入账延迟（天），至少 InviteSettleMinDays
 	KeyInviteGroupRateBP = "invite_group_rate_bp" // 被邀请商户购买用户组的返利比例
 	KeyInviteCodeQuota   = "invite_code_quota"    // 每个商户可同时持有的未使用邀请码数量，0 = 不允许自行生成
 
@@ -33,6 +33,10 @@ const (
 	KeyRealnameRequirePay    = "realname_require_pay"    // 未实名禁止收款
 	KeyRealnameRequireSettle = "realname_require_settle" // 未实名禁止结算与代付
 )
+
+// InviteSettleMinDays 是返利入账延迟的下限（天）。返利进了邀请人余额就能结算提走，而订单之后仍可退款，
+// 因此不允许「即时入账」：延迟期内的退款直接冲减待入账的返利。升级前保存的 0 在读取时按本值处理。
+const InviteSettleMinDays = 1
 
 // 返利基数（invite_base 的取值）。
 const (
@@ -91,8 +95,9 @@ func init() {
 		Def{Key: KeyInviteValidDays, Group: GroupInvite, Title: "返利有效期（天）", Type: TypeInt, Default: "0", Min: i64(0), Max: i64(36500),
 			Note: "从建立邀请关系起算，超过后该商户的订单不再返利；0 表示长期有效"},
 		Def{Key: KeyInviteCapAmount, Group: GroupInvite, Title: "单个被邀请商户累计返利上限", Type: TypeAmount, Default: "0.00", Note: "0 表示不封顶"},
-		Def{Key: KeyInviteSettleDays, Group: GroupInvite, Title: "返利入账延迟（天）", Type: TypeInt, Default: "0", Min: i64(0), Max: i64(365),
-			Note: "返利先记为「待入账」，到期后才计入邀请人余额；期间订单退款的部分直接扣减。0 表示即时入账（约 1 分钟内）"},
+		Def{Key: KeyInviteSettleDays, Group: GroupInvite, Title: "返利入账延迟（天）", Type: TypeInt, Default: "7", Min: i64(InviteSettleMinDays), Max: i64(365),
+			Note: "返利先记为「待入账」，到期后才计入邀请人余额；期间订单退款的部分直接扣减。至少 1 天，建议不短于订单的常见退款周期：" +
+				"入账后才发生的退款只能从邀请人余额扣回，余额不足的部分会成为欠款并记风控事件"},
 		Def{Key: KeyInviteGroupRateBP, Group: GroupInvite, Title: "用户组购买返利比例（%）", Type: TypeBP, Default: "0.00",
 			Note: "被邀请商户用余额购买用户组时，按实付金额给邀请人返利；0 表示不返"},
 		Def{Key: KeyInviteCodeQuota, Group: GroupInvite, Title: "商户可持有的邀请码数量", Type: TypeInt, Default: "0", Min: i64(0), Max: i64(100),

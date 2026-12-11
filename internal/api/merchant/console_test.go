@@ -699,29 +699,92 @@ func TestChangePassword(t *testing.T) {
 	}
 }
 
-// 导入的商户可能没有登录密码：用密钥登录后，以商户密钥作为凭据首次设置密码。
+// 导入的商户可能没有登录密码：用密钥登录后，凭发往账号绑定邮箱（或已验证手机号）的验证码首次设置密码。
+//
+// 回归（安全审查 B4）：修复前商户密钥就是首次设置密码的凭据——会话本身是用密钥登录得到的，再用同一个密钥设置密码
+// 等于没有验证，泄露的 API 密钥可以直接升级成对账号的完全控制（登录密码是查看 / 重置密钥、改结算账号等操作的二次验证凭据）。
 func TestSetInitialPassword(t *testing.T) {
 	e := setup(t)
 	e.conf(map[string]string{sysconf.KeyKeyLoginOpen: "1"})
 	m := testutil.NewMerchant(t, e.a.Pool, func(m *model.Merchant) { m.KeyLogin = true })
-	c := e.client()
-	lr := c.post("/auth/login", map[string]any{"pid": m.ID, "key": testutil.TestAPIKey}).ok()
-	c.csrf = lr.str("csrf_token")
-	if lr.boolean("merchant.has_password") {
-		t.Fatalf("has_password 应为 false")
+	keyLogin := func(id int64) *client {
+		c := e.client()
+		lr := c.post("/auth/login", map[string]any{"pid": id, "key": testutil.TestAPIKey}).ok()
+		c.csrf = lr.str("csrf_token")
+		if lr.boolean("merchant.has_password") {
+			t.Fatalf("has_password 应为 false")
+		}
+		return c
 	}
+	c, other := keyLogin(m.ID), keyLogin(m.ID)
 	// 没有密码时敏感操作被拒绝，并提示先设置密码
 	c.post("/developer/key/reset", map[string]any{"password": "anything-here"}).fail(http.StatusUnprocessableEntity, account.CodeNoPassword)
 
+	// 商户密钥不再是凭据
 	c.post("/account/password", map[string]any{"new_password": testPassword}).fail(http.StatusBadRequest, 0)
-	c.post("/account/password", map[string]any{"new_password": testPassword, "key": strings.Repeat("z", 32)}).fail(http.StatusUnprocessableEntity, 0)
+	c.post("/account/password", map[string]any{"new_password": testPassword, "key": testutil.TestAPIKey}).fail(http.StatusBadRequest, 0)
+	// 没有获取过验证码、验证码不对
+	c.post("/account/password", map[string]any{"new_password": testPassword, "email_code": "000000"}).fail(http.StatusUnprocessableEntity, account.CodeBadCode)
+	// 账号没有已验证的手机号：短信验证码这条路不可用
+	c.post("/account/password", map[string]any{"new_password": testPassword, "sms_code": "000000"}).fail(http.StatusBadRequest, 0)
+	// 换绑邮箱场景（bind）的验证码不能用来设置密码：发往的是「新邮箱」，证明不了对账号邮箱的控制
+	c.post("/auth/send-code", map[string]any{"email": "attacker@example.com", "scene": "bind"}).ok()
+	c.post("/account/password", map[string]any{"new_password": testPassword, "email_code": e.mail.LastCode("attacker@example.com")}).fail(http.StatusUnprocessableEntity, account.CodeBadCode)
 	if e.merchant(m.ID).PasswordHash != "" {
 		t.Fatalf("凭据错误时不应设置密码")
 	}
-	c.post("/account/password", map[string]any{"new_password": testPassword, "key": testutil.TestAPIKey}).ok()
+
+	// 找回密码场景的验证码发往账号自己的邮箱
+	c.post("/auth/send-code", map[string]any{"email": *m.Email, "scene": "reset"}).ok()
+	e.a.Account.Wait()
+	code := e.mail.LastCode(*m.Email)
+	if code == "" {
+		t.Fatal("应向账号邮箱发出验证码")
+	}
+	c.post("/account/password", map[string]any{"new_password": "short", "email_code": code}).fail(http.StatusBadRequest, 0)
+	c.post("/account/password", map[string]any{"new_password": testPassword, "email_code": code}).ok().noSecrets()
+	// 其它会话下线，当前会话保留；新密码可以登录
+	other.get("/auth/session").fail(http.StatusUnauthorized, 0)
+	if !c.get("/auth/session").ok().boolean("merchant.has_password") {
+		t.Fatal("设置后 has_password 应为 true")
+	}
 	e.client().post("/auth/login", map[string]any{"account": *m.Email, "password": testPassword}).ok()
-	// 已有密码后不能再用密钥绕过旧密码
+	if e.audits(m.ID, account.ActionPasswordChange) != 1 {
+		t.Fatalf("首次设置密码应写入审计日志")
+	}
+	// 已有密码后不能再用验证码或密钥绕过旧密码
+	c.post("/account/password", map[string]any{"new_password": "Third-Passw0rd", "email_code": code}).fail(http.StatusBadRequest, 0)
 	c.post("/account/password", map[string]any{"new_password": "Third-Passw0rd", "key": testutil.TestAPIKey}).fail(http.StatusBadRequest, 0)
+
+	// 既没有邮箱也没有已验证手机号的账号：不能自助设置，由平台重置
+	bare := testutil.NewMerchant(t, e.a.Pool, func(m *model.Merchant) { m.KeyLogin = true; m.Email = nil })
+	bc := keyLogin(bare.ID)
+	bc.post("/account/password", map[string]any{"new_password": testPassword, "key": testutil.TestAPIKey}).fail(http.StatusUnprocessableEntity, 0)
+	bc.post("/account/password", map[string]any{"new_password": testPassword, "email_code": "123456"}).fail(http.StatusUnprocessableEntity, 0)
+	if e.merchant(bare.ID).PasswordHash != "" {
+		t.Fatalf("没有邮箱与手机号的账号不应能自助设置密码")
+	}
+
+	// 只有已验证手机号的账号：用短信验证码设置
+	sms := account.NewMemorySMS()
+	e.a.Account.SetSMS(sms)
+	const phone = "13900000077"
+	pm := testutil.NewMerchant(t, e.a.Pool, func(m *model.Merchant) { m.KeyLogin = true; m.Email = nil; p := phone; m.Phone = &p })
+	pc := keyLogin(pm.ID)
+	// 手机号填了但没有验证过：不算
+	pc.post("/account/password", map[string]any{"new_password": testPassword, "sms_code": "123456"}).fail(http.StatusUnprocessableEntity, 0)
+	if err := store.IdentitySetPhone(e.ctx, e.a.Pool, pm.ID, phone); err != nil {
+		t.Fatal(err)
+	}
+	pc.post("/auth/send-code", map[string]any{"phone": phone, "scene": "reset"}).ok()
+	e.a.Account.Wait()
+	msg, ok := sms.LastTo(phone)
+	if !ok || msg.Scene != "reset" {
+		t.Fatalf("应向已验证手机号发出验证码：%+v", msg)
+	}
+	pc.post("/account/password", map[string]any{"new_password": testPassword, "sms_code": "000000", "email_code": "000000"}).fail(http.StatusBadRequest, 0)
+	pc.post("/account/password", map[string]any{"new_password": testPassword, "sms_code": msg.Code}).ok()
+	e.client().post("/auth/login", map[string]any{"account": phone, "password": testPassword}).ok()
 }
 
 func TestChangeEmail(t *testing.T) {

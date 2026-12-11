@@ -17,7 +17,7 @@ import (
 func TestVerifyErrors(t *testing.T) {
 	e := newEnv(t)
 	now := strconv.FormatInt(time.Now().Unix(), 10)
-	banned := e.merchant(func(m *model.Merchant) { m.Status = model.MerchantBanned })
+	banned := e.merchant(func(m *model.Merchant) { m.Status = model.MerchantBanned; _, m.PublicKey = merchantKey(t) })
 	noPub := e.merchant()
 	rsaOnly := e.merchant(func(m *model.Merchant) { m.KeyType = model.KeyTypeRSAOnly; _, m.PublicKey = merchantKey(t) })
 
@@ -28,7 +28,10 @@ func TestVerifyErrors(t *testing.T) {
 	wantCode(t, e.post("/api/pay/query", map[string]string{"trade_no": "1"}), -1, "商户ID不能为空")
 	wantCode(t, e.post("/api/pay/query", map[string]string{"pid": "99999999", "trade_no": "1"}), -1, "商户不存在")
 	wantCode(t, e.post("/api/pay/query", map[string]string{"pid": "abc", "trade_no": "1"}), -1, "商户不存在")
-	wantCode(t, e.post("/api/pay/query", map[string]string{"pid": pidOf(banned), "trade_no": "1", "timestamp": now, "sign": "x"}), -1, "商户已被封禁")
+	// 封禁状态只在验签通过之后才返回（签名不对时与正常商户的响应相同，见 TestBannedMerchantNotEnumerable）
+	bp := map[string]string{"pid": pidOf(banned), "trade_no": "1", "timestamp": now}
+	bp["sign"] = merchantRSASign(t, bp, e.priv)
+	wantCode(t, e.post("/api/pay/query", bp), -1, "商户已被封禁")
 	// 签名
 	wantCode(t, e.post("/api/pay/query", map[string]string{"pid": pidOf(e.m), "trade_no": "1", "sign": "x"}), -3, "时间戳(timestamp)字段不能为空")
 	wantCode(t, e.post("/api/pay/query", map[string]string{"pid": pidOf(e.m), "trade_no": "1", "timestamp": "abc", "sign": "x"}), -3, "时间戳字段不正确")

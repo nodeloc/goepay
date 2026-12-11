@@ -19,6 +19,15 @@ param=</code></pre>
 <p><code>param</code> 为空，不参与签名。排序并连接后得到待签名串：</p>
 <pre class="code"><code>money=1.00&amp;name=VIP会员&amp;notify_url=https://shop.example.com/pay/notify&amp;out_trade_no=20260101120000001&amp;pid=1001&amp;return_url=https://shop.example.com/pay/return&amp;type=alipay</code></pre>
 
+<h2 id="ambiguity">参数值里不要出现「&amp;参数名=」</h2>
+<p>待签名串不做转义，所以「某个值里带着 <code>&amp;out_trade_no=A</code>」与「多出一个 <code>out_trade_no=A</code> 参数」得到的是同一个串、同一个签名——能影响其中一个值的人（比如商品名来自买家的输入）就可以把一份已签名的请求重新切分成另一组参数。为此，下单接口会拒绝：</p>
+<ul>
+  <li>任何参数的<strong>值</strong>里出现 <code>&amp;&lt;接口参数名&gt;=</code> 的请求，例如 <code>&amp;out_trade_no=</code>、<code>&amp;money=</code>、<code>&amp;notify_url=</code>、<code>&amp;param=</code>、<code>&amp;trade_status=</code>；</li>
+  <li>参数<strong>名</strong>里带 <code>&amp;</code> 或 <code>=</code> 的请求。</li>
+</ul>
+<p>普通的 <code>&amp;</code>、<code>=</code> 不受影响：<code>A&amp;B 套餐</code>、<code>uid=1&amp;sku=2</code>、带自己查询串的回调地址（<code>?a=b&amp;c=d</code>）都可以，只要其中的字段名不与接口参数同名。需要在 <code>param</code> 里放结构化数据时，建议用 JSON 或 Base64 编码。</p>
+<p>收到通知时同理：验签通过后，请以你自己系统里该 <code>out_trade_no</code> 的订单为准核对 <code>money</code>，不要只信任通知里带回的字段。V1（MD5）通知的签名规则无法从根本上消除这种歧义，条件允许时请使用 V2（RSA）。</p>
+
 <h2 id="rsa">V2：RSA 签名</h2>
 <ul>
   <li>算法：SHA256WithRSA（RSASSA-PKCS1-v1_5 + SHA-256），签名结果做标准 Base64 编码后放入 <code>sign</code>，<code>sign_type</code> 填 <code>RSA</code>。</li>
@@ -54,6 +63,8 @@ openssl pkey -in private.pem -pubout -outform DER | base64 | tr -d '\n' &gt; pub
 通知验签偶尔失败|只对文档列出的字段签名。应当对收到的全部参数（除 ^sign^、^sign_type^ 与空值）计算
 提示时间戳无效|服务器时钟偏差超过 5 分钟，或传了毫秒级时间戳
 中文商品名签名不一致|请求没有按 UTF-8 编码
+下单提示「与接口参数同名会造成签名歧义」|某个参数的值里带有 ^&<接口参数名>=^（如回调地址里的 ^&type=1^、^param^ 里的 ^&money=^）。换一个字段名，或把这段数据编码后再传
+退款、代付提示「该接口只能使用RSA签名类型」|这几个接口不接受 MD5 签名，请登记 RSA 公钥并改用 RSA
 RSA 签名经 URL 传递后验签失败|Base64 里的 ^+^ 在查询串中被还原成了空格，拼接 URL 时要对 ^sign^ 做 URL 编码
 `}}
 <p>各语言的完整实现见<a href="/doc/examples">签名示例代码</a>。</p>

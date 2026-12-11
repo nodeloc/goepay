@@ -30,7 +30,12 @@ type orderParams struct {
 }
 
 // parseOrderParams 校验下单参数的必填与格式（文案与易支付一致）。
+// 四个下单入口（/submit.php、/mapi.php、/api/pay/submit、/api/pay/create）都经过这里，
+// 因此待签名串歧义的检查（resplitRisk）也放在这里。
 func parseOrderParams(p map[string]string, needType, needReturn bool) (*orderParams, string) {
+	if msg := resplitRisk(p); msg != "" {
+		return nil, msg
+	}
 	o := &orderParams{
 		Type:       trim(p, "type"),
 		OutTradeNo: trim(p, "out_trade_no"),
@@ -98,7 +103,7 @@ func (h *handler) submit(w http.ResponseWriter, r *http.Request, defaultType str
 		_, _ = w.Write([]byte("你还未配置支付接口商户！"))
 		return
 	}
-	v, aerr := h.verify(r, p, defaultType)
+	v, aerr := h.verify(r, p, defaultType, false)
 	if aerr != nil {
 		h.page(w, http.StatusOK, aerr.Msg)
 		return
@@ -135,7 +140,7 @@ func (h *handler) v1MAPI(w http.ResponseWriter, r *http.Request) {
 		fail(w, -1, model.ErrMsg(err, msgInternal))
 		return
 	}
-	v, aerr := h.verify(r, p, sign.TypeMD5)
+	v, aerr := h.verify(r, p, sign.TypeMD5, false)
 	if aerr != nil {
 		fail(w, aerr.Code, aerr.Msg)
 		return

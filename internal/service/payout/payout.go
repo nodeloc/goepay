@@ -47,11 +47,20 @@ type Deps struct {
 	IDGen  *idgen.Generator
 	Ledger *ledger.Service
 	HTTP   *http.Client // 上游通道请求
+
+	// OutflowGate（可选）检查商户资金能否转出本商户（系统门禁：未实名 / 保证金未缴足、结算开关等），
+	// 装配时取 growth.Service.CheckOutflow（见 SetOutflowGate）。为 nil 时商户代付只检查商户状态与结算开关。
+	OutflowGate func(ctx context.Context, q db.Querier, merchantID int64) error
 }
 
 // Service 是结算与代付服务。
 type Service struct {
 	d Deps
+}
+
+// SetOutflowGate 设置 Deps.OutflowGate（装配时调用，须在开始接收请求之前）。
+func (s *Service) SetOutflowGate(fn func(ctx context.Context, q db.Querier, merchantID int64) error) {
+	s.d.OutflowGate = fn
 }
 
 // New 创建结算与代付服务。

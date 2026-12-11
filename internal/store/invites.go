@@ -198,13 +198,15 @@ func InviteRebateGetByTradeForUpdate(ctx context.Context, q db.Querier, kind int
 }
 
 // InviteRebateAddReversal 登记一次退款冲回：累加已处理的退款金额与应冲回金额；
-// 尚未入账且已全部冲回的返利直接置为「已取消」。
+// 尚未入账且已全部冲回的返利直接置为「已取消」。应冲回金额有变化时清空欠款标记（debt_at），
+// 让扣回任务按新的金额重新评估（仍然扣不到时会再次告警）。
 func InviteRebateAddReversal(ctx context.Context, q db.Querier, id int64, refundDelta, reverseDelta money.Amount) error {
 	_, err := q.Exec(ctx, `
 		UPDATE invite_rebates
 		SET refunded_base = refunded_base + $2, reversed = reversed + $3,
 		    status = CASE WHEN status = 0 AND reversed + $3 >= amount THEN 2 ELSE status END,
-		    remark = CASE WHEN status = 0 AND reversed + $3 >= amount THEN '入账前订单已全额退款' ELSE remark END
+		    remark = CASE WHEN status = 0 AND reversed + $3 >= amount THEN '入账前订单已全额退款' ELSE remark END,
+		    debt_at = CASE WHEN $3 > 0 THEN NULL ELSE debt_at END
 		WHERE id = $1`, id, refundDelta, reverseDelta)
 	return err
 }
@@ -221,11 +223,16 @@ func InviteRebateMarkCanceled(ctx context.Context, q db.Querier, id int64, remar
 	return hit(ctx, q, `UPDATE invite_rebates SET status = 2, remark = $2 WHERE id = $1 AND status = 0`, id, remark)
 }
 
-// InviteRebateApplyClaw 把已入账返利的冲回标记为「已从邀请人余额扣回」。返回是否命中。
-func InviteRebateApplyClaw(ctx context.Context, q db.Querier, id int64) (bool, error) {
+// InviteRebateApplyClaw 登记一次扣回：已入账返利的冲回金额中，本次从邀请人余额实际扣回了 taken（可以为 0）。
+// 扣清（reversed_applied 追平 reversed）时清空欠款标记；仍有欠款时把 debt_at 记为首次发现的时间 at（已有则保留）。
+// 返回是否命中（返利须为已入账，且尚未扣回的金额不小于 taken）。
+func InviteRebateApplyClaw(ctx context.Context, q db.Querier, id int64, taken money.Amount, at time.Time) (bool, error) {
 	return hit(ctx, q, `
-		UPDATE invite_rebates SET reversed_applied = reversed
-		WHERE id = $1 AND status = 1 AND reversed > reversed_applied`, id)
+		UPDATE invite_rebates
+		SET reversed_applied = reversed_applied + $2,
+		    debt_at = CASE WHEN reversed_applied + $2 >= reversed THEN NULL ELSE COALESCE(debt_at, $3) END
+		WHERE id = $1 AND status = 1 AND $2 >= 0 AND reversed - reversed_applied >= $2 AND reversed > reversed_applied`,
+		id, taken, at)
 }
 
 // InviteRebateDueIDs 返回到达入账时间的待入账返利 ID（按入账时间升序）。
@@ -234,10 +241,26 @@ func InviteRebateDueIDs(ctx context.Context, q db.Querier, now time.Time, limit 
 		`SELECT id FROM invite_rebates WHERE status = 0 AND settle_at <= $1 ORDER BY settle_at, id LIMIT $2`, now, maxLimit(limit))
 }
 
-// InviteRebateClawIDs 返回已入账但还有冲回金额未扣回的返利 ID。
+// InviteRebateClawIDs 返回已入账、还有冲回金额未扣回、且此刻值得处理的返利 ID：
+// 尚未评估过的（debt_at 为空），或已标记欠款但邀请人余额已经转正、可以继续扣回的。
+// 已标记欠款且邀请人仍然没有余额的不返回——否则它们每一轮都占着队列前面的位置，挡住后面新产生的冲回。
 func InviteRebateClawIDs(ctx context.Context, q db.Querier, limit int) ([]int64, error) {
-	return int64List(ctx, q,
-		`SELECT id FROM invite_rebates WHERE status = 1 AND reversed > reversed_applied ORDER BY id LIMIT $1`, maxLimit(limit))
+	return int64List(ctx, q, `
+		SELECT r.id FROM invite_rebates r
+		WHERE r.status = 1 AND r.reversed > r.reversed_applied
+		  AND (r.debt_at IS NULL OR EXISTS (SELECT 1 FROM merchants m WHERE m.id = r.inviter_id AND m.balance > 0))
+		ORDER BY r.id LIMIT $1`, maxLimit(limit))
+}
+
+// InviteRebateDebtSum 返回已入账返利上尚未扣回的冲回金额合计（邀请人欠平台的返利款）与涉及的返利条数。
+// inviterID 为 0 表示全站。
+func InviteRebateDebtSum(ctx context.Context, q db.Querier, inviterID int64) (total money.Amount, n int64, err error) {
+	err = q.QueryRow(ctx, `
+		SELECT COALESCE(sum(reversed - reversed_applied), 0)::bigint, count(*)
+		FROM invite_rebates
+		WHERE status = 1 AND reversed > reversed_applied AND debt_at IS NOT NULL AND ($1 = 0 OR inviter_id = $1)`,
+		inviterID).Scan(&total, &n)
+	return total, n, err
 }
 
 // InviteRebateFilter 是返利明细的过滤条件。

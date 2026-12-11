@@ -50,7 +50,8 @@ var errRefundDuplicate = errors.New("trade: duplicate out_refund_no")
 //   - (nil, error)：未生成退款单（校验不通过等）。
 //
 // 扣减商户余额的规则（兼容易支付）：
-//   - 冻结中的订单、商户直清通道的订单：不扣余额；
+//   - 冻结中的订单、商户直清通道的订单：不扣余额；冻结中的订单只有平台（管理后台 / 系统）可以退款，
+//     商户接口与商户中心发起的一律拒绝（见 refundableStatus）；
 //   - 「全额退款扣款方式」= 扣买家实付金额：每笔扣退款金额；
 //   - 「全额退款扣款方式」= 扣商户实收金额：每笔扣退款金额，但同一订单累计不超过商户实收金额
 //     （因此全额退款恰好扣回商户实收，手续费部分由平台承担）。
@@ -80,7 +81,7 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 		}
 	}
 
-	if err := refundableStatus(o); err != nil {
+	if err := refundableStatus(o, in.Source); err != nil {
 		return nil, err
 	}
 	if o.APITradeNo == "" {
@@ -123,7 +124,7 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 	if o, err = store.OrderGet(ctx, s.d.Pool, o.TradeNo); err != nil {
 		return nil, err
 	}
-	if err := s.precheckRefund(ctx, o, in.Amount, feeType, allowNegative); err != nil {
+	if err := s.precheckRefund(ctx, o, in.Amount, feeType, in.Source, allowNegative); err != nil {
 		return nil, err
 	}
 
@@ -156,7 +157,7 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 			if err != nil {
 				return err
 			}
-			if err := refundableStatus(lo); err != nil {
+			if err := refundableStatus(lo, in.Source); err != nil {
 				return err
 			}
 			remain := lo.Refundable()
@@ -244,8 +245,8 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 
 // precheckRefund 在触发任何前置钩子之前，用订单的当前数据做一遍与事务 A 相同的校验：
 // 订单状态、可退金额、商户余额（计入钩子会退回的金额）。全部通过才允许执行前置钩子。
-func (s *Service) precheckRefund(ctx context.Context, o *model.Order, amount money.Amount, feeType int64, allowNegative bool) error {
-	if err := refundableStatus(o); err != nil {
+func (s *Service) precheckRefund(ctx context.Context, o *model.Order, amount money.Amount, feeType int64, source int16, allowNegative bool) error {
+	if err := refundableStatus(o, source); err != nil {
 		return err
 	}
 	remain := o.Refundable()
@@ -279,10 +280,21 @@ func (s *Service) precheckRefund(ctx context.Context, o *model.Order, amount mon
 	return nil
 }
 
-func refundableStatus(o *model.Order) error {
+// refundableStatus 判断订单当前状态下 source 来源的退款能否发起。
+//
+// 冻结中的订单只有平台（管理后台、系统）可以退款：冻结时已把商户实收从余额扣回（可以扣成负数，见 Freeze），
+// 冻结期间的退款因此不再扣商户余额、也不检查余额（见 refundDeduct / precheckRefund）。如果商户自己能对
+// 冻结订单发起退款，就等于让平台垫付这笔钱——平台冻结订单本来就是为了先把钱控制住。
+// 易支付在这里没有限制（冻结订单同样可以通过接口退款且不扣余额），这是有意的收紧，见 docs/api-compat.md。
+func refundableStatus(o *model.Order, source int16) error {
 	switch o.Status {
-	case model.OrderPaid, model.OrderRefunded, model.OrderFrozen:
+	case model.OrderPaid, model.OrderRefunded:
 		return nil
+	case model.OrderFrozen:
+		if source == model.RefundSourceAdmin || source == model.RefundSourceSystem {
+			return nil
+		}
+		return model.Rejected("订单已被平台冻结，暂不能退款，请联系平台处理")
 	}
 	return model.Rejected("只支持退款已支付状态的订单")
 }

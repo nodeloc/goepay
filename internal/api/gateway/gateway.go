@@ -6,12 +6,12 @@
 //	  GET|POST /submit.php                      页面跳转支付：验签 → 建单 → 302 到平台支付页
 //	  POST     /mapi.php                        API 接口支付：返回 payurl / qrcode / urlscheme 之一
 //	  GET|POST /api.php?act=query|settle|order|orders|refund   pid + key 明文接口（仅 RSA 的商户禁用，单独限速）
-//	V2（RSA-SHA256，成功响应带平台签名）
+//	V2（RSA-SHA256，成功响应带平台签名；也接受带 timestamp 的 MD5 签名，资金接口除外）
 //	  GET|POST /api/pay/submit                  页面跳转支付
 //	  POST     /api/pay/create                  统一下单
-//	  POST     /api/pay/query|refund|refundquery|close
+//	  POST     /api/pay/query|refund|refundquery|close     其中 refund 默认只接受 RSA 签名
 //	  POST     /api/merchant/info|orders
-//	  POST     /api/transfer/submit|query|balance
+//	  POST     /api/transfer/submit|query|balance          默认只接受 RSA 签名（api_v2_funds_allow_md5 可放开）
 //	  其余 /api/*                               {"code":-4,"msg":"No Route"}
 //	上游异步通知
 //	  ANY      /pay/notify/{trade_no}（结尾可带 /；验签失败按来源限速，超限 429）
@@ -99,14 +99,14 @@ func Mount(r chi.Router, a *app.App) {
 		// 写操作（下单、退款、关单、代付提交）：同一签名在时间窗内只执行一次，重复到达时返回首次的响应（防重放）
 		r.HandleFunc("/api/pay/create", h.v2Once(h.v2Create))
 		r.HandleFunc("/api/pay/query", h.v2(h.v2Query))
-		r.HandleFunc("/api/pay/refund", h.v2Once(h.v2Refund))
+		r.HandleFunc("/api/pay/refund", h.v2OnceFunds(h.v2Refund)) // 资金接口：默认只接受 RSA 签名
 		r.HandleFunc("/api/pay/refundquery", h.v2(h.v2RefundQuery))
 		r.HandleFunc("/api/pay/close", h.v2Once(h.v2Close))
 		r.HandleFunc("/api/merchant/info", h.v2(h.v2MerchantInfo))
 		r.HandleFunc("/api/merchant/orders", h.v2(h.v2MerchantOrders))
-		r.HandleFunc("/api/transfer/submit", h.v2Once(h.v2TransferSubmit))
-		r.HandleFunc("/api/transfer/query", h.v2(h.v2TransferQuery))
-		r.HandleFunc("/api/transfer/balance", h.v2(h.v2TransferBalance))
+		r.HandleFunc("/api/transfer/submit", h.v2OnceFunds(h.v2TransferSubmit))
+		r.HandleFunc("/api/transfer/query", h.v2Funds(h.v2TransferQuery))
+		r.HandleFunc("/api/transfer/balance", h.v2Funds(h.v2TransferBalance))
 	})
 	noRoute := func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, obj{{"code", -4}, {"msg", "No Route"}})

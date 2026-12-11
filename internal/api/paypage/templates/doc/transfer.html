@@ -1,5 +1,7 @@
 {{define "doc"}}
 <p class="lede">从商户余额向支付宝、微信或银行卡付款。使用前需要平台开放代付功能，并在商户中心开启「代付接口」。</p>
+<p class="note">代付的三个接口（发起、查询、余额）<strong>只接受 RSA 签名</strong>：用 <code>sign_type=MD5</code> 调用会返回 <code>code=-3</code>「该接口只能使用RSA签名类型」。请先在商户中心登记 RSA 公钥。（平台管理员可以为存量对接放开 MD5，默认关闭。）</p>
+<p class="note">代付是把余额转出商户账户：商户的结算功能被关闭，或者平台要求的实名认证、保证金尚未完成时，发起转账会被拒绝（如「该商户的结算功能已关闭，暂不能转出资金」）。</p>
 
 <h2 id="submit">发起转账</h2>
 <pre class="code"><code>POST {{.API}}api/transfer/submit</code></pre>

@@ -28,6 +28,13 @@ info:
     算法与接口路径是两回事：V1 接口也接受 `sign_type=RSA` 的请求（订单的通知随之用 V2 签名），V2 接口也接受
     `sign_type=MD5` 的请求（通知用 V1 签名）。仅 RSA 的商户（商户中心设置）拒绝一切 MD5 请求，也不能使用 `/api.php`。
 
+    例外：V2 的资金接口——退款 `/api/pay/refund` 与代付 `/api/transfer/*`——**只接受 RSA 签名**，用 `sign_type=MD5`
+    调用返回 `code=-3`「该接口只能使用RSA签名类型」（平台可通过系统设置 `api_v2_funds_allow_md5` 放开，默认关闭）。
+
+    待签名串不做转义，值里带 `&name=` 与多出一个 `name` 参数无法区分。下单接口因此拒绝任何参数的值里出现
+    `&<接口参数名>=`（如 `&out_trade_no=`、`&money=`）或参数名里带 `&`、`=` 的请求（`code=-1`）；普通的 `&`、`=` 不受影响。
+    V2 写接口的防重放按签名覆盖的内容（商户号 + 待签名串）识别同一次请求，与 `sign` 的大小写、Base64 里的空白无关。
+
     ## 请求格式
 
     * 参数可用 `application/x-www-form-urlencoded`、`multipart/form-data` 或 `application/json`（JSON 对象，数字按原文、布尔转为 `1` / `0`，嵌套对象与数组被忽略）发送。
@@ -313,6 +320,8 @@ paths:
         用同一单号重试一笔已失败的退款返回 `code=-1`，需要换新的单号。
         上游仍在处理时也返回 `code=0`，`msg` 为「退款已受理，正在处理中……」，结果用 `/api/pay/refundquery` 查询。
         `out_refund_no` 必填（缺少返回 `code=-1`「商户退款单号(out_refund_no)不能为空」）。
+        **只接受 RSA 签名**（`sign_type=MD5` 返回 `code=-3`「该接口只能使用RSA签名类型」，平台放开 `api_v2_funds_allow_md5` 时除外）。
+        订单被平台冻结期间不能通过接口退款，返回 `code=-1`「订单已被平台冻结，暂不能退款，请联系平台处理」。
       x-goepay-sign: { request: RSA, response: RSA }
       requestBody:
         required: true
@@ -440,6 +449,8 @@ paths:
         成功受理时 `code=0`：`status=1` 已到账，`status=0` 处理中（**不是失败**，用 `/api/transfer/query` 跟进）；
         明确失败时返回 `code=-1`，`msg` 为「转账失败：原因」。
         需要平台开启代付并为商户开启代付接口，否则返回 `code=-1`。金额下限、上限与手续费由平台配置。
+        代付是把余额转出商户：商户的结算功能被关闭，或未满足平台要求的实名 / 保证金时同样返回 `code=-1`。
+        **只接受 RSA 签名**（`sign_type=MD5` 返回 `code=-3`「该接口只能使用RSA签名类型」，平台放开 `api_v2_funds_allow_md5` 时除外）。
       x-goepay-sign: { request: RSA, response: RSA }
       requestBody:
         required: true
@@ -464,7 +475,7 @@ paths:
       tags: [V2 代付]
       operationId: v2TransferQuery
       summary: 代付查询
-      description: 失败的代付同样返回 `code=0`，`status=2`，并带 `errmsg`。
+      description: 失败的代付同样返回 `code=0`，`status=2`，并带 `errmsg`。只接受 RSA 签名（同 `/api/transfer/submit`）。
       x-goepay-sign: { request: RSA, response: RSA }
       requestBody:
         required: true
@@ -493,6 +504,7 @@ paths:
       tags: [V2 代付]
       operationId: v2TransferBalance
       summary: 可用于代付的余额
+      description: 只接受 RSA 签名（同 `/api/transfer/submit`）。
       x-goepay-sign: { request: RSA, response: RSA }
       requestBody:
         $ref: '#/components/requestBodies/V2Empty'
@@ -733,7 +745,7 @@ components:
         pid: { type: string, pattern: '^[0-9]+$', description: 商户 ID }
         timestamp: { $ref: '#/components/schemas/Timestamp' }
         sign: { type: string, description: 商户私钥的 SHA256withRSA 签名（Base64） }
-        sign_type: { type: string, enum: [RSA, MD5], default: RSA, description: 用 MD5 时 sign 为 MD5 签名（timestamp 同样必填） }
+        sign_type: { type: string, enum: [RSA, MD5], default: RSA, description: 用 MD5 时 sign 为 MD5 签名（timestamp 同样必填）；退款与代付接口只接受 RSA }
     V2Signed:
       type: object
       description: V2 成功响应的公共字段。平台私钥签名，覆盖顶层的字符串与数字字段
