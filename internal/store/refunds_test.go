@@ -60,12 +60,12 @@ func TestRefunds(t *testing.T) {
 			var hit bool
 			var err error
 			if i%2 == 0 {
-				hit, err = store.RefundMarkSuccess(ctx, pool, r1.RefundNo, "UPSTREAM-RF-1", at)
+				hit, err = store.RefundMarkSuccess(ctx, pool, r1.RefundNo, "UPSTREAM-RF-1", model.RefundProcessing, at)
 				if hit {
 					okN.Add(1)
 				}
 			} else {
-				hit, err = store.RefundMarkFailed(ctx, pool, r1.RefundNo, "上游拒绝", at)
+				hit, err = store.RefundMarkFailed(ctx, pool, r1.RefundNo, "上游拒绝", model.RefundProcessing, at)
 				if hit {
 					failN.Add(1)
 				}
@@ -95,7 +95,7 @@ func TestRefunds(t *testing.T) {
 	if hit, _ := store.RefundSetAPIRefundNo(ctx, pool, r2.RefundNo, "UP-2"); !hit {
 		t.Fatal("处理中应可记录上游单号")
 	}
-	if hit, _ := store.RefundMarkSuccess(ctx, pool, r2.RefundNo, "", at); !hit {
+	if hit, _ := store.RefundMarkSuccess(ctx, pool, r2.RefundNo, "", model.RefundProcessing, at); !hit {
 		t.Fatal("应命中")
 	}
 	if g, _ := store.RefundGet(ctx, pool, r2.RefundNo); g.APIRefundNo != "UP-2" || g.Status != model.RefundSuccess {
@@ -105,13 +105,13 @@ func TestRefunds(t *testing.T) {
 		t.Fatal("已结束的退款不应再改上游单号")
 	}
 	r3 := testutil.NewRefund(t, pool, o2, 50)
-	if hit, _ := store.RefundMarkFailed(ctx, pool, r3.RefundNo, strings.Repeat("错", 800), at); !hit {
+	if hit, _ := store.RefundMarkFailed(ctx, pool, r3.RefundNo, strings.Repeat("错", 800), model.RefundProcessing, at); !hit {
 		t.Fatal("应命中")
 	}
 	if g, _ := store.RefundGet(ctx, pool, r3.RefundNo); len([]rune(g.ErrMsg)) != 500 {
 		t.Fatalf("错误信息应截断到 500 字：%d", len([]rune(g.ErrMsg)))
 	}
-	if hit, _ := store.RefundMarkSuccess(ctx, pool, "nope", "", at); hit {
+	if hit, _ := store.RefundMarkSuccess(ctx, pool, "nope", "", model.RefundProcessing, at); hit {
 		t.Fatal("不存在的退款单不应命中")
 	}
 
@@ -176,7 +176,7 @@ func TestRefunds(t *testing.T) {
 	}
 	done := make(chan bool, 1)
 	go func() {
-		hit, _ := store.RefundMarkSuccess(ctx, pool, fresh.RefundNo, "", time.Now())
+		hit, _ := store.RefundMarkSuccess(ctx, pool, fresh.RefundNo, "", model.RefundProcessing, time.Now())
 		done <- hit
 	}()
 	select {

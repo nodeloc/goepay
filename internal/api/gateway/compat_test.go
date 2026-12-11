@@ -501,6 +501,16 @@ func TestAPIPHP(t *testing.T) {
 	rq = e.v2("/api/pay/refundquery", map[string]string{"out_refund_no": "RP-1"})
 	wantField(t, rq, "status", "1")
 
+	// 上游退款异常（资金已扣出、没退到买家）：平台内部转为异常待人工，对外一律按处理中返回
+	e.exec(`UPDATE channels SET config = $1 WHERE id = $2`, `{"secret":"`+mockSecret+`","refund_result":"abnormal"}`, e.ch.ID)
+	e.a.Trade.InvalidateChannels(e.ctx)
+	wantCode(t, e.api(http.MethodPost, "refund", map[string]string{"trade_no": nos[1], "money": "0.10"}), 0, "处理中")
+	v2 = e.v2("/api/pay/refund", map[string]string{"trade_no": nos[1], "money": "0.10", "out_refund_no": "RP-A"})
+	wantCode(t, v2, 0, "处理中")
+	rq = e.v2("/api/pay/refundquery", map[string]string{"out_refund_no": "RP-A"})
+	wantCode(t, rq, 0, "退款处理中")
+	wantField(t, rq, "status", "0")
+
 	// 上游退款明确失败：-2，余额补回
 	e.exec(`UPDATE channels SET config = $1 WHERE id = $2`, `{"secret":"`+mockSecret+`","refund_result":"fail"}`, e.ch.ID)
 	e.a.Trade.InvalidateChannels(e.ctx)

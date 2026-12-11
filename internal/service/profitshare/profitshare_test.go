@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+
 	"github.com/nodeloc/goepay/internal/app"
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/channel/mock"
@@ -92,6 +94,7 @@ func register() {
 type env struct {
 	t   *testing.T
 	a   *app.App
+	mr  *miniredis.Miniredis
 	ctx context.Context
 	m   *model.Merchant
 	ch  *model.Channel
@@ -102,8 +105,8 @@ type env struct {
 func newEnv(t *testing.T, chOpts ...func(*model.Channel)) *env {
 	t.Helper()
 	register()
-	a := apptest.New(t)
-	e := &env{t: t, a: a, ctx: testutil.Ctx(t), ps: a.ProfitShare}
+	a, mr := apptest.NewWithRedis(t)
+	e := &env{t: t, a: a, mr: mr, ctx: testutil.Ctx(t), ps: a.ProfitShare}
 	e.m = testutil.NewMerchant(t, a.Pool)
 	opts := append([]func(*model.Channel){func(c *model.Channel) {
 		c.Plugin = "pstest"

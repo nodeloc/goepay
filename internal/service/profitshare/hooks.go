@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -250,13 +252,16 @@ func (s *Service) PaidTx(ctx context.Context, tx pgx.Tx, o *model.Order) error {
 // errRedispatch 表示分账单的状态在加锁后已经变化，需要按新状态重新处理。
 var errRedispatch = errors.New("profitshare: status changed")
 
-// 退款联动（三个钩子配合 trade.Refund，均在 trade 的前置校验——订单状态、可退金额、余额——通过之后才会执行）：
+// 退款联动（钩子配合 trade.Refund，前三个均在 trade 的前置校验——订单状态、可退金额、余额——通过之后才会执行）：
 //
 //   - RefundCredit（只读）：估算本次退款会退回商户余额的金额，供 trade 判断余额是否足够；
 //   - RefundBefore（事务外，可访问上游）：处理中拒绝退款（ErrPSProcessing）；分账成功的按比例从各接收方回退，
 //     回退成功才放行，回退处理中拒绝退款，回退失败时按系统设置拒绝退款（ErrPSReturnFail）或放行并记风控事件；
 //   - RefundPrepareTx（事务 A 内，订单行已加锁）：待分账 / 失败待处理的按退款后的剩余金额等比调低
 //     （退回多预扣的余额），全额退款时取消。与退款单、扣款同成同败，退款没生成就什么都不会改。
+//     同时把调低记入 ps_refund_adjusts、把 RefundBefore 刚做的回退单归到这笔退款名下（ps_returns.refund_no）；
+//   - RefundFailTx（退款失败补偿事务内）：上游明确拒绝退款（或管理员确认失败）时，撤销上面两项——
+//     见 RefundFailTx。否则商户可以借一笔必然失败的退款把分账款拿回自己的余额。
 //
 // 为什么「调低」放进事务 A、「回退」留在事务外：调低只改库，可以与退款原子提交；回退要调用上游，只能在事务外、
 // 且必须在上游退款之前完成（钱分出去之后上游往往不允许退款）。回退之后事务 A 仍失败（并发导致）时，
@@ -313,10 +318,14 @@ func remainAfter(o *model.Order, amount money.Amount) money.Amount {
 	return max(o.PayAmount-o.Refunded-amount, 0)
 }
 
+// reduceWhyRefund 是退款调低分账时写入分账单 err_msg 的前缀（RefundFailTx 据此识别「因退款而取消」的分账单）。
+const reduceWhyRefund = "退款调低分账"
+
 // RefundPrepareTx 是事务 A 内的退款准备钩子（trade.RefundPrepareTxHook，订单行已加锁）：
 // 待分账 / 失败待处理的分账单按退款后的剩余金额等比调低并退回多预扣的余额；分账处理中拒绝退款。
+// 调低逐明细记入 ps_refund_adjusts，RefundBefore 刚做的回退单归到 refundNo 名下，供退款失败时恢复（RefundFailTx）。
 // 加锁顺序：订单 → 分账单 → 商户（与退款成功事务、分账各操作的「分账单 → 商户」一致）。
-func (s *Service) RefundPrepareTx(ctx context.Context, tx pgx.Tx, o *model.Order, amount money.Amount) error {
+func (s *Service) RefundPrepareTx(ctx context.Context, tx pgx.Tx, o *model.Order, amount money.Amount, refundNo string) error {
 	ps, err := store.PSOrderGetByTradeNo(ctx, tx, o.TradeNo)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -327,12 +336,190 @@ func (s *Service) RefundPrepareTx(ctx context.Context, tx pgx.Tx, o *model.Order
 	if ps, err = store.PSOrderGetForUpdate(ctx, tx, ps.ShareNo); err != nil {
 		return err
 	}
+	// 同一订单的退款由 trade 串行执行（前置钩子 → 事务 A），尚未归属的退款联动回退单就是本次前置钩子做的
+	if _, err := store.PSReturnsClaim(ctx, tx, ps.ShareNo, refundNo); err != nil {
+		return err
+	}
 	switch ps.Status {
 	case model.PSProcessing:
 		return model.ErrPSProcessing
 	case model.PSPending, model.PSFailed:
-		_, err := s.reduceTx(ctx, tx, ps, max(o.PayAmount-o.Refunded-amount, 0), "退款调低分账")
+		adjs, err := s.reduceTx(ctx, tx, ps, max(o.PayAmount-o.Refunded-amount, 0), reduceWhyRefund)
+		if err != nil {
+			return err
+		}
+		for i := range adjs {
+			adjs[i].RefundNo = refundNo
+			if err := store.PSRefundAdjustInsert(ctx, tx, &adjs[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// RefundFailTx 是退款失败补偿事务内钩子（trade.RefundFailTxHook；订单行已加锁，o 的已退金额已回滚）：
+// 撤销这笔退款引起的分账变动，保证商户不能借一笔失败的退款拿回分账款。
+//
+//  1. 事务 A 的调低（ps_refund_adjusts）：分账单仍是待分账 / 失败待处理（或因这笔全额退款而取消、且没有需要解冻的资金）时
+//     原样恢复——明细金额加回、预扣从商户余额重新扣回（允许为负，与入账时的预扣一致），因退款取消的分账单恢复原状态；
+//     分账单已经发起 / 已完成 / 已解冻等无法恢复的，改为把少分的金额记入分账待付：商户承担的部分从商户余额扣回
+//     （借 商户可用 / 贷 分账待付），平台承担的部分记平台分账支出，并记风控事件由人工补分给接收方。
+//  2. 前置钩子为这笔退款做的分账回退（ps_returns.refund_no）：回退已成功、钱已退回商户余额，
+//     按 undoRefundReturns 的口径从商户余额冲回并记风控事件。
+//
+// 为什么不把「调低」挪到退款成功事务里：调低退回的预扣是事务 A 余额校验的一部分（RefundCredit），
+// 而且退款处理期间分账任务可能按原金额发起分账（上游冻结的资金正被退款），所以调低必须在事务 A 完成；
+// 退款失败是少数情况，在失败事务里精确撤销改动更小、也不改变成功路径的行为。
+func (s *Service) RefundFailTx(ctx context.Context, tx pgx.Tx, o *model.Order, rf *model.Refund) error {
+	ps, err := store.PSOrderGetByTradeNo(ctx, tx, o.TradeNo)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	adjs, err := store.PSRefundAdjustsPending(ctx, tx, rf.RefundNo)
+	if err != nil {
+		return err
+	}
+	rets, err := store.PSReturnsByRefund(ctx, tx, rf.RefundNo)
+	if err != nil {
+		return err
+	}
+	var nos []string
+	for _, r := range rets {
+		if r.Status == model.PSReturnSuccess {
+			nos = append(nos, r.ReturnNo)
+		}
+	}
+	if len(adjs) == 0 && len(nos) == 0 {
+		return nil
+	}
+	if ps, err = store.PSOrderGetForUpdate(ctx, tx, ps.ShareNo); err != nil {
+		return err
+	}
+	if len(adjs) > 0 {
+		if err := s.restoreReductionsTx(ctx, tx, ps, rf, adjs); err != nil {
+			return err
+		}
+	}
+	if len(nos) > 0 {
+		total, debit, err := s.undoReturnsTx(ctx, tx, ps, nos, "退款失败，冲回分账回退 "+ps.ShareNo)
+		if err != nil {
+			return err
+		}
+		if total > 0 {
+			s.riskRecord(ctx, ps.MerchantID, model.RiskPSReturnFail,
+				"分账单 "+ps.ShareNo+" 为退款 "+rf.RefundNo+" 回退了 "+total.String()+" 元，但退款失败：已从商户余额冲回 "+debit.String()+
+					" 元，请人工把这笔钱重新分给接收方")
+		}
+	}
+	return nil
+}
+
+// restoreReductionsTx 恢复一笔失败退款在事务 A 里对分账单的调低（见 RefundFailTx 第 1 点）。分账单已加锁。
+func (s *Service) restoreReductionsTx(ctx context.Context, tx pgx.Tx, ps *model.PSOrder, rf *model.Refund, adjs []model.PSRefundAdjust) error {
+	items, err := store.PSOrderItems(ctx, tx, ps.ShareNo)
+	if err != nil {
+		return err
+	}
+	byID := make(map[int64]*model.PSOrderItem, len(items))
+	for i := range items {
+		byID[items[i].ID] = &items[i]
+	}
+	// 因退款取消、且没有需要解冻的资金（全额退款）的分账单可以恢复；剩余资金待解冻 / 已解冻的不能（解冻任务可能已经执行）
+	cancelledByRefund := ps.Status == model.PSCancelled && ps.FinishStatus == model.PSFinishNone &&
+		strings.HasPrefix(ps.ErrMsg, reduceWhyRefund)
+	active := ps.Status == model.PSPending || ps.Status == model.PSFailed || cancelledByRefund
+	var (
+		rereserve, owed, owedDebit money.Amount
+		restored                   bool
+		psStatus                   = int16(-1)
+	)
+	for _, a := range adjs {
+		it := byID[a.ItemID]
+		switch {
+		case it == nil || a.Amount <= 0:
+			continue
+		case it.Status == model.PSItemCancelled && it.ErrMsg != "":
+			// 明细之后因别的原因（如商户自建接收方被门禁拦下）不再参与分账：不欠接收方，不恢复
+			continue
+		case active && (it.Status == model.PSItemPending || it.Status == model.PSItemFailed || it.Status == model.PSItemCancelled):
+			// 加回本次调低的金额，但不超过按订单金额计算的原始分账金额
+			amount := min(it.Amount+a.Amount, max(shareAmount(ps.OrderAmount, it.RateBP), it.Amount))
+			add := amount - it.Amount
+			reserved := it.Reserved + min(a.Reserved, add)
+			f := store.Fields{"amount": amount, "reserved": reserved}
+			if it.Status == model.PSItemCancelled {
+				st := a.ItemStatus
+				if st != model.PSItemPending && st != model.PSItemFailed {
+					st = model.PSItemPending
+				}
+				f["status"] = st
+				it.Status = st
+			}
+			if _, err := store.PSOrderItemUpdate(ctx, tx, it.ID, f); err != nil {
+				return err
+			}
+			rereserve += reserved - it.Reserved
+			it.Amount, it.Reserved = amount, reserved
+			restored = true
+			if psStatus < 0 && (a.PSStatus == model.PSPending || a.PSStatus == model.PSFailed) {
+				psStatus = a.PSStatus
+			}
+		default:
+			// 已经按调低后的金额发起 / 完成，或剩余资金已解冻：没法再分给接收方，记为欠付、人工补分
+			owed += a.Amount
+			if reserves(ps.ChannelMode, it.Bearer) {
+				owedDebit += a.Reserved
+			}
+		}
+	}
+	if err := store.PSRefundAdjustsDone(ctx, tx, rf.RefundNo); err != nil {
+		return err
+	}
+	if restored {
+		var total, reserved money.Amount
+		for _, it := range items {
+			if it.Status != model.PSItemCancelled {
+				total += it.Amount
+				reserved += it.Reserved
+			}
+		}
+		f := store.Fields{"amount": total, "reserved": reserved}
+		if ps.Status == model.PSCancelled && total > 0 {
+			if psStatus < 0 {
+				psStatus = model.PSPending
+			}
+			f["status"], f["finish_status"], f["finished_at"], f["err_msg"] = psStatus, int16(model.PSFinishNone), (*time.Time)(nil), ""
+		}
+		if _, err := store.PSOrderUpdate(ctx, tx, ps.ShareNo, f); err != nil {
+			return err
+		}
+		if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
+			MerchantID: ps.MerchantID, Direction: model.DirExpense, Amount: rereserve,
+			BizType: model.BalProfitShare, TradeNo: ps.TradeNo, Remark: "退款失败，恢复分账预扣 " + ps.ShareNo,
+			AllowNegative: true, // 与入账时的预扣一致：这笔钱是退款事务 A 刚退回的
+		}); err != nil {
+			return err
+		}
+	}
+	if owed > 0 {
+		var lines []ledger.Line
+		if ps.ChannelMode != model.ChannelModeDirect {
+			lines = []ledger.Line{ledger.Cr(model.AcctPSPayable, owed), ledger.Dr(model.AcctExpProfitShare, owed-owedDebit)}
+		}
+		if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
+			MerchantID: ps.MerchantID, Direction: model.DirExpense, Amount: owedDebit,
+			BizType: model.BalProfitShare, TradeNo: ps.TradeNo, Remark: "退款失败，扣回已调低的分账 " + ps.ShareNo,
+			AllowNegative: true, Lines: lines,
+		}); err != nil {
+			return err
+		}
+		s.riskRecord(ctx, ps.MerchantID, model.RiskPSReturnFail,
+			"分账单 "+ps.ShareNo+" 因退款 "+rf.RefundNo+" 调低了分账，但退款失败、分账单已无法恢复（"+model.PSStatusName(ps.Status)+
+				"）：少分的 "+owed.String()+" 元已记入分账待付（其中从商户余额扣回 "+owedDebit.String()+" 元），请人工补分给接收方")
 	}
 	return nil
 }
@@ -378,60 +565,12 @@ func (s *Service) undoRefundReturns(ctx context.Context, merchantID int64, share
 		if err != nil {
 			return err
 		}
-		o, err := store.OrderGet(ctx, tx, ps.TradeNo)
-		if err != nil {
+		// 这些回退单不属于任何退款：之后的退款不会再认领它们（RefundPrepareTx）
+		if err := store.PSReturnsDisown(ctx, tx, returnNos); err != nil {
 			return err
 		}
-		items, err := store.PSOrderItems(ctx, tx, shareNo)
-		if err != nil {
-			return err
-		}
-		byID := make(map[int64]*model.PSOrderItem, len(items))
-		for i := range items {
-			byID[items[i].ID] = &items[i]
-		}
-		remainNow := max(o.PayAmount-o.Refunded, 0)
-		// 每个接收方「多退」的额度，按本次回退单逐张抵扣，避免把之前（后台手动等）的回退也算进来
-		over := map[int64]money.Amount{}
-		for id, it := range byID {
-			justified := it.Amount - min(shareAmount(remainNow, it.RateBP), it.Amount)
-			if d := it.Returned - justified; d > 0 {
-				over[id] = d
-			}
-		}
-		var debit, total money.Amount
-		for _, no := range returnNos {
-			r, err := store.PSReturnGet(ctx, tx, no)
-			if err != nil {
-				return err
-			}
-			if r.Status != model.PSReturnSuccess {
-				continue
-			}
-			c := min(over[r.ItemID], r.Amount)
-			if c <= 0 {
-				continue
-			}
-			over[r.ItemID] -= c
-			total += c
-			if it := byID[r.ItemID]; it != nil && reserves(ps.ChannelMode, it.Bearer) {
-				debit += c
-			}
-		}
-		if total == 0 {
-			return nil
-		}
-		// 账本：多退的钱仍欠接收方（待人工重新分账），记入 PS:PAYABLE；商户承担的部分借商户余额，
-		// 平台承担的部分冲回当初回退时冲减的分账支出。直清通道的回退不经平台账，这里也不记。
-		var lines []ledger.Line
-		if ps.ChannelMode != model.ChannelModeDirect {
-			lines = []ledger.Line{ledger.Cr(model.AcctPSPayable, total), ledger.Dr(model.AcctExpProfitShare, total-debit)}
-		}
-		if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
-			MerchantID: ps.MerchantID, Direction: model.DirExpense, Amount: debit,
-			BizType: model.BalProfitShare, TradeNo: ps.TradeNo, Remark: "退款未完成，冲回分账回退 " + shareNo,
-			AllowNegative: true, Lines: lines,
-		}); err != nil {
+		total, debit, err := s.undoReturnsTx(ctx, tx, ps, returnNos, "退款未完成，冲回分账回退 "+shareNo)
+		if err != nil || total == 0 {
 			return err
 		}
 		s.riskRecord(ctx, ps.MerchantID, model.RiskPSReturnFail,
@@ -443,6 +582,68 @@ func (s *Service) undoRefundReturns(ctx context.Context, merchantID int64, share
 		s.d.Logger.ErrorContext(ctx, "profitshare: 退款未完成时补偿分账回退失败，需人工处理", "share_no", shareNo, "err", err)
 		s.riskRecord(ctx, merchantID, model.RiskPSReturnFail, "分账单 "+shareNo+" 退款未完成，补偿分账回退失败，需人工核对")
 	}
+}
+
+// undoReturnsTx 冲回为一笔没有完成（未生成或最终失败）的退款所做的分账回退（分账单已加锁）：对 returnNos 中已成功的
+// 回退单，按订单当前的已退金额重新计算各接收方应保留的金额，超出「应回退」的部分视为多退；由商户承担的（平台代收通道）
+// 从商户余额冲回（允许为负），多退的钱仍欠接收方、记入分账待付，待人工重新分账。返回多退合计与从商户余额冲回的金额。
+func (s *Service) undoReturnsTx(ctx context.Context, tx pgx.Tx, ps *model.PSOrder, returnNos []string, remark string) (total, debit money.Amount, err error) {
+	o, err := store.OrderGet(ctx, tx, ps.TradeNo)
+	if err != nil {
+		return 0, 0, err
+	}
+	items, err := store.PSOrderItems(ctx, tx, ps.ShareNo)
+	if err != nil {
+		return 0, 0, err
+	}
+	byID := make(map[int64]*model.PSOrderItem, len(items))
+	for i := range items {
+		byID[items[i].ID] = &items[i]
+	}
+	remainNow := max(o.PayAmount-o.Refunded, 0)
+	// 每个接收方「多退」的额度，按本次回退单逐张抵扣，避免把之前（后台手动等）的回退也算进来
+	over := map[int64]money.Amount{}
+	for id, it := range byID {
+		justified := it.Amount - min(shareAmount(remainNow, it.RateBP), it.Amount)
+		if d := it.Returned - justified; d > 0 {
+			over[id] = d
+		}
+	}
+	for _, no := range returnNos {
+		r, err := store.PSReturnGet(ctx, tx, no)
+		if err != nil {
+			return 0, 0, err
+		}
+		if r.Status != model.PSReturnSuccess {
+			continue
+		}
+		c := min(over[r.ItemID], r.Amount)
+		if c <= 0 {
+			continue
+		}
+		over[r.ItemID] -= c
+		total += c
+		if it := byID[r.ItemID]; it != nil && reserves(ps.ChannelMode, it.Bearer) {
+			debit += c
+		}
+	}
+	if total == 0 {
+		return 0, 0, nil
+	}
+	// 账本：多退的钱仍欠接收方（待人工重新分账），记入 PS:PAYABLE；商户承担的部分借商户余额，
+	// 平台承担的部分冲回当初回退时冲减的分账支出。直清通道的回退不经平台账，这里也不记。
+	var lines []ledger.Line
+	if ps.ChannelMode != model.ChannelModeDirect {
+		lines = []ledger.Line{ledger.Cr(model.AcctPSPayable, total), ledger.Dr(model.AcctExpProfitShare, total-debit)}
+	}
+	if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
+		MerchantID: ps.MerchantID, Direction: model.DirExpense, Amount: debit,
+		BizType: model.BalProfitShare, TradeNo: ps.TradeNo, Remark: remark,
+		AllowNegative: true, Lines: lines,
+	}); err != nil {
+		return 0, 0, err
+	}
+	return total, debit, nil
 }
 
 // reduce 把待分账 / 失败待处理的分账单按剩余金额 remain 等比调低（只降不升），退回多预扣的商户余额；
@@ -461,15 +662,15 @@ func (s *Service) reduce(ctx context.Context, shareNo string, remain money.Amoun
 	})
 }
 
-// reduceTx 是 reduce 的事务内部分（分账单已加锁）。返回是否有变化。
-func (s *Service) reduceTx(ctx context.Context, tx pgx.Tx, ps *model.PSOrder, remain money.Amount, why string) (bool, error) {
+// reduceTx 是 reduce 的事务内部分（分账单已加锁）。返回各明细的调低量（没有变化时为空；RefundNo 未填）。
+func (s *Service) reduceTx(ctx context.Context, tx pgx.Tx, ps *model.PSOrder, remain money.Amount, why string) ([]model.PSRefundAdjust, error) {
 	items, err := store.PSOrderItems(ctx, tx, ps.ShareNo)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var (
 		release, total, reserved money.Amount
-		changed                  bool
+		adjs                     []model.PSRefundAdjust
 	)
 	for i := range items {
 		it := &items[i]
@@ -487,17 +688,18 @@ func (s *Service) reduceTx(ctx context.Context, tx pgx.Tx, ps *model.PSOrder, re
 				f["status"] = model.PSItemCancelled
 			}
 			if _, err := store.PSOrderItemUpdate(ctx, tx, it.ID, f); err != nil {
-				return false, err
+				return nil, err
 			}
+			adjs = append(adjs, model.PSRefundAdjust{ItemID: it.ID, ShareNo: ps.ShareNo, Amount: it.Amount - target,
+				Reserved: it.Reserved - newReserved, ItemStatus: it.Status, PSStatus: ps.Status})
 			release += it.Reserved - newReserved
 			it.Amount, it.Reserved = target, newReserved
-			changed = true
 		}
 		total += it.Amount
 		reserved += it.Reserved
 	}
-	if !changed {
-		return false, nil
+	if len(adjs) == 0 {
+		return nil, nil
 	}
 	f := store.Fields{"amount": total, "reserved": reserved}
 	if total == 0 {
@@ -513,13 +715,13 @@ func (s *Service) reduceTx(ctx context.Context, tx pgx.Tx, ps *model.PSOrder, re
 		}
 	}
 	if _, err := store.PSOrderUpdate(ctx, tx, ps.ShareNo, f); err != nil {
-		return false, err
+		return nil, err
 	}
 	_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 		MerchantID: ps.MerchantID, Direction: model.DirIncome, Amount: release,
 		BizType: model.BalProfitShareReturn, TradeNo: ps.TradeNo, Remark: why + " " + ps.ShareNo,
 	})
-	return true, err
+	return adjs, err
 }
 
 // RefundTx 是退款成功事务内钩子（trade.RefundTxHook，订单行已加锁）：按退款后的剩余金额校正分账单——
@@ -542,7 +744,7 @@ func (s *Service) RefundTx(ctx context.Context, tx pgx.Tx, o *model.Order, rf *m
 	}
 	switch ps.Status {
 	case model.PSPending, model.PSFailed:
-		_, err := s.reduceTx(ctx, tx, ps, remain, "退款调低分账")
+		_, err := s.reduceTx(ctx, tx, ps, remain, reduceWhyRefund)
 		return err
 	case model.PSProcessing, model.PSSuccess:
 		items, err := store.PSOrderItems(ctx, tx, ps.ShareNo)

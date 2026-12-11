@@ -58,6 +58,12 @@ var resultOptions = []channel.Option{
 	{Value: "fail", Label: "失败"},
 }
 
+// refundResultOptions 是退款结果的选项：比通用结果多一个「异常」（资金已扣出但没退到买家，转人工）。
+var refundResultOptions = append(append([]channel.Option{}, resultOptions...), channel.Option{Value: "abnormal", Label: "异常（转人工）"})
+
+// refundQueryOptions 是退款查询结果的选项：另有「查不到」（与明确失败区分，见 channel.RefundResult.NotFound）。
+var refundQueryOptions = append(append([]channel.Option{}, refundResultOptions...), channel.Option{Value: "notfound", Label: "查不到"})
+
 var yesNo = []channel.Option{{Value: "0", Label: "否"}, {Value: "1", Label: "是"}}
 
 // Info 返回插件描述。
@@ -81,8 +87,8 @@ func (p *Plugin) Info() channel.Info {
 			{Key: "need_openid", Label: "微信内要求 openid", Type: channel.InputRadio, Default: "0", Options: yesNo,
 				Note: "开启后，微信内未带 openid 的下单返回「需要授权」，用于测试公众号授权流程"},
 			{Key: "query_paid", Label: "查单结果为已支付", Type: channel.InputRadio, Default: "0", Options: yesNo},
-			{Key: "refund_result", Sub: true, Label: "退款结果", Type: channel.InputSelect, Default: "success", Options: resultOptions},
-			{Key: "refund_query_result", Label: "退款查询结果", Type: channel.InputSelect, Default: "success", Options: resultOptions,
+			{Key: "refund_result", Sub: true, Label: "退款结果", Type: channel.InputSelect, Default: "success", Options: refundResultOptions},
+			{Key: "refund_query_result", Label: "退款查询结果", Type: channel.InputSelect, Default: "success", Options: refundQueryOptions,
 				Note: "退款结果为「处理中」时，后续查询返回的状态"},
 			{Key: "transfer_result", Label: "代付结果", Type: channel.InputSelect, Default: "success", Options: resultOptions,
 				Note: "收款账号以 fail 开头固定失败；以 pending 开头先处理中、查询时成功；pendingfail 开头查询时失败；pendingforever 开头一直处理中"},

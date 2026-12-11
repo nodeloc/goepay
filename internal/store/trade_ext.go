@@ -41,9 +41,10 @@ func SettlementsByMerchantOffset(ctx context.Context, q db.Querier, merchantID i
 		ORDER BY id DESC LIMIT $2 OFFSET $3`, merchantID, maxLimit(limit), offset)
 }
 
-// RefundProcessingCount 返回某订单仍在处理中的退款笔数（冻结 / 解冻前的检查，命中 refunds_trade_no_idx）。
+// RefundProcessingCount 返回某订单还没有最终结果（处理中 / 异常待人工）的退款笔数
+// （冻结 / 解冻前的检查、全额退款收尾，命中 refunds_trade_no_idx）。
 func RefundProcessingCount(ctx context.Context, q db.Querier, tradeNo string) (int64, error) {
-	return scalar[int64](ctx, q, `SELECT count(*) FROM refunds WHERE trade_no = $1 AND status = 0`, tradeNo)
+	return scalar[int64](ctx, q, `SELECT count(*) FROM refunds WHERE trade_no = $1 AND status IN (0, 3)`, tradeNo)
 }
 
 // OrderReopenClosed 把「已关闭但被上游确认支付」的订单的 closed_at 清空（仅已支付状态命中），使其按普通已支付订单展示。

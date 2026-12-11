@@ -136,7 +136,7 @@ type refundDTO struct {
 	TradeNo      string       `json:"trade_no"`
 	Amount       money.Amount `json:"amount"`        // 退给买家的金额
 	DeductAmount money.Amount `json:"deduct_amount"` // 从商户余额扣除的金额
-	Status       int16        `json:"status"`        // 0 处理中 1 成功 2 失败
+	Status       int16        `json:"status"`        // 0 处理中 1 成功 2 失败（平台内部的「异常待人工」按处理中展示）
 	Source       int16        `json:"source"`        // 0 API 1 商户后台 2 管理后台 3 系统
 	ErrMsg       string       `json:"err_msg"`
 	CreatedAt    time.Time    `json:"created_at"`
@@ -144,10 +144,14 @@ type refundDTO struct {
 }
 
 func toRefund(r *model.Refund) refundDTO {
-	return refundDTO{
+	d := refundDTO{
 		RefundNo: r.RefundNo, OutRefundNo: r.OutRefundNo, TradeNo: r.TradeNo, Amount: r.Amount, DeductAmount: r.DeductAmount,
-		Status: r.Status, Source: r.Source, ErrMsg: r.ErrMsg, CreatedAt: r.CreatedAt, FinishedAt: r.FinishedAt,
+		Status: model.RefundPublicStatus(r.Status), Source: r.Source, ErrMsg: r.ErrMsg, CreatedAt: r.CreatedAt, FinishedAt: r.FinishedAt,
 	}
+	if r.Status == model.RefundAbnormal {
+		d.ErrMsg = "" // 异常待人工是平台内部的处理状态，原因只给管理员看
+	}
+	return d
 }
 
 func toRefunds(list []model.Refund) []refundDTO {

@@ -61,6 +61,9 @@ func refundExportWhere(f RefundFilter) *where {
 	if f.Status != nil {
 		w.add("status = ?", *f.Status)
 	}
+	if len(f.Statuses) > 0 {
+		w.add("status = ANY(?)", f.Statuses)
+	}
 	if f.Source != nil {
 		w.add("source = ?", *f.Source)
 	}

@@ -47,19 +47,28 @@ func RefundInsert(ctx context.Context, q db.Querier, r *model.Refund) error {
 	return nil
 }
 
-// RefundMarkSuccess 把处理中的退款置为成功。仅 status=0 时命中；apiRefundNo 为空时保留原值。
-func RefundMarkSuccess(ctx context.Context, q db.Querier, refundNo, apiRefundNo string, at time.Time) (bool, error) {
+// RefundMarkSuccess 把状态为 from（处理中 / 异常待人工）的退款置为成功。仅 status=from 时命中；apiRefundNo 为空时保留原值。
+func RefundMarkSuccess(ctx context.Context, q db.Querier, refundNo, apiRefundNo string, from int16, at time.Time) (bool, error) {
 	return hit(ctx, q, `
 		UPDATE refunds SET status = 1, finished_at = $3, err_msg = '',
 			api_refund_no = CASE WHEN $2 <> '' THEN $2 ELSE api_refund_no END
-		WHERE refund_no = $1 AND status = 0`, refundNo, apiRefundNo, at)
+		WHERE refund_no = $1 AND status = $4`, refundNo, apiRefundNo, at, from)
 }
 
-// RefundMarkFailed 把处理中的退款置为失败并记录原因。仅 status=0 时命中。
-func RefundMarkFailed(ctx context.Context, q db.Querier, refundNo, errMsg string, at time.Time) (bool, error) {
+// RefundMarkFailed 把状态为 from（处理中 / 异常待人工）的退款置为失败并记录原因。仅 status=from 时命中。
+func RefundMarkFailed(ctx context.Context, q db.Querier, refundNo, errMsg string, from int16, at time.Time) (bool, error) {
 	return hit(ctx, q, `
 		UPDATE refunds SET status = 2, finished_at = $3, err_msg = $2
-		WHERE refund_no = $1 AND status = 0`, refundNo, truncate(errMsg, 500), at)
+		WHERE refund_no = $1 AND status = $4`, refundNo, truncate(errMsg, 500), at, from)
+}
+
+// RefundMarkAbnormal 把处理中的退款置为异常待人工并记录原因（不结束：finished_at 仍为空）。仅 status=0 时命中；
+// apiRefundNo 为空时保留原值。
+func RefundMarkAbnormal(ctx context.Context, q db.Querier, refundNo, apiRefundNo, errMsg string) (bool, error) {
+	return hit(ctx, q, `
+		UPDATE refunds SET status = 3, err_msg = $3,
+			api_refund_no = CASE WHEN $2 <> '' THEN $2 ELSE api_refund_no END
+		WHERE refund_no = $1 AND status = 0`, refundNo, apiRefundNo, truncate(errMsg, 500))
 }
 
 // RefundSetAPIRefundNo 在退款仍处理中时记录上游退款单号（上游已受理但结果未知）。返回是否命中。
@@ -83,6 +92,7 @@ type RefundFilter struct {
 	OutRefundNo string
 	TradeNo     string // 命中 refunds_trade_no_idx
 	Status      *int16
+	Statuses    []int16 // 状态在其中之一（与 Status 同时给出时两者都要满足）
 	Source      *int16
 	Created     TimeRange
 	Sort        string // created_at / amount，前缀 - 为降序；默认 -created_at
@@ -107,6 +117,9 @@ func RefundList(ctx context.Context, q db.Querier, f RefundFilter, p Page) ([]mo
 	}
 	if f.Status != nil {
 		w.add("status = ?", *f.Status)
+	}
+	if len(f.Statuses) > 0 {
+		w.add("status = ANY(?)", f.Statuses)
 	}
 	if f.Source != nil {
 		w.add("source = ?", *f.Source)

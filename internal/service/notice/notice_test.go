@@ -584,7 +584,7 @@ func TestCollectors(t *testing.T) {
 	exec(`UPDATE settlements SET status = 3, result = '账户信息有误', finished_at = now() + interval '1 second' WHERE id = $1`, st.ID)
 	o := testutil.NewPaidOrder(t, e.a.Pool, m.ID)
 	rf := testutil.NewRefund(t, e.a.Pool, o, 500)
-	if ok, err := store.RefundMarkSuccess(e.ctx, e.a.Pool, rf.RefundNo, "R1", time.Now().Add(time.Second)); err != nil || !ok {
+	if ok, err := store.RefundMarkSuccess(e.ctx, e.a.Pool, rf.RefundNo, "R1", model.RefundProcessing, time.Now().Add(time.Second)); err != nil || !ok {
 		t.Fatal(err)
 	}
 	tf := testutil.NewTransfer(t, e.a.Pool, m.ID, ch.ID, 800)

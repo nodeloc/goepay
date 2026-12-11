@@ -937,6 +937,10 @@ func TestRefundQuery(t *testing.T) {
 			if res.Status != tc.want {
 				t.Fatalf("res = %+v", res)
 			}
+			// 查不到（未返回状态 / 交易不存在）要与明确失败区分开，交易核心对刚发起的退款按处理中处理
+			if res.NotFound != (tc.want == channel.StatusFailed) {
+				t.Errorf("NotFound = %v", res.NotFound)
+			}
 			if g.last().Biz["out_request_no"] != "R2026121110000000001" {
 				t.Errorf("biz = %v", g.last().Biz)
 			}

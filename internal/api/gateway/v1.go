@@ -384,7 +384,7 @@ func (h *handler) v1Refund(w http.ResponseWriter, r *http.Request, cred *trade.M
 }
 
 func refundMsg(rf *model.Refund) string {
-	if rf.Status == model.RefundProcessing {
+	if model.RefundPublicStatus(rf.Status) == model.RefundProcessing { // 含异常待人工（对外按处理中）
 		return "退款已受理，正在处理中，退款金额¥" + rf.Amount.String()
 	}
 	return "退款成功！退款金额¥" + rf.Amount.String()

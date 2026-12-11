@@ -682,8 +682,10 @@ func (h *handler) merchantSetPublicKey(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"public_key": norm})
 }
 
-// POST /merchants/{id}/balance {direction, amount, remark, allow_negative?}
+// POST /merchants/{id}/balance {direction, amount, remark, allow_negative?, request_id?}
 // 调整商户余额：经账本记一笔「后台调账」流水，并写审计日志（含调整前后余额）。
+// request_id 是幂等键（前端打开调账弹窗时生成，超时重试沿用）：同一 request_id 只调一次，
+// 重复提交返回首次的结果并带 duplicate=true；不传时不做幂等（兼容旧调用方）。
 func (h *handler) merchantAdjustBalance(w http.ResponseWriter, r *http.Request) {
 	m, err := h.loadMerchant(r)
 	if err != nil {
@@ -695,6 +697,7 @@ func (h *handler) merchantAdjustBalance(w http.ResponseWriter, r *http.Request) 
 		Amount        money.Amount `json:"amount"`
 		Remark        string       `json:"remark"`
 		AllowNegative bool         `json:"allow_negative"` // 扣减时允许把余额扣成负数
+		RequestID     string       `json:"request_id"`     // 幂等键
 	}
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
@@ -706,12 +709,14 @@ func (h *handler) merchantAdjustBalance(w http.ResponseWriter, r *http.Request) 
 		Check(in.Amount > 0, "调整金额必须大于 0").
 		Check(in.Amount <= maxAdjustAmount, "单次调整金额不能超过 "+maxAdjustAmount.String()+" 元").
 		Required("调整原因", in.Remark).MaxLen("调整原因", in.Remark, 200)
+	in.RequestID = strings.TrimSpace(in.RequestID)
+	v.MaxLen("请求号", in.RequestID, 64)
 	if err := v.Err(); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	operator := me(r).Name
-	rec, err := h.a.Ledger.ChangeAuto(r.Context(), ledger.ChangeInput{
+	rec, dup, err := h.a.Ledger.Adjust(r.Context(), in.RequestID, operator, ledger.ChangeInput{
 		MerchantID: m.ID, Direction: in.Direction, Amount: in.Amount, BizType: model.BalAdjust,
 		Remark: in.Remark + "（操作人：" + operator + "）", AllowNegative: in.Direction == model.DirExpense && in.AllowNegative,
 	})
@@ -719,11 +724,14 @@ func (h *handler) merchantAdjustBalance(w http.ResponseWriter, r *http.Request) 
 		httpx.Fail(w, r, err)
 		return
 	}
-	h.audit(r, actMerchantBalance, idStr(m.ID), map[string]any{
-		"direction": in.Direction, "amount": in.Amount.String(), "remark": in.Remark, "record_id": rec.ID,
-		"balance_before": rec.BalanceBefore.String(), "balance_after": rec.BalanceAfter.String(), "allow_negative": in.AllowNegative,
-	})
-	httpx.OK(w, map[string]any{"record": rec, "balance": rec.BalanceAfter})
+	if !dup {
+		h.audit(r, actMerchantBalance, idStr(m.ID), map[string]any{
+			"direction": in.Direction, "amount": in.Amount.String(), "remark": in.Remark, "record_id": rec.ID,
+			"balance_before": rec.BalanceBefore.String(), "balance_after": rec.BalanceAfter.String(), "allow_negative": in.AllowNegative,
+			"request_id": in.RequestID,
+		})
+	}
+	httpx.OK(w, map[string]any{"record": rec, "balance": rec.BalanceAfter, "duplicate": dup})
 }
 
 // POST /merchants/{id}/unlock

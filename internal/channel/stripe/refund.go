@@ -104,8 +104,8 @@ func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*chann
 
 // RefundQuery 查询退款：列出该笔付款的全部退款，按 metadata.refund_no 定位本次退款。
 //
-// 列表里找不到时判为失败：退款申请是同步受理的，查不到即未受理。
-// 调用方应在发起退款一段时间后再查询，避免与尚在途中的申请竞争。
+// 列表里找不到时判为失败并标记 NotFound：退款申请是同步受理的，查不到通常即未受理，
+// 交易核心在保护期内把 NotFound 当作处理中（见 channel.RefundResult.NotFound）。
 // 接口本身报错（包括 4xx）一律视为结果未知，不会被映射成失败。
 func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*channel.RefundResult, error) {
 	if req == nil || req.Order == nil || req.RefundNo == "" {
@@ -133,7 +133,7 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 			}
 		}
 		if !l.HasMore || len(l.Data) == 0 {
-			return &channel.RefundResult{Status: channel.StatusFailed, Msg: "Stripe 未查询到该笔退款（退款请求未被受理）"}, nil
+			return &channel.RefundResult{Status: channel.StatusFailed, Msg: "Stripe 未查询到该笔退款（退款请求未被受理）", NotFound: true}, nil
 		}
 		q.Set("starting_after", l.Data[len(l.Data)-1].ID)
 	}

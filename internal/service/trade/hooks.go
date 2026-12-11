@@ -40,9 +40,16 @@ type RoutedHook func(ctx context.Context, o *model.Order, ch *model.Channel) map
 type RefundBeforeHook func(ctx context.Context, o *model.Order, amount money.Amount) (undo func(ctx context.Context), err error)
 
 // RefundPrepareTxHook 在事务 A 内、可退金额校验通过之后、扣商户余额之前执行（订单行已加锁）。
-// amount 为本次实际退款金额。返回错误则事务 A 整体回滚——钩子在本事务内的写入一并撤销，不需要补偿。
+// amount 为本次实际退款金额，refundNo 为即将生成的平台退款单号（钩子可据此记录自己做过的动作，
+// 退款最终失败时由 RefundFailTxHook 恢复）。返回错误则事务 A 整体回滚——钩子在本事务内的写入一并撤销，不需要补偿。
 // 分账用它在同一事务里调低尚未发起的分账并退回多预扣的余额。加锁顺序：订单 → 分账单 → 商户。
-type RefundPrepareTxHook func(ctx context.Context, tx pgx.Tx, o *model.Order, amount money.Amount) error
+type RefundPrepareTxHook func(ctx context.Context, tx pgx.Tx, o *model.Order, amount money.Amount, refundNo string) error
+
+// RefundFailTxHook 在一笔退款被确认失败（上游明确拒绝，或管理员确认失败）的补偿事务内执行：
+// 订单行已加锁、退款单已置为失败、orders.refunded 已回滚（o 是回滚后的订单），商户扣款尚未退回。
+// 用于撤销前置钩子与 RefundPrepareTxHook 为这笔退款做过的动作（如恢复被调低的分账、冲回为退款做的分账回退）。
+// 返回错误会回滚本次补偿，退款单保持原状态，稍后重试。加锁顺序同退款成功事务：订单 → 分账单 → 商户。
+type RefundFailTxHook func(ctx context.Context, tx pgx.Tx, o *model.Order, rf *model.Refund) error
 
 // RefundCreditHook 只读地估算本次退款中、前置钩子与 RefundPrepareTxHook 会退回商户余额的金额，
 // 供退款前置校验判断「余额是否足够」（与事务 A 内的扣款保持一致）。amount 为本次实际退款金额。
@@ -57,6 +64,7 @@ type hooks struct {
 	refundBefore []namedHook[RefundBeforeHook]
 	refundPrep   []namedHook[RefundPrepareTxHook]
 	refundCredit []namedHook[RefundCreditHook]
+	refundFail   []namedHook[RefundFailTxHook]
 }
 
 type namedHook[T any] struct {
@@ -220,12 +228,32 @@ func (s *Service) runRefundBefore(ctx context.Context, o *model.Order, amount mo
 	return undoAll, nil
 }
 
-func (s *Service) runRefundPrepareTx(ctx context.Context, tx pgx.Tx, o *model.Order, amount money.Amount) error {
+// OnRefundFailTx 注册退款失败补偿事务内钩子（追加的钩子点，见 RefundFailTxHook）。
+func (s *Service) OnRefundFailTx(name string, fn RefundFailTxHook) {
+	s.hooks.mu.Lock()
+	defer s.hooks.mu.Unlock()
+	s.hooks.refundFail = append(s.hooks.refundFail, namedHook[RefundFailTxHook]{name, fn})
+}
+
+func (s *Service) runRefundFailTx(ctx context.Context, tx pgx.Tx, o *model.Order, rf *model.Refund) error {
+	s.hooks.mu.RLock()
+	list := s.hooks.refundFail
+	s.hooks.mu.RUnlock()
+	for _, h := range list {
+		if err := h.fn(ctx, tx, o, rf); err != nil {
+			s.d.Logger.ErrorContext(ctx, "trade: 退款失败钩子出错，本次补偿回滚", "hook", h.name, "refund_no", rf.RefundNo, "err", err)
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) runRefundPrepareTx(ctx context.Context, tx pgx.Tx, o *model.Order, amount money.Amount, refundNo string) error {
 	s.hooks.mu.RLock()
 	list := s.hooks.refundPrep
 	s.hooks.mu.RUnlock()
 	for _, h := range list {
-		if err := h.fn(ctx, tx, o, amount); err != nil {
+		if err := h.fn(ctx, tx, o, amount, refundNo); err != nil {
 			if _, ok := model.AsBizError(err); !ok {
 				s.d.Logger.ErrorContext(ctx, "trade: 退款准备钩子失败，本次退款未发起", "hook", h.name, "trade_no", o.TradeNo, "err", err)
 			}

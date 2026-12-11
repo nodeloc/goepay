@@ -44,7 +44,7 @@ func enums() map[string][]enumItem {
 	return map[string][]enumItem{
 		"order_status":     enumOf(model.OrderStatusName, model.OrderUnpaid, model.OrderPaid, model.OrderRefunded, model.OrderFrozen),
 		"biz_type":         enumOf(model.BizTypeName, model.BizAPI, model.BizRecharge, model.BizQRCode, model.BizTest),
-		"refund_status":    enumOf(model.RefundStatusName, model.RefundProcessing, model.RefundSuccess, model.RefundFailed),
+		"refund_status":    enumOf(model.RefundStatusName, model.RefundProcessing, model.RefundSuccess, model.RefundFailed, model.RefundAbnormal),
 		"refund_source":    enumOf(model.RefundSourceName, model.RefundSourceAPI, model.RefundSourceMerchant, model.RefundSourceAdmin, model.RefundSourceSystem),
 		"notify_status":    enumOf(model.NotifyStatusName, model.NotifyPending, model.NotifySuccess, model.NotifyAbandoned),
 		"merchant_status":  enumOf(model.MerchantStatusName, model.MerchantNormal, model.MerchantPending, model.MerchantBanned),

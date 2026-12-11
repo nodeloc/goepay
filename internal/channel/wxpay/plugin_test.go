@@ -718,7 +718,7 @@ func TestRefundQuery(t *testing.T) {
 		{"成功（多笔退款中定位本单）", multi("SUCCESS"), channel.StatusSuccess, false},
 		{"处理中", multi("PROCESSING"), channel.StatusProcessing, false},
 		{"已关闭", multi("REFUNDCLOSE"), channel.StatusFailed, false},
-		{"退款异常", multi("CHANGE"), channel.StatusFailed, false},
+		{"退款异常→异常待人工", multi("CHANGE"), channel.StatusAbnormal, false},
 		{"退款单不存在", map[string]string{"result_code": "FAIL", "err_code": "REFUNDNOTEXIST", "err_code_des": "退款订单查询失败"}, channel.StatusFailed, false},
 		{"未知状态", multi("WHAT"), 0, true},
 		{"结果里没有本单", map[string]string{"refund_count": "1", "out_refund_no_0": "R-other", "refund_status_0": "SUCCESS"}, 0, true},
@@ -741,6 +741,9 @@ func TestRefundQuery(t *testing.T) {
 			}
 			if res.Status != tc.want {
 				t.Fatalf("res = %+v", res)
+			}
+			if res.NotFound != (tc.resp["err_code"] == "REFUNDNOTEXIST") {
+				t.Errorf("NotFound = %v", res.NotFound)
 			}
 			if tc.resp["refund_count"] == "2" && res.APIRefundNo != "id1" {
 				t.Errorf("APIRefundNo = %s", res.APIRefundNo)
