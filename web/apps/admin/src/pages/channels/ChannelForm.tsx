@@ -5,6 +5,7 @@ import {
   Can,
   Card,
   Checkbox,
+  CopyButton,
   Descriptions,
   FormField,
   Input,
@@ -111,6 +112,9 @@ const T = {
   no: '无',
   pluginMissing: '插件未注册（例如当前环境未开启测试通道），参数无法编辑，通道也不能开启。',
   configError: '参数无法解密，请重新填写全部参数后保存。',
+  webhook: 'Webhook 地址',
+  webhookHelp: '请把这个地址登记为上游后台的 Webhook 端点（同一上游账户的每条通道各登记自己的地址）。',
+  webhookAfterSave: '该通道需要在上游后台登记 Webhook 地址：保存通道后在这里可以看到并复制。',
   test: '测试',
   enable: '开启',
   disable: '关闭',
@@ -447,6 +451,19 @@ function Editor({ detail, onDeleted }: { detail: ChannelDetail | null; onDeleted
           <>
             {detail?.config_error && <Alert tone="danger">{detail.config_error || T.configError}</Alert>}
             {plugin.note && <Alert tone="info">{plugin.note}</Alert>}
+            {plugin.webhook_by_channel &&
+              (detail?.webhook_url ? (
+                <Alert tone="info" title={T.webhook}>
+                  <span className="gp-copy">
+                    <span className="pa-mono ad-break">{detail.webhook_url}</span>
+                    <CopyButton text={detail.webhook_url} />
+                  </span>
+                  <br />
+                  {T.webhookHelp}
+                </Alert>
+              ) : (
+                <Alert tone="info">{T.webhookAfterSave}</Alert>
+              ))}
             {inputs.length === 0 ? (
               <p className="ad-hint">{T.noParams}</p>
             ) : (

@@ -80,6 +80,14 @@ type Info struct {
 	Note       string   `json:"note,omitempty"`
 	NeedWxMP   bool     `json:"need_wx_mp"`   // 可绑定公众号（JSAPI 取 openid）
 	NeedWxMini bool     `json:"need_wx_mini"` // 可绑定小程序
+
+	// ReportsAmount 可选（追加字段）：插件保证在每个 PaidInfo 里都给出上游实付金额（Amount 或 ForeignAmount）。
+	// 声明后，网关把「金额为 0」视为与订单不一致而拒绝入账，而不是跳过核对。
+	ReportsAmount bool `json:"reports_amount,omitempty"`
+
+	// WebhookByChannel 可选（追加字段）：上游只允许登记一个固定的 Webhook 地址（如 Stripe、PayPal），
+	// 网关为每条通道提供 /pay/notify/ch/{channel_id} 入口，插件须能从通知报文里取出平台订单号（NotifyResult.TradeNo）。
+	WebhookByChannel bool `json:"webhook_by_channel,omitempty"`
 }
 
 // Capabilities 由注册表根据插件实现的可选接口计算得出。
@@ -135,6 +143,17 @@ type Order struct {
 	ClientIP   string
 	CreatedAt  time.Time
 	ExpireAt   time.Time
+
+	// FX 可选（追加字段）：下单时插件经 PayResult.FX 报告、由网关保存的外币报价；没有时为 nil。
+	// 查单、退款应以它为准，而不是按通道当前的汇率重新换算（汇率可能在下单之后被调整过）。
+	FX *FX
+}
+
+// FX 是一笔订单以外币收款时的报价：币种、外币金额（最小货币单位）与当时的汇率。
+type FX struct {
+	Currency string `json:"cur"`   // 小写三位货币代码，如 usd
+	Minor    int64  `json:"minor"` // 外币金额，最小货币单位（美元为美分，日元为 1 日元）
+	Rate     string `json:"rate"`  // 下单时的汇率原文（1 单位外币 = 多少元人民币），空表示 1:1，仅供展示与排查
 }
 
 // Method 是商户请求的接口类型。
@@ -207,6 +226,11 @@ type PaidInfo struct {
 	Buyer      string       // 买家标识（openid / 支付宝 uid）
 	Amount     money.Amount // 上游返回的实付金额；0 表示上游未提供
 	PaidAt     time.Time    // 零值表示未提供
+
+	// Currency / ForeignAmount 可选（追加字段）：以外币收款的通道回报上游实收的币种（小写）与金额（最小货币单位）。
+	// 订单记录了下单时的外币报价（Order.FX）时，网关按它严格核对；ForeignAmount 为 0 表示上游未提供。
+	Currency      string
+	ForeignAmount int64
 }
 
 // PayResult 是发起支付的结果，各字段按 Type 取用。
@@ -223,6 +247,10 @@ type PayResult struct {
 	// 之后经 Order.APITradeNo 传回给 Query / Close；支付成功后以 PaidInfo.APITradeNo 为准覆盖。
 	// 多数上游（支付宝、微信）不需要，留空即可。
 	APITradeNo string
+
+	// FX 可选（追加字段）：以外币下单时的报价（币种、外币金额、汇率）。网关把它保存进订单，
+	// 之后的通知 / 查单按该外币金额严格核对，退款按它折算外币金额（见 Order.FX、RefundRequest.ForeignAmount）。
+	FX *FX
 }
 
 // ErrNeedOpenID 由 Submit 返回，表示需要先经公众号 OAuth 拿到 openid 再重新调用（网关负责完成 OAuth）。
@@ -230,6 +258,11 @@ var ErrNeedOpenID = errors.New("channel: need openid")
 
 // ErrNotSupported 表示通道不支持该支付场景（例如未启用对应子产品）。
 var ErrNotSupported = errors.New("channel: not supported")
+
+// ErrPayUnknown 由 Submit 返回（用 errors.Is 判断，插件可以包装它附带说明）：请求已经发给上游，
+// 但支付结果未知——例如付款码支付超时 / 系统错误，查单没有结论且撤销也没有成功。
+// 网关保持订单未支付，等待异步通知或主动查单确定结果；不能把它当作「支付失败」让买家重新付款。
+var ErrPayUnknown = errors.New("channel: pay result unknown")
 
 // Error 是插件返回的、可以直接展示给商户/买家的业务错误。
 type Error struct {
@@ -321,6 +354,11 @@ type RefundRequest struct {
 	RefundNo string       // 平台退款单号（作为上游的商户退款单号，幂等键）
 	Amount   money.Amount // 本次退款金额
 	Reason   string
+
+	// ForeignAmount 可选（追加字段）：订单以外币收款（Order.FX 非空）时本次退款对应的外币金额（最小货币单位），
+	// 由网关按下单时的报价折算并保存（同一退款单号重试时不变），各笔累计不超过 Order.FX.Minor。
+	// 为 0 时插件自行换算（兼容旧订单）。
+	ForeignAmount int64
 }
 
 type RefundResult struct {

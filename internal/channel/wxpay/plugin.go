@@ -7,6 +7,7 @@
 //	plugin.go    插件结构体、New、Info（参数表单与子产品定义）
 //	client.go    通道参数解析、签名/验签、与上游的 HTTP 往来
 //	submit.go    Submit：按 Method × Device × 子产品选择支付场景
+//	scanpay.go   付款码支付：结果未知时的查单与撤销
 //	notify.go    Notify：异步通知的验签解析
 //	query.go     Query / Close
 //	refund.go    Refund / RefundQuery
@@ -46,11 +47,15 @@ type Plugin struct {
 	deps  channel.Deps
 	nonce func() string
 
-	// 付款码支付遇到「用户支付中」时的轮询参数：先等 2s，再每 3s 查一次，共 6 次。
-	scanFirstWait time.Duration
-	scanInterval  time.Duration
-	scanAttempts  int
-	sleep         func(ctx context.Context, d time.Duration) error
+	// 付款码支付结果未知（用户输入密码中、系统超时、应答丢失）时的查单与撤销参数，见 scanPay。
+	scanFirstWait   time.Duration // USERPAYING 后首次查单前的等待
+	scanInterval    time.Duration // 查单间隔
+	scanAttempts    int           // 查单次数上限
+	scanTimeout     time.Duration // 从提交付款码起算的查单总时长上限
+	reverseAttempts int           // 撤销次数上限（应答 recall=Y 或结果未知时重试）
+	reverseInterval time.Duration // 撤销重试间隔
+	reverseTimeout  time.Duration // 撤销阶段总时长上限（不受原请求取消影响）
+	sleep           func(ctx context.Context, d time.Duration) error
 }
 
 // Option 调整插件的可注入依赖。
@@ -64,12 +69,19 @@ func WithRand(r io.Reader) Option {
 // New 创建插件。
 func New(deps channel.Deps, opts ...Option) *Plugin {
 	p := &Plugin{
-		deps:          deps.WithDefaults(),
-		nonce:         chutil.NewNonce(nil),
-		scanFirstWait: 2 * time.Second,
-		scanInterval:  3 * time.Second,
-		scanAttempts:  6,
-		sleep:         chutil.Sleep,
+		deps:  deps.WithDefaults(),
+		nonce: chutil.NewNonce(nil),
+		// 官方建议：USERPAYING 等待 5 秒后查单；结果未知时轮询查单，累计约 30 秒仍无结论则撤销
+		// （「付款码支付」业务流程图与错误码说明）。总时长取 30 秒也是为了让「提交 + 查单 + 撤销」
+		// 落在网关 HTTP 写超时（60 秒）之内。
+		scanFirstWait:   5 * time.Second,
+		scanInterval:    5 * time.Second,
+		scanAttempts:    10,
+		scanTimeout:     30 * time.Second,
+		reverseAttempts: 3,
+		reverseInterval: 2 * time.Second,
+		reverseTimeout:  20 * time.Second,
+		sleep:           chutil.Sleep,
 	}
 	for _, o := range opts {
 		o(p)

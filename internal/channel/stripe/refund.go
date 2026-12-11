@@ -57,8 +57,9 @@ func refundResult(r *refund) (*channel.RefundResult, error) {
 // Refund 原路退款（创建 Refund），以 Idempotency-Key = RefundNo 幂等：
 // 同一退款单号、相同参数的重复请求不会重复退款。
 //
-// 整单退款（退款金额等于订单金额）时不传 amount，由 Stripe 退回实际收到的全部外币金额，
-// 避免「订单金额换汇」与「退款金额换汇」各自舍入后相差一个最小货币单位；部分退款按当前汇率换算。
+// 整单退款（退款金额等于订单金额）时不传 amount，由 Stripe 退回实际收到的全部外币金额；
+// 部分退款使用网关按下单时的外币报价折算好的 RefundRequest.ForeignAmount（各笔累计不超过实收），
+// 旧订单没有外币报价时才按当前汇率换算。
 //
 // 平台退款单号写在 metadata.refund_no 里，RefundQuery 靠它定位退款。
 func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*channel.RefundResult, error) {
@@ -74,7 +75,7 @@ func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*chann
 	}
 	form := url.Values{}
 	if req.Amount != req.Order.Amount {
-		amount, err := c.toMinor(req.Amount)
+		amount, err := c.refundMinor(req)
 		if err != nil {
 			return nil, err
 		}
@@ -138,4 +139,21 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 		q.Set("starting_after", l.Data[len(l.Data)-1].ID)
 	}
 	return nil, &chutil.NetError{Err: errors.New("该笔付款的退款记录过多，未能定位本次退款")}
+}
+
+// refundMinor 决定部分退款的外币金额：优先使用网关按下单时的报价折算好的金额；
+// 订单的外币报价与通道当前的结算货币不一致（下单后改过货币）时拒绝，避免按错误的货币退款。
+func (c *config) refundMinor(req *channel.RefundRequest) (int64, error) {
+	if fx := req.Order.FX; fx != nil {
+		if !strings.EqualFold(fx.Currency, c.currency) {
+			return 0, channel.NewError("", "订单下单时的结算货币（"+strings.ToUpper(fx.Currency)+"）与通道当前配置不一致，无法自动退款")
+		}
+		if req.ForeignAmount > 0 {
+			if req.ForeignAmount > fx.Minor {
+				return 0, channel.NewError("", "退款的外币金额超过订单实收")
+			}
+			return req.ForeignAmount, nil
+		}
+	}
+	return c.toMinor(req.Amount)
 }

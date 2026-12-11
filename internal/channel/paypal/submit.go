@@ -68,7 +68,11 @@ func (p *Plugin) Submit(ctx context.Context, req *channel.PayRequest) (*channel.
 	if out.ID == "" || link == "" {
 		return nil, channel.NewError("", "PayPal下单失败：未返回支付链接")
 	}
-	return &channel.PayResult{Type: channel.ResultJump, URL: link, APITradeNo: out.ID}, nil
+	fx, err := c.quote(o.Amount)
+	if err != nil {
+		return nil, err
+	}
+	return &channel.PayResult{Type: channel.ResultJump, URL: link, APITradeNo: out.ID, FX: fx}, nil
 }
 
 // description 处理商品描述：PayPal 限制 127 个字符，为空时用订单号兜底。

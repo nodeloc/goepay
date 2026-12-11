@@ -63,7 +63,6 @@ func (p *Plugin) Query(ctx context.Context, ch *channel.Channel, o *channel.Orde
 		if s.PaymentStatus != "paid" {
 			return nil, nil
 		}
-		p.warnAmount(c, o, s.AmountTotal)
 		return paidFromSession(c, s)
 	case strings.HasPrefix(o.APITradeNo, intentPrefix):
 		var pi paymentIntent
@@ -106,26 +105,11 @@ func (p *Plugin) paidFromIntent(c *config, o *channel.Order, pi *paymentIntent) 
 	if received == 0 {
 		received = pi.Amount
 	}
-	p.warnAmount(c, o, received)
-	info := &channel.PaidInfo{APITradeNo: pi.ID, Buyer: pi.ReceiptEmail}
+	info := &channel.PaidInfo{APITradeNo: pi.ID, Buyer: pi.ReceiptEmail, Currency: strings.ToLower(pi.Currency), ForeignAmount: received}
 	if amt, ok := c.toCNY(received); ok {
 		info.Amount = amt
 	}
 	return info, nil
-}
-
-// warnAmount 在上游金额与按当前汇率换算出的订单金额不一致时记一条告警。
-//
-// 未设置汇率时金额会经 PaidInfo.Amount 回传，由网关严格核对；设置了汇率时无法回传，
-// 而后台可能在下单之后调整过汇率，直接拒绝会误伤已经真实付款的订单，所以这里只告警不拦截。
-func (p *Plugin) warnAmount(c *config, o *channel.Order, got int64) {
-	if c.rate == 0 || o.Amount <= 0 {
-		return
-	}
-	if want, err := c.toMinor(o.Amount); err != nil || want != got {
-		p.deps.Logger.Warn("stripe: 上游实付金额与按当前汇率换算的订单金额不一致（汇率可能在下单后调整过）",
-			"trade_no", o.TradeNo, "upstream_minor", got, "expected_minor", want)
-	}
 }
 
 // Close 让未支付订单的 Checkout Session 过期。会话不存在或已过期视为成功；已支付返回错误。

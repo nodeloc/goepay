@@ -163,6 +163,13 @@ func (p *Plugin) Info() channel.Info {
 | `Options` / `Default` | 枚举类必须给出 `Options`，且 `Default` 必须是其中一个选项的值（空串也算，但要有对应的选项） |
 | `Required` | 只影响表单校验；插件里仍然要自己检查，缺失时返回 `*channel.Error` |
 | `Secret` | 密钥、私钥、Webhook 签名密钥等一律设为 `true`：后台读取时不回显原值 |
+
+`Info` 另有两个能力声明（默认 `false`）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `ReportsAmount` | 插件保证每个 `PaidInfo` 都带有可核对的实付金额（`Amount` 或 `ForeignAmount`）。声明后网关把「金额为 0」当作不一致而拒绝入账，而不是跳过核对。`stripe`、`paypal` 已声明 |
+| `WebhookByChannel` | 上游只能为一个账户登记固定的 Webhook 地址（Stripe、PayPal），无法使用带订单号的 `/pay/notify/{trade_no}`。网关为每条通道提供 `/pay/notify/ch/{channel_id}`，后台通道编辑页会显示这个地址供复制。此时 `Notify` 收到的 `req.TradeNo` 为空，**必须**从验签后的报文里取出平台订单号填进 `NotifyResult.TradeNo`；网关再核对该订单确实属于这条通道。与订单无关的事件返回 `TradeNo` 为空、成功应答即可 |
 | `ShowIf` | `"另一个 Key=值"`，条件显示。被引用的字段必须定义在它**之前** |
 | `Sub` | 可以由「子通道」覆盖（见 3.4）。只标注换一个收款主体需要换的参数；接口地址、网关地址一律不得标注 |
 | `Note` | 写清格式、从哪里获取、留空的后果。这是管理员配置时唯一能看到的帮助 |
@@ -254,6 +261,11 @@ AppTypes: []channel.Option{
 | `ResultApp` | `Data` 或 `URL` | APP SDK 的调起参数 |
 | `ResultScan` | `Paid` | 付款码已同步扣款成功，直接带回支付结果 |
 
+以外币收款的插件（配置了结算货币 / 汇率）还应填写 `PayResult.FX`：本次下单的币种（小写）、外币金额（上游接口使用的最小货币单位整数）与汇率原文。网关把它存进订单（`ext.fx`），之后：
+
+- 通知 / 查单回报的 `PaidInfo.Currency` / `PaidInfo.ForeignAmount` 必须与它完全一致，否则拒绝入账并记风控事件——后台在下单后调整汇率不会影响已下单订单的核对；
+- 查单、退款经 `Order.FX` 拿到这份报价；部分退款时网关按下单比例折算好外币金额放在 `RefundRequest.ForeignAmount`（同一退款单号重试时不变，各笔累计不超过实收，累计退满时最后一笔取剩余），插件直接使用它，为 0 时（旧订单）才自行换算。
+
 ### 4.2 设计步骤
 
 1. **先把矩阵写成注释，再写代码。** 把「Method × Device × 子产品 → 调用上游哪个接口、返回哪种 Type」写在 `Submit` 的文档注释里。`mock` 的注释是一个很好的样板：
@@ -278,6 +290,7 @@ AppTypes: []channel.Option{
 | --- | --- | --- |
 | `channel.ErrNotSupported` | 这条通道不支持该场景 | 换通道或提示商户 |
 | `channel.ErrNeedOpenID` | 需要买家的 openid（JSAPI 类） | 完成公众号 OAuth 后带着 `SubOpenID` 重新调用 |
+| 包装了 `channel.ErrPayUnknown` 的错误 | 请求已到上游但结果未知（付款码支付超时 / 系统错误，查单没有结论且撤销没有成功） | 订单保持未支付，提示「支付结果未知，请稍后查询」，等待异步通知或定时查单；不能当作失败 |
 | `*channel.Error` | 可以直接展示给商户或买家的业务错误（配置不完整、上游拒绝下单） | 原样展示 |
 | 其它 `error` | 系统错误 | 记录日志，对外显示通用提示 |
 
@@ -290,7 +303,7 @@ AppTypes: []channel.Option{
 - **商品名。** 上游对长度和字符有各自的限制：按**字符**（rune）截断而不是按字节，为空时用订单号兜底。
 - **上游在下单时就分配单号的情况。** 有些上游不能按商户订单号反查（PayPal 的订单号、Stripe 的会话号）。把这个单号放进 `PayResult.APITradeNo`，网关会保存它，之后经 `Order.APITradeNo` 传回给 `Query` / `Close`。
 - **需要分账的订单。** `req.ProfitSharing` 为 `true` 时，必须在下单参数里要求上游冻结资金，否则钱会直接结算给收款方，之后无法再分账。
-- **付款码（`scan`）。** 上游可能返回「等待买家输入密码」。插件内可以做有限次数的轮询（等待要响应 `ctx` 取消，用 `chutil.Sleep`），超时后要撤销交易，避免平台判定失败之后买家才输完密码。
+- **付款码（`scan`）。** 上游可能返回「等待买家输入密码」「系统错误」，或者应答丢失（超时）。这些都不是失败：要轮询查单（总时长有上限，等待响应 `ctx` 取消，用 `chutil.Sleep`），查到成功即返回已支付；查到非成功的终态、或到时仍无结论，要撤销交易（微信 `/secapi/pay/reverse`、支付宝 `alipay.trade.cancel`，用 `context.WithoutCancel` 派生并加超时，按上游要求重试），避免平台判定失败之后买家才输完密码。撤销成功返回 `*channel.Error`；撤销失败返回包装了 `channel.ErrPayUnknown` 的错误。明确的业务失败（付款码无效、余额不足）直接返回，不必查单。参见 `wxpay/scanpay.go`、`alipay/scanpay.go`。
 
 ---
 
@@ -321,9 +334,9 @@ type NotifyResult struct {
 - **验签失败**：返回 `error`，同时尽量返回带失败应答的 `*NotifyResult`（`Ack` 非空）。网关会把 `Ack` 回给上游并记录错误。
 - **`Ack` 必须符合上游的要求**：有的上游看应答体（`success`、一段 XML、一段 JSON），有的只看状态码。应答错了，上游会一直重发，或者更糟——认为已送达而不再重发。
 - **`TradeNo` 取自验签后的报文**，不要用 `req.TradeNo`（它来自回调 URL 的路径，不在签名保护范围内）。
-- **`PaidInfo.Amount`** 填上游确认的实付金额，上层会与订单金额核对；上游确实不提供时填 0。`PaidAt` 取上游的支付时间，没有就留零值。
+- **`PaidInfo.Amount`** 填上游确认的实付金额（人民币），上层会与订单金额核对；上游确实不提供、或外币换算不可逆时填 0。以外币收款的插件同时填 `Currency` 与 `ForeignAmount`（上游实收的外币最小单位金额），由网关与下单时的外币报价严格核对。`PaidAt` 取上游的支付时间，没有就留零值。
 - **验签失败一定要返回 `error`。** 通知入口只对「验签没通过」的请求按来源 IP 计数限流（真实回调不计数，量再大也不会被挡）：
-  `Notify` 返回 `error == nil` 时，上层（`trade.HandleUpstreamNotify`、进件回调）会调用 `channel.MarkVerified(ctx)` 把本次请求标为真实回调。
+  `Notify` 返回 `error == nil` 时，上层（`trade.HandleUpstreamNotify`、`trade.HandleChannelNotify`、进件回调）会调用 `channel.MarkVerified(ctx)` 把本次请求标为真实回调。
   插件本身不需要调用它；但如果验签失败却返回了 `error == nil`，伪造的请求就不会被计数。
   平台新增的通知入口（服务层代码）需要挂在网关的通知路由分组里（`failGuard`），并在验签通过后调用 `channel.MarkVerified(ctx)`。
 
@@ -341,6 +354,8 @@ type NotifyResult struct {
 实现 `Returner` 可以让买家跳回时立即看到结果，而不必等异步通知。规则与 `Notify` 相同，只是不需要 `Ack`。
 
 同步跳转的参数经过买家的浏览器，**除非上游对它签了名并且你验了签，否则不可信**。上游不签名时有两种做法：不实现 `Returner`（网关以数据库状态为准）；或者像 `paypal` 那样，只把回跳参数当作「去上游查询 / 扣款」的线索，结果完全以上游接口的应答为准。
+
+即使上游签了名，同步跳转参数也可能不带交易状态、可以被重放：`alipay` 的 `Return` 只验签并给出订单号、`Paid` 恒为 `nil`，网关随后主动查单一次（`trade.SyncUpstream`），以查单结果入账。
 
 ---
 
@@ -505,7 +520,7 @@ case err != nil: // 超时、5xx、验签失败：结果未知，原样返回
 - 系统内的金额是 `money.Amount`（`int64`，单位：分）。**整个插件里不允许出现 `float32` / `float64`**。
 - 上游以「元」为单位：用 `amount.String()` 输出（固定两位小数），用 `money.Parse` 解析。
 - 上游以「分」为单位：直接用整数，`strconv.FormatInt(int64(amount), 10)`；解析回来时检查大于 0 且不超过 `money.MaxAmount`。
-- 涉及外币：用 `chutil.Rate`（`ParseRate` / `ToForeign` / `ToCNY`），它用大整数做四舍五入，并区分零小数货币。换算不可逆时不要回传 `PaidInfo.Amount`。
+- 涉及外币：用 `chutil.Rate`（`ParseRate` / `ToForeign` / `ToCNY`），它用大整数做四舍五入，并区分零小数货币。换算不可逆时不要回传 `PaidInfo.Amount`，改为回传 `PaidInfo.Currency` / `ForeignAmount`，并在下单时报告 `PayResult.FX`（见 4.1）。
 - 解析 JSON 里的金额数字时，目标字段用 `int64` 或 `json.Number`，不要解到 `float64` 或 `any` 里。
 
 ### 8.4 来自外部的数据不能改变请求的去向

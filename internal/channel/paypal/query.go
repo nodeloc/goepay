@@ -83,11 +83,15 @@ func (p *Plugin) queryCapture(ctx context.Context, c *config, o *channel.Order) 
 
 // checked 确认查到的付款确实属于这笔平台订单。
 //
-// 未设置汇率时，下单金额完全由订单金额决定，这里顺带核对外币金额；设置了汇率则不核对——
-// 汇率会被管理员不定期调整，下单与查单时的汇率可能不同，核对只会造成误报。
+// 订单记录了下单时的外币报价（Order.FX）时，外币金额经 PaidInfo.ForeignAmount 交给网关严格核对；
+// 旧订单没有报价时，只有未设置汇率才能按订单金额核对——设置了汇率则无法核对（汇率可能在下单后调整过）。
 func (c *config) checked(pay *payment, o *channel.Order) (*channel.PaidInfo, error) {
 	if pay.tradeNo != o.TradeNo {
 		return nil, errors.New("paypal: 上游订单记录的商户订单号与平台订单不一致")
+	}
+	if o.FX != nil {
+		// 由网关入账时按下单时的外币报价严格核对（不一致会拒绝入账并记风控事件，便于人工处理已扣款的订单）
+		return pay.info, nil
 	}
 	if c.rate == 0 {
 		want, err := c.foreign(o.Amount)

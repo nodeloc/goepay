@@ -29,7 +29,8 @@ func notifyParams(req *channel.NotifyRequest) url.Values {
 }
 
 // verified 完成异步通知与同步跳转共用的校验：验签、app_id、seller_id。
-func verified(req *channel.NotifyRequest, params url.Values) error {
+// 证书模式下配置的支付宝公钥证书验签失败时，再用本进程已下载并经根证书校验过的轮换后证书试一次（见 certrotate.go）。
+func (p *Plugin) verified(req *channel.NotifyRequest, params url.Values) error {
 	if req == nil || req.Channel == nil {
 		return errors.New("alipay: 通知请求不完整")
 	}
@@ -38,7 +39,9 @@ func verified(req *channel.NotifyRequest, params url.Values) error {
 		return err
 	}
 	if err := verifyParams(c.alipayPub, params); err != nil {
-		return err
+		if !c.certMode || p.verifyWithRotated(c.appID, params) != nil {
+			return err
+		}
 	}
 	// 同一把支付宝公钥可能对应多个应用，必须确认通知属于本通道的应用。
 	if params.Get("app_id") != c.appID {
@@ -60,7 +63,7 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 		return fail, errors.New("alipay: 通知请求不完整")
 	}
 	params := notifyParams(req)
-	if err := verified(req, params); err != nil {
+	if err := p.verified(req, params); err != nil {
 		return fail, err
 	}
 	res := &channel.NotifyResult{TradeNo: params.Get("out_trade_no"), Ack: textAck("success")}
@@ -84,8 +87,10 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 	return res, nil
 }
 
-// Return 验签并解析同步跳转参数。支付宝只在付款成功后才带签名跳回 return_url，
-// 因此验签通过即视为支付成功；金额仍交由上层与订单核对。
+// Return 验签同步跳转参数，但不据此判定支付成功（Paid 恒为 nil）。
+//
+// 同步跳转经买家浏览器传递，不带 trade_status，且可以被重放到别的会话里；支付宝官方也要求以异步通知
+// 或主动查单的结果为准。验签通过只说明「买家刚从支付宝回来」，网关随后会主动查单一次（trade.SyncUpstream）。
 func (p *Plugin) Return(ctx context.Context, req *channel.NotifyRequest) (*channel.NotifyResult, error) {
 	if req == nil {
 		return nil, errors.New("alipay: 通知请求不完整")
@@ -94,14 +99,8 @@ func (p *Plugin) Return(ctx context.Context, req *channel.NotifyRequest) (*chann
 	if len(params) == 0 {
 		params = req.Form
 	}
-	if err := verified(req, params); err != nil {
+	if err := p.verified(req, params); err != nil {
 		return nil, channel.NewError("", "支付宝返回验证失败")
 	}
-	res := &channel.NotifyResult{TradeNo: params.Get("out_trade_no")}
-	amount, err := money.Parse(params.Get("total_amount"))
-	if err != nil || params.Get("trade_no") == "" {
-		return res, nil
-	}
-	res.Paid = &channel.PaidInfo{APITradeNo: params.Get("trade_no"), Amount: amount}
-	return res, nil
+	return &channel.NotifyResult{TradeNo: params.Get("out_trade_no")}, nil
 }

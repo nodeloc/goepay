@@ -102,6 +102,13 @@ func (s *Service) PayOrder(ctx context.Context, o *model.Order, in PayInput) (*m
 		return o, nil, s.upstreamError(ctx, "下单", o.TradeNo, errors.New("插件返回了空结果"))
 	}
 
+	// 外币收款的通道：记下本次下单的外币报价，之后的通知 / 查单 / 退款以它为准（见 fx.go）
+	if res.FX != nil {
+		if o, err = s.saveFX(ctx, o, res.FX); err != nil {
+			return o, nil, err
+		}
+	}
+
 	// 部分上游在下单时就分配了单号（之后查单 / 关单 / 退款要用），先记下来；支付成功后以通知里的为准
 	if res.APITradeNo != "" && res.APITradeNo != o.APITradeNo {
 		if _, err := store.OrderUpdate(ctx, s.d.Pool, o.TradeNo, store.Fields{"api_trade_no": res.APITradeNo}); err != nil {
@@ -131,6 +138,7 @@ func channelOrder(o *model.Order) *channel.Order {
 		Amount:     o.PayAmount,
 		ClientIP:   o.ClientIP,
 		CreatedAt:  o.CreatedAt,
+		FX:         orderFX(o.Ext),
 	}
 	if o.ExpireAt != nil {
 		co.ExpireAt = *o.ExpireAt
@@ -150,6 +158,11 @@ func (s *Service) upstreamError(ctx context.Context, action, no string, err erro
 			msg = "[" + ce.Code + "]" + msg
 		}
 		return model.ErrUpstream.WithMsg("%s", msg)
+	}
+	if errors.Is(err, channel.ErrPayUnknown) {
+		// 付款码支付等：请求已到上游但结果未知且没能撤销。订单保持未支付，由异步通知或定时查单确定结果
+		s.d.Logger.WarnContext(ctx, "trade: 上游支付结果未知", "action", action, "no", no, "err", err)
+		return model.ErrUpstream.WithMsg("支付结果未知，请稍后查询订单状态；确认之前请勿让买家重复付款")
 	}
 	if errors.Is(err, context.Canceled) {
 		return err
@@ -210,7 +223,8 @@ func (s *Service) SupportsQuery(ctx context.Context, channelID int64) bool {
 }
 
 // Close 关闭未支付订单（同时尝试关闭上游订单）。merchantID 为 0 表示不限（后台 / 定时任务）。
-// 已关闭的订单再次关闭视为成功。上游关单失败只记日志：之后若上游仍然支付成功，MarkPaid 照常入账。
+// 已关闭的订单再次关闭视为成功。上游关单失败时立即查单一次（见 closeUpstream），已支付则补单入账；
+// 这种情况下 Close 返回「订单已支付，不能关闭」。
 func (s *Service) Close(ctx context.Context, merchantID int64, tradeNo string) error {
 	o, err := store.OrderGet(ctx, s.d.Pool, tradeNo)
 	if err != nil {
@@ -242,28 +256,50 @@ func (s *Service) Close(ctx context.Context, merchantID int64, tradeNo string) e
 		}
 		return nil
 	}
-	s.closeUpstream(ctx, o)
+	if s.closeUpstream(ctx, o) {
+		// 关单失败后查单发现买家已经付款：订单已补单入账（关闭标记随之清除）
+		return model.Rejected("订单已支付，不能关闭")
+	}
 	return nil
 }
 
-// closeUpstream 尽力关闭上游订单：通道插件实现了 Closer 才调用，失败只记日志。
-func (s *Service) closeUpstream(ctx context.Context, o *model.Order) {
+// closeUpstream 尽力关闭上游订单：通道插件实现了 Closer 才调用。
+//
+// 上游关单失败时立即向上游查单一次（SyncUpstream）：失败最常见的原因是买家恰好在关单前付了款
+// （微信 ORDERPAID、支付宝 ACQ.TRADE_STATUS_ERROR、Stripe 会话已完成等），此时直接补单入账，
+// 不必等异步通知或定时查单；查单也不能确认时只记日志，之后上游若仍然通知支付成功，MarkPaid 照常入账。
+// 返回 true 表示查单确认已支付并已补单入账。
+func (s *Service) closeUpstream(ctx context.Context, o *model.Order) (paid bool) {
 	if o.ChannelID == 0 {
-		return
+		return false
 	}
 	_, plugin, ch, err := s.channelFor(ctx, o)
 	if err != nil {
-		return
+		return false
 	}
 	c, ok := plugin.(channel.Closer)
 	if !ok {
-		return
+		return false
 	}
 	cctx, cancel := detach(ctx, 20*time.Second)
 	defer cancel()
-	if err := c.Close(cctx, ch, channelOrder(o)); err != nil {
-		s.d.Logger.WarnContext(ctx, "trade: 关闭上游订单失败", "trade_no", o.TradeNo, "err", err)
+	cerr := c.Close(cctx, ch, channelOrder(o))
+	if cerr == nil {
+		return false
 	}
+	s.d.Logger.WarnContext(ctx, "trade: 关闭上游订单失败，改为向上游查单确认", "trade_no", o.TradeNo, "err", cerr)
+	if _, ok := plugin.(channel.Querier); !ok {
+		return false
+	}
+	cur, err := s.SyncUpstream(cctx, o.TradeNo)
+	switch {
+	case err != nil:
+		s.d.Logger.WarnContext(ctx, "trade: 关单失败后查单也未成功，等待上游通知或定时查单", "trade_no", o.TradeNo, "err", err)
+	case cur != nil && cur.Status != model.OrderUnpaid:
+		s.d.Logger.WarnContext(ctx, "trade: 关单失败后查单确认上游已支付，已补单入账", "trade_no", o.TradeNo)
+		return true
+	}
+	return false
 }
 
 // CloseExpired 批量关闭超时未支付的订单（order_expire 任务用），返回本次关闭的数量。

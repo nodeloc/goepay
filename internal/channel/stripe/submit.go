@@ -51,7 +51,11 @@ func (p *Plugin) Submit(ctx context.Context, req *channel.PayRequest) (*channel.
 	if u, err := url.Parse(s.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, channel.NewError("", "Stripe 下单失败：返回的支付链接不合法")
 	}
-	return &channel.PayResult{Type: channel.ResultJump, URL: s.URL, APITradeNo: s.ID}, nil
+	fx, err := c.quote(req.Order.Amount)
+	if err != nil {
+		return nil, err
+	}
+	return &channel.PayResult{Type: channel.ResultJump, URL: s.URL, APITradeNo: s.ID, FX: fx}, nil
 }
 
 // sessionParams 组装创建会话的表单参数。

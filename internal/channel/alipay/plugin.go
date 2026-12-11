@@ -1,14 +1,17 @@
 // Package alipay 实现支付宝官方通道（OpenAPI，RSA2 密钥/证书两种加签方式）。
 //
 // 只使用标准库实现请求构造、签名、验签与证书序列号算法。
-// 插件无状态，每次调用从 *channel.Channel 解析密钥，不做任何缓存。
+// 每次调用从 *channel.Channel 解析密钥，不缓存任何商户密钥；唯一的进程内状态是证书模式下
+// 校验通过的「轮换后的支付宝公钥证书」（公开信息，见 certrotate.go）。
 //
 // 文件组织（各通道插件保持一致，便于对照着新增通道）：
 //
 //	plugin.go       插件结构体、New、Info（参数表单与子产品定义）
 //	client.go       通道参数解析、签名/验签、与上游的 HTTP 往来
 //	cert.go         证书模式的序列号算法（本通道特有）
+//	certrotate.go   证书模式下支付宝公钥证书轮换：下载、校验签发链、缓存
 //	submit.go       Submit：按 Method × Device × 子产品选择支付场景
+//	scanpay.go      付款码支付：结果未知时的查单与撤销
 //	notify.go       Notify / Return：异步通知与同步跳转的验签解析
 //	query.go        Query / Close
 //	refund.go       Refund / RefundQuery
@@ -48,21 +51,35 @@ const (
 type Plugin struct {
 	deps channel.Deps
 
-	// 付款码支付遇到「等待买家输入密码」时的轮询参数：先等 2s，再每 3s 查一次，共 6 次。
-	scanFirstWait time.Duration
-	scanInterval  time.Duration
-	scanAttempts  int
-	sleep         func(ctx context.Context, d time.Duration) error
+	// alipayCerts 缓存轮换后、已通过根证书校验的支付宝公钥证书（键含 appid 与序列号，限容量）。
+	alipayCerts *certCache
+
+	// 付款码支付结果未知（等待买家付款、系统异常、应答丢失）时的查单与撤销参数，见 scanPay。
+	scanFirstWait  time.Duration // 10003（等待买家付款）后首次查单前的等待
+	scanInterval   time.Duration // 查单间隔
+	scanAttempts   int           // 查单次数上限
+	scanTimeout    time.Duration // 从提交付款码起算的查单总时长上限
+	cancelAttempts int           // 撤销次数上限（retry_flag=Y 或结果未知时重试）
+	cancelInterval time.Duration // 撤销重试间隔
+	cancelTimeout  time.Duration // 撤销阶段总时长上限（不受原请求取消影响）
+	sleep          func(ctx context.Context, d time.Duration) error
 }
 
 // New 创建插件。
 func New(deps channel.Deps) *Plugin {
 	return &Plugin{
-		deps:          deps.WithDefaults(),
-		scanFirstWait: 2 * time.Second,
-		scanInterval:  3 * time.Second,
-		scanAttempts:  6,
-		sleep:         chutil.Sleep,
+		deps:        deps.WithDefaults(),
+		alipayCerts: newCertCache(),
+		// 等待买家付款时每 5 秒查一次，累计约 30 秒仍无结论则撤销；撤销按 retry_flag 重试。
+		// 总时长取 30 秒也是为了让「提交 + 查单 + 撤销」落在网关 HTTP 写超时（60 秒）之内。
+		scanFirstWait:  5 * time.Second,
+		scanInterval:   5 * time.Second,
+		scanAttempts:   10,
+		scanTimeout:    30 * time.Second,
+		cancelAttempts: 3,
+		cancelInterval: 2 * time.Second,
+		cancelTimeout:  20 * time.Second,
+		sleep:          chutil.Sleep,
 	}
 }
 

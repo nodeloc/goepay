@@ -576,6 +576,8 @@ func TestScanPay(t *testing.T) {
 		g.on("alipay.trade.query", func(c gwCall) string {
 			return `{"code":"10000","msg":"Success","trade_status":"TRADE_CLOSED"}`
 		})
+		// 交易关闭后同样撤销（官方要求非成功终态撤销），撤销成功才返回失败。
+		g.on("alipay.trade.cancel", func(c gwCall) string { return `{"code":"10000","msg":"Success","action":"close"}` })
 		p := newPlugin(g.srv.Client())
 		_, err := p.Submit(context.Background(), &channel.PayRequest{Channel: keyChannel(g.srv.URL), Order: testOrder(), Method: channel.MethodScan, AuthCode: "28"})
 		var ce *channel.Error
@@ -754,7 +756,8 @@ func TestReturn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.TradeNo != "2026121110000000001" || res.Paid == nil || res.Paid.Amount != 1230 || res.Paid.APITradeNo != "2026121122001400001000000002" {
+	// 同步跳转只验签、给出订单号，不据此判定支付成功（由网关随后主动查单确认）
+	if res.TradeNo != "2026121110000000001" || res.Paid != nil {
 		t.Fatalf("res = %+v", res)
 	}
 	q.Set("total_amount", "0.01")

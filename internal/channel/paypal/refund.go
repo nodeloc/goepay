@@ -14,8 +14,9 @@ import (
 // Refund 原路退款（对扣款单发起退款），以 PayPal-Request-Id=RefundNo 幂等：
 // 同一退款单号、相同参数重复请求不会重复退款，而是返回原退款单。
 //
-// 退款金额按通道汇率从人民币换算为收款货币。整单退款（退款金额等于订单金额）时不传金额，
-// 由 PayPal 退还扣款的全部剩余金额，避免多次换算的舍入误差使最后一笔退不干净。
+// 部分退款使用网关按下单时的外币报价折算好的金额（RefundRequest.ForeignAmount，各笔累计不超过实收），
+// 旧订单没有外币报价时按通道当前汇率换算。整单退款（退款金额等于订单金额）时不传金额，
+// 由 PayPal 退还扣款的全部剩余金额。
 func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*channel.RefundResult, error) {
 	return p.refund(ctx, req, false)
 }
@@ -47,7 +48,7 @@ func (p *Plugin) refund(ctx context.Context, req *channel.RefundRequest, replay 
 	}
 	body := map[string]any{"invoice_id": req.RefundNo}
 	if req.Amount != req.Order.Amount {
-		amount, err := c.amountOf(req.Amount)
+		amount, err := c.refundAmount(req)
 		if err != nil {
 			return nil, err
 		}
