@@ -22,7 +22,54 @@ func get(t *testing.T, h http.Handler, method, target string) *httptest.Response
 	return rec
 }
 
+// noReadyCache 关闭就绪检查结果的缓存（要在依赖故障后立刻看到新结论的测试用）。
+func noReadyCache(t *testing.T) {
+	t.Helper()
+	old := readyCacheTTL
+	readyCacheTTL = 0
+	t.Cleanup(func() { readyCacheTTL = old })
+}
+
+// 回归（安全审查 D9）：健康检查不需要登录，探测结果在进程内短暂缓存——
+// 无论外面打来多少次请求，落到 PostgreSQL / Redis 上的探测每个缓存周期至多一次。
+func TestReadinessCached(t *testing.T) {
+	a, mr := apptest.NewWithRedis(t)
+	old := readyCacheTTL
+	readyCacheTTL = time.Hour
+	t.Cleanup(func() { readyCacheTTL = old })
+	h := newRouter(a)
+	if rec := get(t, h, http.MethodGet, "/readyz"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"redis":"ok"`) {
+		t.Fatalf("readyz：%d %s", rec.Code, rec.Body)
+	}
+	before := mr.CommandCount()
+	acquired := a.Pool.Stat().AcquireCount()
+	for i := 0; i < 200; i++ {
+		for _, p := range []string{"/healthz", "/readyz", "/livez?pg=1", "/livez"} {
+			if rec := get(t, h, http.MethodGet, p); rec.Code != http.StatusOK {
+				t.Fatalf("%s：%d %s", p, rec.Code, rec.Body)
+			}
+		}
+	}
+	if n := mr.CommandCount() - before; n != 0 {
+		t.Fatalf("缓存期内不应再探测 Redis，多了 %d 条命令", n)
+	}
+	if n := a.Pool.Stat().AcquireCount() - acquired; n != 0 {
+		t.Fatalf("缓存期内不应再探测 PostgreSQL，多取了 %d 次连接", n)
+	}
+	// 缓存期内依赖故障：仍返回缓存的结论；缓存过期后反映新状态
+	mr.Close()
+	if rec := get(t, h, http.MethodGet, "/readyz"); !strings.Contains(rec.Body.String(), `"redis":"ok"`) {
+		t.Fatalf("缓存期内应返回缓存的结论：%s", rec.Body)
+	}
+	readyCacheTTL = time.Nanosecond
+	time.Sleep(time.Millisecond)
+	if rec := get(t, h, http.MethodGet, "/readyz"); !strings.Contains(rec.Body.String(), `"redis":"down"`) {
+		t.Fatalf("缓存过期后应重新探测：%s", rec.Body)
+	}
+}
+
 func TestRouter(t *testing.T) {
+	noReadyCache(t)
 	a, mr := apptest.NewWithRedis(t)
 	h := newRouter(a)
 
@@ -100,6 +147,7 @@ func TestRouter(t *testing.T) {
 
 // 配置要求 Redis 时，Redis 故障才判为未就绪；PostgreSQL 故障一律未就绪，且不向外暴露原因。
 func TestReadinessPolicy(t *testing.T) {
+	noReadyCache(t)
 	a, mr := apptest.NewWithRedis(t, func(c *config.Config) { c.RedisRequired = true })
 	h := newRouter(a)
 	if rec := get(t, h, http.MethodGet, "/readyz"); rec.Code != http.StatusOK ||

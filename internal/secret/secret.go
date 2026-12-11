@@ -1,7 +1,12 @@
 // Package secret 提供敏感字段落库用的 AES-256-GCM 加密。
 //
 // 密文格式：enc:v1:<base64(nonce | ciphertext+tag)>，nonce 12 字节随机。
-// Open 对「未带 enc: 前缀」的输入原样返回，因此导入器与测试可以直接写入明文，由后续 Seal 逐步替换。
+// Open 对「未带 enc: 前缀」的输入原样返回：测试造数（testutil 直接写入明文密钥）与早期版本留下的数据依赖这一点；
+// 导入器与所有写入路径都会 Seal，正常运行不会产生新的明文。
+//
+// 已知限制（见 docs/architecture.md 第 5 节「字段加密的边界」）：本包防的是「只拿到数据库、没有主密钥」，
+// 不防能改写数据库的人——明文直通意味着可以直接放入选定的明文值；密文没有绑定表 / 列 / 行（未使用 AAD），
+// 可以把一处的密文原样搬到另一处。两者都以数据库写权限为前提，收紧它们需要新的密文版本与一次全量重加密。
 //
 // 分层约定：store 只存取密文原值；加解密统一在 service 层用注入的 *Box 完成。
 // 需要加密的字段：merchants.api_key、channels.config、*.totp_secret、wx_accounts.appsecret、sys_config 中 is_secret 的项。
@@ -104,7 +109,7 @@ func (b *Box) MustSeal(plain string) string {
 	return s
 }
 
-// Open 解密。不带 enc: 前缀的输入视为明文原样返回；前缀版本未知或校验失败返回 ErrDecrypt。
+// Open 解密。不带 enc: 前缀的输入视为明文原样返回（见包注释的已知限制）；前缀版本未知或校验失败返回 ErrDecrypt。
 func (b *Box) Open(s string) (string, error) {
 	if !IsSealed(s) {
 		return s, nil

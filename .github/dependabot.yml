@@ -1,5 +1,7 @@
-# 按 SHA 固定的 GitHub Actions 与按 digest 固定的 Dockerfile 基础镜像需要定期更新：
-# Dependabot 每周检查一次，同时更新 SHA / digest 与版本号注释。
+# 依赖更新（Dependabot 每周检查一次）：
+#   - 按 SHA 固定的 GitHub Actions 与按 digest 固定的 Dockerfile 基础镜像：同时更新 SHA / digest 与版本号注释；
+#   - Go 模块（主程序与 Go SDK）、前端 pnpm 工作区、各语言 SDK 的依赖清单：有安全公告或新版本时提 PR。
+# 同一生态的小版本 / 补丁更新合并成一个 PR，减少噪音；大版本更新单独提。
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -12,5 +14,45 @@ updates:
 
   - package-ecosystem: docker
     directory: /
+    schedule:
+      interval: weekly
+
+  # ---------------------------------------------------------------- Go
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directory: /sdk/go
+    schedule:
+      interval: weekly
+
+  # ---------------------------------------------------------------- 前端（pnpm 工作区，锁文件在 web/pnpm-lock.yaml）
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      web-minor:
+        update-types: [minor, patch]
+
+  # ---------------------------------------------------------------- SDK
+  - package-ecosystem: npm
+    directory: /sdk/node
+    schedule:
+      interval: weekly
+
+  # pyproject.toml 与 CI 用的 requirements-ci.txt（固定了 cryptography 的版本）
+  - package-ecosystem: pip
+    directory: /sdk/python
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: composer
+    directory: /sdk/php
     schedule:
       interval: weekly

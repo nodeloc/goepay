@@ -25,19 +25,46 @@ import (
 //	/healthz 向后兼容的旧端点：结论与 /readyz 相同，响应体只有 status。
 //
 // 响应只给出各依赖的 ok / down / degraded，不暴露错误详情（写日志）。
+//
+// 这些端点不需要登录。凡是要探测 PostgreSQL / Redis 的，结果都在进程内缓存 readyCacheTTL：
+// 无论外面每秒打来多少次健康检查，落到数据库与 Redis 上的探测每 readyCacheTTL 至多一次。
 
-func livez(a *app.App, alive func() bool) http.HandlerFunc {
+// readyCacheTTL 是就绪检查结果的缓存时长（测试可改为 0 关闭缓存）。
+var readyCacheTTL = 2 * time.Second
+
+// readyCache 缓存就绪检查的结果。同一时刻只有一个请求真正去探测，其余请求等它的结果。
+type readyCache struct {
+	a *app.App
+
+	mu sync.Mutex
+	at time.Time
+	rd app.Readiness
+}
+
+func newReadyCache(a *app.App) *readyCache { return &readyCache{a: a} }
+
+func (c *readyCache) get(ctx context.Context) app.Readiness {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if readyCacheTTL > 0 && !c.at.IsZero() && time.Since(c.at) < readyCacheTTL {
+		return c.rd
+	}
+	// 探测结果要给后面的请求共用：不随发起它的那个请求取消（Ready 自带 3 秒超时）
+	rd := c.a.Ready(context.WithoutCancel(ctx))
+	logReadiness(ctx, c.a, rd)
+	c.rd, c.at = rd, time.Now()
+	return rd
+}
+
+func livez(a *app.App, rc *readyCache, alive func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if alive != nil && !alive() {
 			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "stalled"})
 			return
 		}
-		if r.URL.Query().Get("pg") == "1" && a != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancel()
-			if err := a.Pool.Ping(ctx); err != nil {
-				a.Logger.ErrorContext(r.Context(), "存活检查：PostgreSQL 不可达", "err", err)
+		if r.URL.Query().Get("pg") == "1" && a != nil && rc != nil {
+			if rd := rc.get(r.Context()); rd.PGErr != nil {
 				httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "postgres": "down"})
 				return
 			}
@@ -46,11 +73,10 @@ func livez(a *app.App, alive func() bool) http.HandlerFunc {
 	}
 }
 
-func readyz(a *app.App) http.HandlerFunc {
+func readyz(a *app.App, rc *readyCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		rd := a.Ready(r.Context())
-		logReadiness(r.Context(), a, rd)
+		rd := rc.get(r.Context())
 		body := map[string]string{"status": "ok", "postgres": rd.Postgres, "redis": rd.Redis}
 		if !rd.Ready {
 			body["status"] = "unavailable"
@@ -65,11 +91,10 @@ func readyz(a *app.App) http.HandlerFunc {
 }
 
 // healthz 供旧的负载均衡与容器编排配置探活：只暴露「好 / 不好」，结论与 /readyz 一致（Redis 默认不影响）。
-func healthz(a *app.App) http.HandlerFunc {
+func healthz(a *app.App, rc *readyCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		rd := a.Ready(r.Context())
-		logReadiness(r.Context(), a, rd)
+		rd := rc.get(r.Context())
 		if !rd.Ready {
 			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 			return
@@ -194,13 +219,12 @@ func startOpsServer(a *app.App, alive func() bool) (stop func(), err error) {
 	if addr == "" {
 		return func() {}, nil
 	}
-	if host, _, _ := net.SplitHostPort(addr); !isLoopbackHost(host) {
-		a.Logger.Warn("GOEPAY_METRICS_ADDR 不是本机地址：请确认防火墙只放行监控系统访问", "addr", addr)
-	}
+	// 非本机地址：生产环境须显式设置 GOEPAY_METRICS_ALLOW_REMOTE，否则配置校验阶段就已拒绝启动（见 config）
+	rc := newReadyCache(a)
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", metrics.Handler(collectors(a)...))
-	mux.Handle("GET /livez", livez(a, alive))
-	mux.Handle("GET /readyz", readyz(a))
+	mux.Handle("GET /livez", livez(a, rc, alive))
+	mux.Handle("GET /readyz", readyz(a, rc))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -217,14 +241,6 @@ func startOpsServer(a *app.App, alive func() bool) (stop func(), err error) {
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}, nil
-}
-
-func isLoopbackHost(h string) bool {
-	if h == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
 }
 
 // schedulerAlive 把调度器心跳转成 /livez 的判定：调度循环 30 秒没有运转视为卡死。

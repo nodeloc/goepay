@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"log/slog"
 	"os"
@@ -19,8 +20,17 @@ func validEnv() map[string]string {
 		"GOEPAY_ENV":          "dev",
 		"GOEPAY_DATABASE_URL": "postgres://u:p@127.0.0.1:5546/goepay",
 		"GOEPAY_REDIS_URL":    "redis://127.0.0.1:6391/0",
-		"GOEPAY_MASTER_KEY":   base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		"GOEPAY_MASTER_KEY":   base64.StdEncoding.EncodeToString(testKey()),
 	}
+}
+
+// testKey 返回一把「看起来随机」的固定主密钥（32 个互不相同的字节），生产环境的弱密钥检查不会拒绝它。
+func testKey() []byte {
+	k := make([]byte, 32)
+	for i := range k {
+		k[i] = byte(i*7 + 3)
+	}
+	return k
 }
 
 func TestFromLookupDefaults(t *testing.T) {
@@ -207,5 +217,167 @@ func TestRuntimeResilienceConfig(t *testing.T) {
 	env["GOEPAY_METRICS_ADDR"] = "no-port"
 	if _, err := FromLookup(lookupFrom(env)); err == nil {
 		t.Fatal("非法的指标地址应报错")
+	}
+}
+
+// 回归（安全审查 D10）：生产环境下指标端口监听非本机地址必须显式放行；其它环境只告警。
+func TestMetricsAddrRemote(t *testing.T) {
+	prod := func() map[string]string {
+		env := validEnv()
+		env["GOEPAY_ENV"] = "prod"
+		env["GOEPAY_SITE_URL"] = "https://pay.example.com/"
+		env["GOEPAY_TRUSTED_PROXIES"] = "127.0.0.1"
+		return env
+	}
+	env := prod()
+	env["GOEPAY_METRICS_ADDR"] = "0.0.0.0:9190"
+	if _, err := FromLookup(lookupFrom(env)); err == nil || !strings.Contains(err.Error(), "GOEPAY_METRICS_ALLOW_REMOTE") {
+		t.Fatalf("生产环境非本机指标端口应拒绝启动：%v", err)
+	}
+	env["GOEPAY_METRICS_ALLOW_REMOTE"] = "true"
+	c, err := FromLookup(lookupFrom(env))
+	if err != nil || !c.MetricsAllowRemote {
+		t.Fatalf("显式放行后应能启动：%v", err)
+	}
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "GOEPAY_METRICS_ADDR") {
+		t.Fatalf("放行后仍应告警：%v", c.Warnings)
+	}
+	for _, addr := range []string{"127.0.0.1:9190", "[::1]:9190", "localhost:9190"} {
+		env = prod()
+		env["GOEPAY_METRICS_ADDR"] = addr
+		if c, err := FromLookup(lookupFrom(env)); err != nil || len(c.Warnings) != 0 {
+			t.Fatalf("本机地址 %s 不应拒绝或告警：%v %v", addr, err, c)
+		}
+	}
+	// 非生产环境：不拒绝，只告警
+	env = validEnv()
+	env["GOEPAY_METRICS_ADDR"] = "10.0.0.5:9190"
+	if c, err := FromLookup(lookupFrom(env)); err != nil || len(c.Warnings) != 1 {
+		t.Fatalf("开发环境应只告警：%v %+v", err, c)
+	}
+}
+
+// 回归（安全审查 D10）：生产环境拒绝明显不是随机数的主密钥；随机密钥、以及非生产环境不受影响。
+func TestWeakMasterKey(t *testing.T) {
+	prod := validEnv()
+	prod["GOEPAY_ENV"] = "prod"
+	prod["GOEPAY_SITE_URL"] = "https://pay.example.com/"
+	prod["GOEPAY_TRUSTED_PROXIES"] = "127.0.0.1"
+	for name, key := range map[string][]byte{
+		"全 0":  make([]byte, 32),
+		"重复字节": []byte(strings.Repeat("A", 32)),
+		"短词循环": []byte(strings.Repeat("passw0rd", 4)),
+	} {
+		prod["GOEPAY_MASTER_KEY"] = base64.StdEncoding.EncodeToString(key)
+		if _, err := FromLookup(lookupFrom(prod)); err == nil || !strings.Contains(err.Error(), "不是随机数") {
+			t.Errorf("%s：生产环境应拒绝弱主密钥：%v", name, err)
+		}
+	}
+	// 像口令或十六进制文本的密钥：不拒绝（不能让已经这样部署的实例升级后起不来），只告警
+	for name, key := range map[string][]byte{
+		"十六进制文本": []byte("0123456789abcdef0123456789abcdef"),
+		"一句口令":   []byte("correct horse battery staple!!!!"),
+	} {
+		prod["GOEPAY_MASTER_KEY"] = base64.StdEncoding.EncodeToString(key)
+		c, err := FromLookup(lookupFrom(prod))
+		if err != nil || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "GOEPAY_MASTER_KEY") {
+			t.Errorf("%s：应能启动并告警：%v %+v", name, err, c)
+		}
+	}
+	prod["GOEPAY_MASTER_KEY"] = base64.StdEncoding.EncodeToString(testKey())
+	if c, err := FromLookup(lookupFrom(prod)); err != nil || len(c.Warnings) != 0 {
+		t.Fatalf("正常密钥应接受且不告警：%v", err)
+	}
+	dev := validEnv()
+	dev["GOEPAY_MASTER_KEY"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	if _, err := FromLookup(lookupFrom(dev)); err != nil {
+		t.Fatalf("非生产环境不做弱密钥检查（测试与本地开发常用固定密钥）：%v", err)
+	}
+	// 真正随机的密钥永远不会被这条规则拒绝
+	for i := 0; i < 2000; i++ {
+		k := make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			t.Fatal(err)
+		}
+		if distinctBytes(k) < weakKeyWarn {
+			t.Fatalf("随机密钥被误判为弱密钥：%x", k)
+		}
+	}
+}
+
+// 回归（安全审查 D10）：启动告警——监听本机却没有可信代理；远程数据库不加密；远程 Redis 没有口令。
+func TestConfigWarnings(t *testing.T) {
+	prod := func() map[string]string {
+		env := validEnv()
+		env["GOEPAY_ENV"] = "prod"
+		env["GOEPAY_SITE_URL"] = "https://pay.example.com/"
+		return env
+	}
+	has := func(c *Config, sub string) bool {
+		for _, w := range c.Warnings {
+			if strings.Contains(w, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	// 生产 + 监听本机 + 没有可信代理
+	c, err := FromLookup(lookupFrom(prod()))
+	if err != nil || !has(c, "GOEPAY_TRUSTED_PROXIES") {
+		t.Fatalf("应告警缺少可信代理：%v %v", err, c)
+	}
+	env := prod()
+	env["GOEPAY_TRUSTED_PROXIES"] = "127.0.0.1,::1"
+	if c, err = FromLookup(lookupFrom(env)); err != nil || len(c.Warnings) != 0 {
+		t.Fatalf("配置完整时不应有告警：%v %v", err, c.Warnings)
+	}
+	env = prod()
+	env["GOEPAY_HTTP_ADDR"] = "0.0.0.0:8190" // 直接对外（或容器内）：不假设有反向代理
+	if c, err = FromLookup(lookupFrom(env)); err != nil || has(c, "GOEPAY_TRUSTED_PROXIES") {
+		t.Fatalf("非本机监听不应告警可信代理：%v %v", err, c.Warnings)
+	}
+	// 开发环境不告警（本机直接访问很常见）
+	if c, err = FromLookup(lookupFrom(validEnv())); err != nil || len(c.Warnings) != 0 {
+		t.Fatalf("开发环境默认配置不应有告警：%v %v", err, c.Warnings)
+	}
+
+	// 数据库
+	for url, want := range map[string]bool{
+		"postgres://u:p@db.example.com:5432/goepay?sslmode=disable":     true,
+		"postgres://u:p@10.0.0.9:5432/goepay?sslmode=disable":           true,
+		"postgres://u:p@db.example.com:5432/goepay?sslmode=verify-full": false,
+		"postgres://u:p@db.example.com:5432/goepay":                     false,
+		"postgres://u:p@127.0.0.1:5432/goepay?sslmode=disable":          false,
+		"postgres://u:p@localhost/goepay?sslmode=disable":               false,
+		"postgres://u:p@postgres:5432/goepay?sslmode=disable":           false, // compose 服务名
+		"postgres:///goepay?host=/var/run/postgresql&sslmode=disable":   false,
+	} {
+		env := validEnv()
+		env["GOEPAY_DATABASE_URL"] = url
+		c, err := FromLookup(lookupFrom(env))
+		if err != nil || has(c, "sslmode=disable") != want {
+			t.Errorf("%s：告警=%v 期望 %v（%v）", url, has(c, "sslmode=disable"), want, err)
+		}
+		// 告警里不得带出连接串里的口令
+		for _, w := range c.Warnings {
+			if strings.Contains(w, "u:p@") {
+				t.Errorf("告警不应包含口令：%s", w)
+			}
+		}
+	}
+	// Redis
+	for url, want := range map[string]bool{
+		"redis://cache.example.com:6379/0":         true,
+		"redis://10.0.0.9:6379/0":                  true,
+		"redis://:secret@cache.example.com:6379/0": false,
+		"redis://127.0.0.1:6379/0":                 false,
+		"redis://redis:6379/0":                     false,
+	} {
+		env := validEnv()
+		env["GOEPAY_REDIS_URL"] = url
+		c, err := FromLookup(lookupFrom(env))
+		if err != nil || has(c, "GOEPAY_REDIS_URL") != want {
+			t.Errorf("%s：告警=%v 期望 %v（%v）", url, has(c, "GOEPAY_REDIS_URL"), want, err)
+		}
 	}
 }

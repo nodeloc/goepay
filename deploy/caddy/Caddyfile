@@ -19,6 +19,12 @@ pay.example.com {
 	# }
 	# respond @admin_denied 403
 
+	# 健康检查不对外暴露：/livez（?pg=1 时）与 /readyz 会探测数据库与 Redis，响应里还带有组件状态。
+	# 下面 reverse_proxy 的主动健康检查由 Caddy 直连后端，不受这条规则影响；监控请从本机访问 127.0.0.1:8190/readyz。
+	# /healthz 只返回 ok / unavailable，保留给外部的可用性探测。
+	@internal_health path /livez /readyz
+	respond @internal_health 404
+
 	# Caddy 会设置 X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host，
 	# 并且默认丢弃客户端自带的同名请求头（未配置 trusted_proxies 时），GoePay 据此取得真实来源 IP。
 	reverse_proxy 127.0.0.1:8190 {

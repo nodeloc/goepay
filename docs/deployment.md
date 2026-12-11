@@ -47,16 +47,17 @@ GoePay 是一个单一二进制，前端页面和数据库迁移脚本都内嵌�
 | 变量 | 生产环境的要求 |
 | --- | --- |
 | `GOEPAY_ENV` | **必填，没有默认值**（未设置时拒绝启动），生产设为 `prod`。此时强制要求站点地址为 https、Cookie 带 `Secure`、下发 HSTS，并禁止开启测试通道与内网回调 |
-| `GOEPAY_MASTER_KEY` | **必填，没有默认值**。见[第 9 节](#9-主密钥) |
-| `GOEPAY_DATABASE_URL` | PostgreSQL 连接串。数据库不在本机时请启用 TLS（`sslmode=verify-full`） |
-| `GOEPAY_REDIS_URL` | Redis 连接串，带口令；跨主机时用 `rediss://` |
+| `GOEPAY_MASTER_KEY` | **必填，没有默认值**。见[第 9 节](#9-主密钥)。`prod` 下明显不是随机生成的主密钥（32 字节里不同的字节少于 8 种，例如全 0、重复的短串）会拒绝启动 |
+| `GOEPAY_DATABASE_URL` | PostgreSQL 连接串。数据库不在本机时请启用 TLS（`sslmode=verify-full`）；连接到非本机地址却写了 `sslmode=disable` 时启动会打一条警告 |
+| `GOEPAY_REDIS_URL` | Redis 连接串，带口令；跨主机时用 `rediss://`。连接到非本机地址却没有口令时启动会打一条警告 |
 | `GOEPAY_SITE_URL` | 站点对外根地址，必须是 `https://`，例如 `https://pay.example.com/`。支付回调地址、支付页链接都由它拼出 |
 | `GOEPAY_HTTP_ADDR` | 监听地址。放在反向代理后面时只监听本机（默认 `127.0.0.1:8190`）；容器内为 `0.0.0.0:8190` |
-| `GOEPAY_TRUSTED_PROXIES` | 反向代理的 IP 或网段。**不设置就不会采信任何代理头**，所有请求的来源 IP 都会是反向代理的地址，按 IP 的限流与黑名单会失效 |
+| `GOEPAY_TRUSTED_PROXIES` | 反向代理的 IP 或网段。**不设置就不会采信任何代理头**，所有请求的来源 IP 都会是反向代理的地址，按 IP 的限流与黑名单会失效。`prod` 下只监听本机地址却没有设置它时启动会打一条警告 |
 | `GOEPAY_ALLOW_PRIVATE_NOTIFY`、`GOEPAY_ENABLE_MOCK_CHANNEL` | 保持 `false`（`prod` 下开启会拒绝启动） |
 | `GOEPAY_DEV_SMS_ENDPOINT`、`GOEPAY_DEV_WECHAT_OPEN_BASE`、`GOEPAY_DEV_WECHAT_API_BASE` | 仅开发联调用，生产不要设置（`prod` 下设置会拒绝启动） |
 | `GOEPAY_IP2REGION_V4`、`GOEPAY_IP2REGION_V6` | 可选。IP 归属地离线库路径，默认工作目录下的 `./data/ip2region_v4.xdb`、`./data/ip2region_v6.xdb`，见[第 10 节](#10-日常运维)「IP 归属地库」。systemd 部署请写绝对路径 |
-| `GOEPAY_METRICS_ADDR` | 可选，默认关闭。`/metrics` 与本机健康检查的独立监听地址，**只能是本机或内网地址**，见[第 10 节](#10-日常运维)「监控与健康检查」 |
+| `GOEPAY_METRICS_ADDR` | 可选，默认关闭。`/metrics` 与本机健康检查的独立监听地址，**只能是本机或内网地址**，见[第 10 节](#10-日常运维)「监控与健康检查」。`prod` 下配置为非回环地址会拒绝启动，除非同时设置 `GOEPAY_METRICS_ALLOW_REMOTE=true` |
+| `GOEPAY_METRICS_ALLOW_REMOTE` | 默认 `false`。确认指标端口所在的网络只有监控系统能访问（内网网段、容器网络并有防火墙 / 安全组限制）后，才设为 `true` 以允许 `GOEPAY_METRICS_ADDR` 监听非回环地址 |
 
 超时与降级相关的配置（默认值适合大多数部署，原理见 [架构说明 4.8](architecture.md#48-超时与降级)）：
 
@@ -306,6 +307,8 @@ docker compose up -d
 
 此外，一些防篡改的短令牌（例如支付页链接里的校验串）也由它派生。
 
+主密钥必须是随机生成的（`goepay keygen` 或 `openssl rand -base64 32`）。生产环境启动时会做一次粗略检查：32 字节里不同的字节少于 8 种（全 0、重复字符、把一个短词循环填满）直接拒绝启动；少于 20 种（典型情况是把 32 个十六进制字符当成了密钥）打一条警告。随机生成的密钥不会触发这两条。警告不影响运行——**不要**因为看到警告就直接更换主密钥，原因见下面「关于轮换」。
+
 **丢失**：上述字段全部无法解密，等于所有商户密钥和通道参数作废，需要逐个重新配置。没有任何后门可以恢复。
 
 **泄露**：如果攻击者同时拿到了数据库，上述字段等同于明文。
@@ -320,13 +323,15 @@ docker compose up -d
 
 ## 10. 日常运维
 
-**健康检查**：`server` 的业务端口上有三个端点，响应里只有 `ok` / `down` / `degraded` 这样的状态，具体原因写在日志里：
+**健康检查**：`server` 的业务端口上有三个端点，响应里只有 `ok` / `down` / `degraded` 这样的状态，具体原因写在日志里。对数据库与 Redis 的探测结果在进程内缓存 2 秒，同一时刻只有一个探测在进行，所以反复请求这些端点不会给数据库带来额外压力（代价是状态变化最多晚 2 秒反映出来）：
 
 | 端点 | 含义 | 适合 |
 | --- | --- | --- |
 | `GET /livez` | 进程存活，能响应就返回 200（加 `?pg=1` 时同时要求 PostgreSQL 可达） | 容器 / 进程的重启判定（镜像自带的 `HEALTHCHECK` 用它） |
 | `GET /readyz` | 可接收流量：PostgreSQL 必须可用；Redis 的状态在 `redis` 字段里报告，默认**不**导致 503（`GOEPAY_REDIS_REQUIRED=true` 时才会） | 负载均衡的主动健康检查（`deploy/caddy/Caddyfile` 用它） |
-| `GET /healthz` | 旧端点，保留兼容：结论与 `/readyz` 相同，响应体只有 `status` | 已有的监控配置 |
+| `GET /healthz` | 旧端点，保留兼容：结论与 `/readyz` 相同，响应体只有 `status` | 已有的监控配置、外部的可用性探测 |
+
+`/livez` 与 `/readyz` 是给本机的负载均衡和监控用的，**不要对公网开放**：仓库里的反向代理示例已经拦掉了它们（`deploy/caddy/Caddyfile` 对外返回 404，Caddy 自己的主动健康检查直连后端、不受影响；`deploy/nginx/goepay.conf` 只允许本机访问）。自己写反向代理配置时请照做。`/healthz` 只返回 `ok` / `unavailable`，可以留给外部探测。
 
 Redis 是可降级的：它挂掉时下单、上游回调、商户回调投递照常进行（限流放行、锁改走数据库认领），受影响的是控制台登录、验证码等只存在 Redis 里的状态。因此不应让 Redis 故障触发负载均衡摘除整站——这正是 `/readyz` 默认不看 Redis 的原因。各功能在 Redis 故障时的行为见 [架构说明 4.8](architecture.md#48-超时与降级)。
 
@@ -335,7 +340,7 @@ Redis 是可降级的：它挂掉时下单、上游回调、商户回调投递�
 - `GET /metrics`：Prometheus 文本格式的指标，包括按路由模板的 HTTP 请求数与耗时、按通道插件的上游耗时与错误数、商户回调积压（`goepay_notify_tasks_pending`、`goepay_notify_tasks_oldest_pending_seconds`）、数据库连接池、后台任务执行次数 / 耗时 / 失败次数、Redis 失败与熔断次数、按商户排队数等，完整列表见 [架构说明 4.9](architecture.md#49-可观测性)；
 - `GET /livez`、`GET /readyz`：同上。`worker` 没有业务端口，它的 `/livez` 反映调度循环的心跳（30 秒不运转返回 503）。`server --with-worker` 时同样看调度器心跳。
 
-这个端口不经过反向代理，**只能监听本机或内网地址**，不要映射或转发到公网；配置为非本机地址时进程启动会打一条警告。`server` 与 `worker` 在同一台机器上时要用不同端口（systemd 示例里分别是 9190、9191，写在各自的 unit 里而不是共用的 `goepay.env`）；Compose 部署时 `worker` 容器固定在容器内的 `127.0.0.1:9191` 上提供，供它的健康检查使用。
+这个端口不经过反向代理、没有任何鉴权，**只能监听本机或内网地址**，不要映射或转发到公网。生产环境（`GOEPAY_ENV=prod`）下配置为非回环地址时进程会拒绝启动；确实需要让另一台机器上的 Prometheus 抓取时，先用防火墙 / 安全组把这个端口限制到监控系统，再设置 `GOEPAY_METRICS_ALLOW_REMOTE=true`（此时启动仍会打一条警告作为提醒）。非生产环境只打警告。`server` 与 `worker` 在同一台机器上时要用不同端口（systemd 示例里分别是 9190、9191，写在各自的 unit 里而不是共用的 `goepay.env`）；Compose 部署时 `worker` 容器固定在容器内的 `127.0.0.1:9191` 上提供，供它的健康检查使用。
 
 建议的告警：`goepay_notify_tasks_oldest_pending_seconds` 持续增长（回调投递停滞）、`goepay_redis_breaker_state` 不为 0（Redis 熔断中）、`goepay_pgxpool_acquired_conns` 长时间等于 `goepay_pgxpool_max_conns`（连接池耗尽）、`goepay_worker_job_runs_total{result="error"}` 增长、`goepay_upstream_errors_total` 突增。
 
