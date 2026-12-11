@@ -286,7 +286,8 @@ func (s *Scheduler) dispatch(ctx context.Context) {
 
 // claimAndRun 认领一次到期的运行并执行。
 func (s *Scheduler) claimAndRun(ctx context.Context, j Job) {
-	row, ok, err := store.JobClaim(ctx, s.d.Pool, j.Name, s.d.Now())
+	// 到期判断以数据库时钟为准（本机时钟只用于决定何时去尝试认领）
+	row, ok, err := store.JobClaim(ctx, s.d.Pool, j.Name)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.d.Logger.Warn("worker: 认领任务失败", "job", j.Name, "err", err)

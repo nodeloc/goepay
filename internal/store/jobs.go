@@ -29,11 +29,14 @@ func JobEnsure(ctx context.Context, q db.Querier, name, title string, intervalSe
 
 // JobClaim 原子地认领一次到期的运行：仅当任务启用且 next_run_at 为空或已到期时命中，
 // 并把 next_run_at 推进一个间隔——多个 worker 同时认领只有一个成功。返回认领到的任务行。
-func JobClaim(ctx context.Context, q db.Querier, name string, now time.Time) (*model.Job, bool, error) {
+//
+// 「到期」与「下次运行时间」都用数据库的 now() 判断，而不是调用方进程的时钟：
+// 多台 worker 机器之间有时钟偏差时，快的那台不会提前认领、把运行间隔整体压短。
+func JobClaim(ctx context.Context, q db.Querier, name string) (*model.Job, bool, error) {
 	j, err := getOne[model.Job](ctx, q, `
-		UPDATE jobs SET next_run_at = $2::timestamptz + make_interval(secs => interval_seconds)
-		WHERE name = $1 AND enabled AND (next_run_at IS NULL OR next_run_at <= $2)
-		RETURNING `+cols[model.Job](), name, now)
+		UPDATE jobs SET next_run_at = now() + make_interval(secs => interval_seconds)
+		WHERE name = $1 AND enabled AND (next_run_at IS NULL OR next_run_at <= now())
+		RETURNING `+cols[model.Job](), name)
 	if errors.Is(err, ErrNotFound) {
 		return nil, false, nil
 	}
