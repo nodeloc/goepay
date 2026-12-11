@@ -51,7 +51,7 @@ const (
 type Plugin struct {
 	deps channel.Deps
 
-	// alipayCerts 缓存轮换后、已通过根证书校验的支付宝公钥证书（键含 appid 与序列号，限容量）。
+	// alipayCerts 缓存轮换后、已通过根证书校验的支付宝公钥证书（键含信任范围与序列号，限容量；见 certrotate.go）。
 	alipayCerts *certCache
 
 	// 付款码支付结果未知（等待买家付款、系统异常、应答丢失）时的查单与撤销参数，见 scanPay。

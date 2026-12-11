@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,8 @@ type config struct {
 	appSN     string
 	rootSN    string
 
-	// 证书模式：配置的支付宝公钥证书序列号与支付宝根证书原文，用于识别并校验轮换后的支付宝公钥证书（都是公开信息）。
+	// 证书模式：配置的支付宝公钥证书（及其序列号）与支付宝根证书原文，用于识别并校验轮换后的支付宝公钥证书（都是公开信息）。
+	alipayCert   *x509.Certificate
 	alipayCertSN string
 	rootPEM      string
 
@@ -69,6 +71,9 @@ func loadConfig(ch *channel.Channel, needSign bool) (*config, error) {
 			return nil, channel.NewError("", "支付宝公钥证书格式不正确")
 		}
 		if c.alipayCertSN, err = appCertSN(alipayCert); err != nil {
+			return nil, channel.NewError("", "支付宝公钥证书格式不正确")
+		}
+		if c.alipayCert, err = x509.ParseCertificate(chutil.PEMCertificates(alipayCert)[0]); err != nil {
 			return nil, channel.NewError("", "支付宝公钥证书格式不正确")
 		}
 		c.rootPEM = chutil.Cfg(ch, "root_cert")

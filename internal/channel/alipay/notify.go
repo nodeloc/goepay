@@ -39,7 +39,7 @@ func (p *Plugin) verified(req *channel.NotifyRequest, params url.Values) error {
 		return err
 	}
 	if err := verifyParams(c.alipayPub, params); err != nil {
-		if !c.certMode || p.verifyWithRotated(c.appID, params) != nil {
+		if !c.certMode || p.verifyWithRotated(c, params) != nil {
 			return err
 		}
 	}
