@@ -6,6 +6,10 @@ describe('reauthHint', () => {
   it('只认「需要二次验证」的业务码', () => {
     expect(reauthHint(new ApiError(403, 403, '没有权限'))).toBeNull();
     expect(reauthHint(new ApiError(422, CODE_REAUTH_FAILED, '登录密码不正确'))).toBeNull();
+    // 交易核心的 1101（订单已关闭）等业务码与二次验证无关，不能弹密码框
+    expect(reauthHint(new ApiError(422, 1101, '订单已关闭'))).toBeNull();
+    expect(CODE_REAUTH_REQUIRED).toBe(1006);
+    expect(CODE_REAUTH_FAILED).toBe(1007);
     expect(reauthHint(new Error('x'))).toBeNull();
     expect(reauthHint(null)).toBeNull();
   });

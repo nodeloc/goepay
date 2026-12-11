@@ -115,7 +115,7 @@ async function request<R = unknown>(method: string, path: string, opts: RequestO
 /**
  * 全站共用的 API 客户端。页面里通过 `useApi()` 取，或直接 import。
  * - 任意接口返回 401 时把会话置空，RequireAuth 会带着当前地址跳到登录页；
- * - 接口要求二次验证（业务码 1101）时统一弹出密码框并重发，见 confirmAndRetry。
+ * - 接口要求二次验证（业务码 1006）时统一弹出密码框并重发，见 confirmAndRetry。
  */
 export const api: ApiClient = {
   ...raw,

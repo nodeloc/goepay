@@ -346,3 +346,58 @@ func waitFor(t *testing.T, ok func() bool, msg string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// 回归（安全审查 C4）：站点地址按 URL 校验并规整；操作日志保留期有 90 天下限，存量的过小值读取时按下限执行。
+// 修复前 site_url 是不校验的字符串，cleanup_log_days 可以设成 1。
+func TestSiteURLAndRetentionFloor(t *testing.T) {
+	s, d, _ := newSvc(t)
+	ctx := testutil.Ctx(t)
+
+	for _, bad := range []string{
+		"pay.example.com", "//pay.example.com", "javascript:alert(1)", "mailto:a@example.com", "ftp://pay.example.com", "https://",
+		"https://user:pw@pay.example.com", "https://pay.example.com?x=1", "https://pay.example.com/#frag", "https://pay.example.com/?",
+		"https://pay.example.com//evil.example.net", "https://pay.example .com", "https://pay.example.com\\@evil.example.net",
+	} {
+		if be, ok := model.AsBizError(s.Set(ctx, sysconf.KeySiteURL, bad)); !ok || be.HTTPStatus != 400 {
+			t.Errorf("site_url=%q 应返回 400", bad)
+		}
+	}
+	for in, want := range map[string]string{
+		"https://pay.example.com":          "https://pay.example.com",
+		" https://pay.example.com/ ":       "https://pay.example.com",
+		"http://127.0.0.1:8080/":           "http://127.0.0.1:8080",
+		"https://pay.example.com/gateway/": "https://pay.example.com/gateway",
+		"":                                 "",
+	} {
+		if err := s.Set(ctx, sysconf.KeySiteURL, in); err != nil {
+			t.Errorf("site_url=%q 应通过：%v", in, err)
+			continue
+		}
+		if got := s.GetString(ctx, sysconf.KeySiteURL); got != want {
+			t.Errorf("site_url=%q 规整后应为 %q，实际 %q", in, want, got)
+		}
+	}
+
+	if be, ok := model.AsBizError(s.Set(ctx, sysconf.KeyCleanupLogDays, "89")); !ok || be.HTTPStatus != 400 {
+		t.Fatal("操作日志保留期不能小于 90 天")
+	}
+	if err := s.Set(ctx, sysconf.KeyCleanupLogDays, "90"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set(ctx, sysconf.KeyCleanupNotifyDays, "1"); err != nil {
+		t.Fatalf("其它清理项的下限不变：%v", err)
+	}
+	// 存量值（升级前保存的、导入的、直接改库的）低于下限：读取与展示都按下限
+	if err := store.SysConfigSet(ctx, d.Pool, sysconf.KeyCleanupLogDays, "3", false); err != nil {
+		t.Fatal(err)
+	}
+	s.Invalidate(ctx)
+	if got := s.GetInt(ctx, sysconf.KeyCleanupLogDays); got != 90 {
+		t.Fatalf("低于下限的存量值应按 90 执行：%d", got)
+	}
+	for _, it := range s.Items(ctx) {
+		if it.Key == sysconf.KeyCleanupLogDays && it.Value != "90" {
+			t.Fatalf("设置页应展示实际生效的值：%q", it.Value)
+		}
+	}
+}

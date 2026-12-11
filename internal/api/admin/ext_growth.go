@@ -90,7 +90,8 @@ func (h *handler) mountGrowth(r chi.Router) {
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(perm(model.PermRealnameReview), h.limit("realname-review", 120, time.Minute))
-		r.With(h.limit("realname-reveal", 20, time.Minute), h.reauth).Post("/realname/{id}/reveal", h.realnameReveal)
+		// 查看完整证件号：处理函数自己每次都校验本人密码（password 字段），不走宽限期
+		r.With(h.limit("realname-reveal", 20, time.Minute)).Post("/realname/{id}/reveal", h.realnameReveal)
 		r.Post("/realname/{id}/approve", h.realnameApprove)
 		r.Post("/realname/{id}/reject", h.realnameReject)
 		r.Post("/merchants/{id}/realname/revoke", h.realnameRevoke)

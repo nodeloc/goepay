@@ -8,8 +8,8 @@ import { ApiError } from '@goepay/ui';
  * - 没带密码且不在宽限期内：HTTP 403 + 业务码 `CODE_REAUTH_REQUIRED`，data 说明要不要动态码；
  * - 密码 / 动态码错误：HTTP 422 + 业务码 `CODE_REAUTH_FAILED`。
  */
-export const CODE_REAUTH_REQUIRED = 1101;
-export const CODE_REAUTH_FAILED = 1102;
+export const CODE_REAUTH_REQUIRED = 1006;
+export const CODE_REAUTH_FAILED = 1007;
 /** 登录失败次数过多被锁定（HTTP 429）；二次验证与登录共用同一套阶梯锁定 */
 const STATUS_LOCKED = 429;
 
