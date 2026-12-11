@@ -388,3 +388,24 @@ func TestSchedulerUsesDatabaseClock(t *testing.T) {
 		t.Fatalf("下次运行时间应按数据库时钟推进一个间隔：%+v %v", j, err)
 	}
 }
+
+// 本机时钟比数据库慢：按数据库时钟已到期的任务照常运行，不会等本机时钟追上来。
+func TestSchedulerSlowLocalClock(t *testing.T) {
+	pool := testutil.NewDB(t)
+	ctx := testutil.Ctx(t)
+	slow := func() time.Time { return time.Now().Add(-time.Hour) }
+	s := worker.New(worker.Deps{Pool: pool, Now: slow}, fastOpts)
+	var runs atomic.Int32
+	s.Register(worker.Job{Name: "slow_clock_job", Title: "本机时钟慢", Interval: time.Hour, Run: func(context.Context) error {
+		runs.Add(1)
+		return nil
+	}})
+	if err := store.JobEnsure(ctx, pool, "slow_clock_job", "本机时钟慢", 3600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET next_run_at = now() - interval '1 second' WHERE name = 'slow_clock_job'`); err != nil {
+		t.Fatal(err)
+	}
+	start(t, s)
+	waitFor(t, "按数据库时钟到期的任务应运行", func() bool { return runs.Load() == 1 })
+}

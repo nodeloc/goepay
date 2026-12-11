@@ -73,6 +73,7 @@ type Scheduler struct {
 	loops   map[string]Loop
 	running map[string]bool      // 本进程内正在运行的任务
 	state   map[string]model.Job // jobs 表的本地快照
+	skew    time.Duration        // 数据库时钟 − 本机时钟（refresh 时测得），dispatch 用它判断是否到期
 	started bool
 
 	wg sync.WaitGroup
@@ -247,16 +248,23 @@ func (s *Scheduler) refresh(ctx context.Context) {
 	for _, r := range rows {
 		next[r.Name] = r
 	}
+	// 测一下数据库与本机的时钟差：next_run_at 是按数据库时钟算的，本机时钟慢时不至于迟迟不去认领
+	var dbNow time.Time
+	t0 := s.d.Now()
+	skewOK := s.d.Pool.QueryRow(ctx, `SELECT now()`).Scan(&dbNow) == nil
 	s.mu.Lock()
 	s.state = next
+	if skewOK {
+		s.skew = dbNow.Sub(t0)
+	}
 	s.mu.Unlock()
 }
 
 // dispatch 找出到期的任务并各自启动一个 goroutine 去认领、运行。
 func (s *Scheduler) dispatch(ctx context.Context) {
-	now := s.d.Now()
 	var due []Job
 	s.mu.Lock()
+	now := s.d.Now().Add(s.skew)
 	for name, j := range s.jobs {
 		st, ok := s.state[name]
 		if !ok || !st.Enabled || s.running[name] {
