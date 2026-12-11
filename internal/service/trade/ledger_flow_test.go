@@ -97,6 +97,7 @@ func TestLedgerRecharge(t *testing.T) {
 // 直清：货款不经平台，只记「借 商户可用余额 / 贷 订单手续费收入」；全额退款时退回服务费。
 func TestLedgerOrderDirect(t *testing.T) {
 	e := newEnv(t, func(c *model.Channel) { c.Mode, c.RateBP = model.ChannelModeDirect, 9900 })
+	e.give(100) // 直清通道下单要求余额够付服务费
 	o := e.paid(10000)
 	e.wantLines(o.TradeNo, model.BalOrderFee, map[string]int64{e.avail(): 100, model.AcctIncOrderFee: -100})
 	if _, err := e.refund(o.TradeNo, 10000, ""); err != nil {

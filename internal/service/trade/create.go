@@ -46,7 +46,8 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*model.
 	default:
 		return nil, model.Rejected("商户已被封禁，无法支付！")
 	}
-	external := in.BizType == model.BizAPI || in.BizType == model.BizQRCode
+	// 测试支付的收款方是发起商户自己时与真实收款无异（见 selfTestPay），同样受收款开关与风控约束
+	external := in.BizType == model.BizAPI || in.BizType == model.BizQRCode || selfTestPay(&in)
 	if external && m.PayStatus != model.StatusOn {
 		return nil, model.Rejected("商户未开启收款功能，无法支付！")
 	}
@@ -149,6 +150,9 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*model.
 		}
 		r, err := orderRoute(res, in.Amount, feeMode)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.checkDirectBalance(ctx, in.MerchantID, r); err != nil {
 			return nil, err
 		}
 		applyRoute(o, r)
@@ -298,6 +302,9 @@ func (s *Service) assignRoute(ctx context.Context, rt *routing, m *model.Merchan
 	}
 	r, err := orderRoute(res, o.Amount, fm)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkDirectBalance(ctx, o.MerchantID, r); err != nil {
 		return nil, err
 	}
 	cp := *o

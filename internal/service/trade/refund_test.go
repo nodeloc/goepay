@@ -264,18 +264,19 @@ func TestRefundDeductRules(t *testing.T) {
 
 func TestRefundDirectChannelReturnsFee(t *testing.T) {
 	e := newEnv(t, func(c *model.Channel) { c.Mode, c.RateBP = model.ChannelModeDirect, 9900 })
+	e.give(100)        // 直清通道下单要求余额够付服务费
 	o := e.paid(10000) // 扣服务费 1.00
-	if e.balance() != -100 {
-		t.Fatalf("余额应为 -1.00：%s", e.balance())
+	if e.balance() != 0 {
+		t.Fatalf("余额应为 0.00：%s", e.balance())
 	}
 	// 部分退款：直清不扣余额，服务费暂不退回
 	rf, err := e.refund(o.TradeNo, 4000, "")
-	if err != nil || rf.DeductAmount != 0 || e.balance() != -100 {
+	if err != nil || rf.DeductAmount != 0 || e.balance() != 0 {
 		t.Fatalf("直清部分退款：%v %+v", err, rf)
 	}
 	// 退到全额：退回服务费（只退一次）
 	rf, err = e.refund(o.TradeNo, 0, "")
-	if err != nil || rf.DeductAmount != 0 || e.balance() != 0 {
+	if err != nil || rf.DeductAmount != 0 || e.balance() != 100 {
 		t.Fatalf("直清全额退款后应退回服务费：%v 余额 %s", err, e.balance())
 	}
 	var back int
