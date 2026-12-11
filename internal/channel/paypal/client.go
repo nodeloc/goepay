@@ -117,6 +117,19 @@ func (c *config) quote(a money.Amount) (*channel.FX, error) {
 	return &channel.FX{Currency: strings.ToLower(c.currency), Minor: minor, Rate: c.rateText}, nil
 }
 
+// orderQuote 给出本次下单使用的外币报价：订单已有报价（之前下过单）时原样沿用，没有才按通道当前的汇率换算。
+// 已有报价的货币与通道当前的收款货币不一致（下单后改过货币）时拒绝：原来的 PayPal 订单是按旧货币创建的。
+func (c *config) orderQuote(o *channel.Order) (*channel.FX, error) {
+	if fx := o.FX; fx != nil && fx.Minor > 0 {
+		if !strings.EqualFold(fx.Currency, c.currency) {
+			return nil, channel.NewError("", "订单下单时的收款货币（"+strings.ToUpper(fx.Currency)+"）与通道当前配置不一致，请重新下单")
+		}
+		cp := *fx
+		return &cp, nil
+	}
+	return c.quote(o.Amount)
+}
+
 // refundAmount 生成部分退款的金额对象：优先使用网关按下单时的报价折算好的外币金额；
 // 订单的外币报价与通道当前的收款货币不一致（下单后改过货币）时拒绝。
 func (c *config) refundAmount(req *channel.RefundRequest) (*amountJSON, error) {
