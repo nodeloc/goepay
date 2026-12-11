@@ -54,6 +54,23 @@ func (t *meteredTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
+// TransportWrapper 由包装 http.RoundTripper 的中间层（如指标埋点）实现：需要改动底层 *http.Transport 的代码
+// （例如 chutil.ClientWithCert 附加客户端证书）可以先拆开、改完底层后再按原样包回去，而不是因为类型不符而失败。
+type TransportWrapper interface {
+	// Unwrap 返回被包装的下一层。
+	Unwrap() http.RoundTripper
+	// Rewrap 用同样的包装（同样的插件名等）包住 inner，返回新的一层；不修改接收者。
+	Rewrap(inner http.RoundTripper) http.RoundTripper
+}
+
+// Unwrap 见 TransportWrapper。
+func (t *meteredTransport) Unwrap() http.RoundTripper { return t.base }
+
+// Rewrap 见 TransportWrapper。
+func (t *meteredTransport) Rewrap(inner http.RoundTripper) http.RoundTripper {
+	return &meteredTransport{base: inner, plugin: t.plugin}
+}
+
 // CloseIdleConnections 透传，让 http.Client.CloseIdleConnections 对包装后的客户端仍然有效。
 func (t *meteredTransport) CloseIdleConnections() {
 	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {

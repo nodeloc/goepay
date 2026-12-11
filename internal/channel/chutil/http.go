@@ -129,8 +129,19 @@ func ClientWithCert(base *http.Client, certPEM, keyPEM string) (client *http.Cli
 	if base == nil {
 		base = http.DefaultClient
 	}
+	// 拆开指标埋点等包装层，在最底层的 *http.Transport 上附加证书，再按原顺序包回去
+	var wrappers []channel.TransportWrapper
+	rt := base.Transport
+	for {
+		w, ok := rt.(channel.TransportWrapper)
+		if !ok {
+			break
+		}
+		wrappers = append(wrappers, w)
+		rt = w.Unwrap()
+	}
 	var tr *http.Transport
-	switch t := base.Transport.(type) {
+	switch t := rt.(type) {
 	case nil:
 		tr = http.DefaultTransport.(*http.Transport).Clone()
 	case *http.Transport:
@@ -145,8 +156,12 @@ func ClientWithCert(base *http.Client, certPEM, keyPEM string) (client *http.Cli
 	}
 	tr.TLSClientConfig.Certificates = []tls.Certificate{pair}
 	tr.DisableKeepAlives = true
+	var out http.RoundTripper = tr
+	for i := len(wrappers) - 1; i >= 0; i-- {
+		out = wrappers[i].Rewrap(out)
+	}
 	c := *base
-	c.Transport = tr
+	c.Transport = out
 	return &c, tr.CloseIdleConnections, nil
 }
 

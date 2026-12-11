@@ -155,6 +155,39 @@ func TestClientWithCert(t *testing.T) {
 	}
 }
 
+// 插件实际拿到的是 Deps.WithMetrics 包了一层指标埋点的客户端：附加证书时要拆开包装、改底层 Transport 再包回去，
+// 而不是因为 Transport 类型不是 *http.Transport 就报错（这曾让微信 V2 退款等双向 TLS 接口全部失败）。
+func TestClientWithCertThroughMetricsWrapper(t *testing.T) {
+	var sawCert bool
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawCert = len(r.TLS.PeerCertificates) == 1 && r.TLS.PeerCertificates[0].Subject.CommonName == "client"
+	}))
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	srv.StartTLS()
+	defer srv.Close()
+
+	d := channel.Deps{HTTP: srv.Client()}.WithMetrics("certtest")
+	if _, ok := d.HTTP.Transport.(channel.TransportWrapper); !ok {
+		t.Fatal("WithMetrics 应返回可拆开的包装 Transport")
+	}
+	cert, key := selfSignedPair(t)
+	c, closeIdle, err := ClientWithCert(d.HTTP, cert, key)
+	if err != nil {
+		t.Fatalf("经指标包装的客户端附加证书失败：%v", err)
+	}
+	defer closeIdle()
+	if _, ok := c.Transport.(channel.TransportWrapper); !ok {
+		t.Error("附加证书后应保留指标包装层")
+	}
+	if status, _, err := Get(context.Background(), c, srv.URL); err != nil || status != 200 || !sawCert {
+		t.Fatalf("status = %d err = %v sawCert = %v", status, err, sawCert)
+	}
+	// 原客户端不受影响：仍是不带证书的请求，被服务端拒绝
+	if _, _, err := Get(context.Background(), d.HTTP, srv.URL); err == nil {
+		t.Error("模板客户端被附加了证书")
+	}
+}
+
 type roundTripper struct{}
 
 func (roundTripper) RoundTrip(*http.Request) (*http.Response, error) { return nil, errors.New("x") }
