@@ -56,6 +56,15 @@ type Input struct {
 	// 之后该订单的查询、退款、关单、通知验签、分账都使用同一份叠加后的参数。
 	// 只应标注「换一个收款主体需要换的参数」；接口地址、网关地址等不得标注（否则商户可以借此让平台请求任意地址）。
 	Sub bool `json:"sub,omitempty"`
+
+	// SubIdent 可选（追加字段，只在 Sub 为 true 时有意义）：该可覆盖项只是「收款主体的标识」——服务商模式的子商户号、
+	// 第三方应用的商户授权令牌之类。它不是凭证：换掉它，请求仍然用平台通道自己的密钥签名，上游通知仍然用平台通道
+	// 自己的密钥 / 公钥验签。
+	//
+	// 平台代收通道（支付成功后给商户记余额）下的子通道只允许覆盖带此标记的项；商户号、API 密钥、证书、验签公钥等
+	// 凭证类参数（Sub 为 true 而 SubIdent 为 false）只有商户直清通道的子通道才能覆盖。否则任何有权编辑子通道的人
+	// 都可以给平台代收通道挂一个用自己密钥的子通道，再用这把密钥伪造「支付成功」通知，凭空给商户记余额。
+	SubIdent bool `json:"sub_ident,omitempty"`
 }
 
 // SubInputs 返回插件声明为「可由子通道覆盖」的输入项（按声明顺序）；没有时返回 nil。
@@ -64,6 +73,30 @@ func (i Info) SubInputs() []Input {
 	for _, in := range i.Inputs {
 		if in.Sub {
 			out = append(out, in)
+		}
+	}
+	return out
+}
+
+// SubInputsFor 返回某种通道模式下子通道可以覆盖的输入项（按声明顺序）：商户直清通道（direct 为 true）是全部可覆盖项，
+// 平台代收通道只有标识类的（Input.SubIdent）。没有时返回 nil。
+func (i Info) SubInputsFor(direct bool) []Input {
+	var out []Input
+	for _, in := range i.Inputs {
+		if in.Sub && (direct || in.SubIdent) {
+			out = append(out, in)
+		}
+	}
+	return out
+}
+
+// SubCredentialKeys 返回一份子通道覆盖项里「凭证类」的键（按声明顺序）：值非空、插件声明为可覆盖、但不是标识类的。
+// 平台代收通道下的子通道不允许有这样的键；返回空表示这份覆盖项可以用在平台代收通道上。
+func (i Info) SubCredentialKeys(over map[string]string) []string {
+	var out []string
+	for _, in := range i.Inputs {
+		if in.Sub && !in.SubIdent && over[in.Key] != "" {
+			out = append(out, in.Key)
 		}
 	}
 	return out
@@ -86,7 +119,7 @@ type Info struct {
 	ReportsAmount bool `json:"reports_amount,omitempty"`
 
 	// WebhookByChannel 可选（追加字段）：上游只允许登记一个固定的 Webhook 地址（如 Stripe、PayPal），
-	// 网关为每条通道提供 /pay/notify/ch/{channel_id} 入口，插件须能从通知报文里取出平台订单号（NotifyResult.TradeNo）。
+	// 网关为每条通道提供 /pay/notify/ch/{channel_id} 入口，插件须能从通知报文里取出下单时的商户订单号（NotifyResult.TradeNo）。
 	WebhookByChannel bool `json:"webhook_by_channel,omitempty"`
 }
 
@@ -136,7 +169,7 @@ func (c *Channel) HasAppType(v string) bool {
 
 // Order 是插件可见的订单信息。
 type Order struct {
-	TradeNo    string       // 平台订单号（作为上游的商户订单号）
+	TradeNo    string       // 这笔订单在上游的商户订单号：平台订单号，设置了「上游订单号前缀」时为 前缀 + 平台订单号（由网关在下单时定好）
 	APITradeNo string       // 上游订单号（支付后才有）
 	Name       string       // 商品名
 	Amount     money.Amount // 买家实付金额
@@ -290,7 +323,7 @@ type NotifyRequest struct {
 	Query   url.Values
 	Form    url.Values // application/x-www-form-urlencoded 时已解析
 	Body    []byte
-	TradeNo string // 来自回调 URL 路径，可为空（如代付回调）
+	TradeNo string // 回调 URL 路径所指订单在上游的商户订单号（同 Order.TradeNo），可为空（如代付回调、按通道登记的 Webhook）
 }
 
 // Ack 是需要原样返回给上游的应答。
@@ -305,7 +338,7 @@ type Ack struct {
 // 约定：验签失败返回 error，且尽量同时返回带「失败应答」的 *NotifyResult（Ack 非空）；
 // 验签成功但交易未成功（如等待付款）返回 Paid=nil、error=nil。
 type NotifyResult struct {
-	TradeNo string    // 平台订单号（以通知报文中的为准）
+	TradeNo string    // 通知报文中的商户订单号（即下单时的 Order.TradeNo）；网关据此核对 / 反查订单
 	Paid    *PaidInfo // 非 nil 表示交易成功
 	Ack     Ack
 }
@@ -422,7 +455,7 @@ type Transferer interface {
 // Complaint 是上游的一条交易投诉。
 type Complaint struct {
 	ThirdID   string
-	TradeNo   string // 平台订单号（能关联到时）
+	TradeNo   string // 上游记录的商户订单号（能取到时）；由调用方反查平台订单
 	Kind      string
 	Title     string
 	Content   string

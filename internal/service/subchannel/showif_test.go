@@ -20,7 +20,8 @@ func TestSubInputsResolveParentShowIf(t *testing.T) {
 	}
 	e := newEnv(t)
 	ctx := testutil.Ctx(t)
-	wxChannel := func(spMode string) *model.Channel {
+	// 商户直清通道：凭证类与标识类都可以由子通道覆盖，便于完整检验显示条件的求值
+	wxChannelMode := func(spMode string, mode int16) *model.Channel {
 		cfg := map[string]string{"appid": "wx0000000000000001", "appmchid": "1900000001"}
 		if spMode != "" {
 			cfg["sp_mode"] = spMode
@@ -30,9 +31,10 @@ func TestSubInputsResolveParentShowIf(t *testing.T) {
 			t.Fatal(err)
 		}
 		return testutil.NewChannel(t, e.a.Pool, func(c *model.Channel) {
-			c.Plugin, c.PayTypeID, c.Config = "wxpayn", testutil.PayTypeWxpay, sealed
+			c.Plugin, c.PayTypeID, c.Config, c.Mode = "wxpayn", testutil.PayTypeWxpay, sealed, mode
 		})
 	}
+	wxChannel := func(spMode string) *model.Channel { return wxChannelMode(spMode, model.ChannelModeDirect) }
 	keys := func(in []channel.Input) map[string]channel.Input {
 		out := map[string]channel.Input{}
 		for _, i := range in {
@@ -81,6 +83,26 @@ func TestSubInputsResolveParentShowIf(t *testing.T) {
 		}
 		_, err = e.s.Create(ctx, subchannel.Input{ChannelID: plain.ID, MerchantID: e.m.ID, Name: str("子商户"),
 			Config: map[string]string{"sub_mchid": "1900000109"}}, false)
+		wantStatus(t, err, http.StatusBadRequest)
+	}
+
+	// 平台代收的服务商通道：只能设置子商户号 / 子商户 AppID，服务商自己的商户号、密钥、验签公钥不能被子通道换掉
+	spPlatform := wxChannelMode("1", model.ChannelModePlatform)
+	_, in, err = e.s.SubInputs(ctx, spPlatform.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = keys(in)
+	if len(got) != 2 || got["sub_mchid"].Key == "" || got["sub_appid"].Key == "" {
+		t.Errorf("平台代收的服务商通道只应出现子商户标识：%v", got)
+	}
+	if _, err := e.s.Create(ctx, subchannel.Input{ChannelID: spPlatform.ID, MerchantID: e.m.ID, Name: str("特约商户"),
+		Config: map[string]string{"sub_mchid": "1900000109"}}, false); err != nil {
+		t.Fatalf("服务商模式下挂子商户号应照常可用：%v", err)
+	}
+	for _, k := range []string{"appmchid", "apiv3_key", "mch_private_key", "wechatpay_public_key", "wechatpay_public_key_id", "mch_serial_no", "appid"} {
+		_, err := e.s.Create(ctx, subchannel.Input{ChannelID: spPlatform.ID, MerchantID: e.m.ID, Name: str("换凭证" + k),
+			Config: map[string]string{"sub_mchid": "1900000110", k: "attacker-value"}}, false)
 		wantStatus(t, err, http.StatusBadRequest)
 	}
 }

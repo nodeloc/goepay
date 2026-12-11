@@ -27,7 +27,7 @@ func (p *Plugin) Query(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	}
 	switch resp.str("trade_status") {
 	case "TRADE_SUCCESS", "TRADE_FINISHED":
-		return paidFromTrade(resp, "send_pay_date")
+		return paidFromTrade(resp, "send_pay_date", o.TradeNo)
 	}
 	return nil, nil
 }

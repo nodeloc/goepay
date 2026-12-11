@@ -42,7 +42,7 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 	}
 	data, err := p.call(pctx, c, "/pay/micropay", params, callOpt{})
 	if err == nil {
-		return scanResult(data)
+		return scanResult(data, o.TradeNo)
 	}
 	var wait time.Duration // SYSTEMERROR 与应答丢失：官方要求立即查单
 	var ae *apiError
@@ -60,15 +60,17 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 
 	paid, state := p.pollScan(pctx, c, o.TradeNo, wait)
 	if paid != nil {
-		return scanResult(paid)
+		return scanResult(paid, o.TradeNo)
 	}
 	return nil, p.scanReverse(ctx, c, o.TradeNo, scanFailReason(state))
 }
 
-func scanResult(data map[string]string) (*channel.PayResult, error) {
-	paid, err := paidFrom(data)
+// scanResult 把付款码支付成功的应答转成结果。应答无法核对（缺金额、币种或订单号不对，见 paidFrom）时
+// 买家可能已经被扣款，不能当作失败：按「结果未知」返回，网关保持订单未支付，由异步通知或查单确定。
+func scanResult(data map[string]string, outTradeNo string) (*channel.PayResult, error) {
+	paid, err := paidFrom(data, outTradeNo)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", channel.ErrPayUnknown, err)
 	}
 	return &channel.PayResult{Type: channel.ResultScan, Paid: paid}, nil
 }

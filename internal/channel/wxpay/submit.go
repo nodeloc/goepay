@@ -257,19 +257,36 @@ func (p *Plugin) h5Pay(ctx context.Context, c *config, req *channel.PayRequest) 
 	return &channel.PayResult{Type: channel.ResultJump, URL: mweb}, nil
 }
 
-// paidFrom 从 micropay / orderquery / 通知报文提取支付结果。
-func paidFrom(data map[string]string) (*channel.PaidInfo, error) {
-	info := &channel.PaidInfo{
+// paidFrom 从 micropay / orderquery / 通知报文提取支付结果。outTradeNo 是请求时用的商户订单号；
+// 通知没有对应的请求，传空串（报文里的订单号由网关与订单核对）。
+//
+// 报文必须能证明「这笔交易就是本单、并且以人民币收到了多少钱」，否则一律不作为支付成功（返回错误）：
+//   - 带了 out_trade_no 而与请求的不一致；
+//   - 没有 total_fee，或金额不是正数——网关按金额核对订单，缺了它就无从核对；
+//   - 标价币种 fee_type 存在且不是 CNY：此时 total_fee 是外币金额，不能与人民币订单金额相比
+//     （本插件下单时不传 fee_type，默认即 CNY；cash_fee_type 是买家的支付币种，不影响标价）。
+func paidFrom(data map[string]string, outTradeNo string) (*channel.PaidInfo, error) {
+	if out := data["out_trade_no"]; outTradeNo != "" && out != "" && out != outTradeNo {
+		return nil, errors.New("wxpay: 上游返回的商户订单号与请求的订单不一致")
+	}
+	if cur := data["fee_type"]; cur != "" && !strings.EqualFold(cur, "CNY") {
+		return nil, errors.New("wxpay: 上游交易的标价币种不是人民币，不予入账")
+	}
+	s := data["total_fee"]
+	if s == "" {
+		return nil, errors.New("wxpay: 上游支付结果缺少金额，不予入账")
+	}
+	amt, err := parseFen(s)
+	if err != nil {
+		return nil, err
+	}
+	if amt <= 0 {
+		return nil, errors.New("wxpay: 上游返回的金额不是正数，不予入账")
+	}
+	return &channel.PaidInfo{
 		APITradeNo: data["transaction_id"],
 		Buyer:      chutil.FirstNonEmpty(data["openid"], data["sub_openid"]),
 		PaidAt:     chutil.ParseBeijing(wxTimeLayout, data["time_end"]),
-	}
-	if s := data["total_fee"]; s != "" {
-		amt, err := parseFen(s)
-		if err != nil {
-			return nil, err
-		}
-		info.Amount = amt
-	}
-	return info, nil
+		Amount:     amt,
+	}, nil
 }

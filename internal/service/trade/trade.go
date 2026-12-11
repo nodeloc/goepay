@@ -85,6 +85,7 @@ type Service struct {
 
 	rollSeq   sync.Map // roll_id → *atomic.Int64：Redis 不可用时的顺序轮询游标
 	touchedAt sync.Map // channel_id → time.Time：最近一次写 channels.last_paid_at 的时间（节流）
+	subWarned sync.Map // sub_channel_id → time.Time（子通道的 updated_at）：已告警过「平台代收通道下覆盖了凭证」（见 sub.go）
 }
 
 // New 创建交易服务。

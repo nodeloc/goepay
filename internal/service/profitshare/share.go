@@ -49,9 +49,11 @@ func (s *Service) upstreamOf(ctx context.Context, tradeNo string) (*upstream, er
 	return &upstream{order: o, sharer: sharer, ch: ch}, nil
 }
 
+// channelOrder 把订单转成插件可见的形状。与交易核心一致，TradeNo 是订单在上游的商户订单号
+// （model.Order.UpstreamTradeNo，设置了「上游订单号前缀」时带前缀），不是平台订单号。
 func channelOrder(o *model.Order) *channel.Order {
 	co := &channel.Order{
-		TradeNo: o.TradeNo, APITradeNo: o.APITradeNo, Name: o.Name, Amount: o.PayAmount,
+		TradeNo: o.UpstreamTradeNo(), APITradeNo: o.APITradeNo, Name: o.Name, Amount: o.PayAmount,
 		ClientIP: o.ClientIP, CreatedAt: o.CreatedAt,
 	}
 	if o.ExpireAt != nil {

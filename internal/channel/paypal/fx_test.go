@@ -28,6 +28,70 @@ func TestSubmitReportsFXQuote(t *testing.T) {
 	}
 }
 
+// 订单已有下单时的报价：再次下单沿用它（请求金额与回报的报价都不变），不按通道当前的汇率重算。
+// PayPal 以 PayPal-Request-Id 幂等，重复提交拿回的是原金额的订单；报价若被重算，就会与实际扣款金额对不上。
+func TestSubmitReusesStoredFXQuote(t *testing.T) {
+	s := newPPServer(t)
+	s.reply("POST /v2/checkout/orders", http.StatusCreated, createdResp("payer-action"))
+	p, _ := newPlugin(s.srv.Client())
+	submit := func(ch *channel.Channel, fx *channel.FX) (*channel.PayResult, error) {
+		o := testOrder()
+		o.FX = fx
+		return p.Submit(context.Background(), &channel.PayRequest{
+			Channel: ch, Order: o, Method: channel.MethodWeb,
+			ReturnURL: "https://pay.example.com/pay/return/" + testTradeNo,
+		})
+	}
+	sentAmount := func() amountJSON {
+		t.Helper()
+		var body struct {
+			PurchaseUnits []struct {
+				Amount amountJSON `json:"amount"`
+			} `json:"purchase_units"`
+		}
+		if err := json.Unmarshal(s.last().Body, &body); err != nil || len(body.PurchaseUnits) != 1 {
+			t.Fatalf("请求体不符：%s", s.last().Body)
+		}
+		return body.PurchaseUnits[0].Amount
+	}
+
+	// 首次下单：汇率 7.2，报价 1.71 美元。
+	first, err := submit(testChannel(s.srv.URL, "exchange_rate", "7.2"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sentAmount(); got.Value != "1.71" || got.CurrencyCode != "USD" {
+		t.Fatalf("首次下单金额 = %+v", got)
+	}
+
+	// 后台把汇率改成 6.5 后买家再次打开收银台：仍按 1.71 美元下单，回报的报价不变。
+	again, err := submit(testChannel(s.srv.URL, "exchange_rate", "6.5"), first.FX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sentAmount(); got.Value != "1.71" || got.CurrencyCode != "USD" {
+		t.Fatalf("再次下单金额 = %+v，want 沿用首次的 1.71 USD（而不是按当前汇率换算的 1.89）", got)
+	}
+	if again.FX == nil || *again.FX != *first.FX {
+		t.Fatalf("再次下单的报价 = %+v，want %+v", again.FX, first.FX)
+	}
+
+	// 没有报价的订单按当前汇率换算。
+	fresh, err := submit(testChannel(s.srv.URL, "exchange_rate", "6.5"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sentAmount(); got.Value != "1.89" || fresh.FX == nil || fresh.FX.Minor != 189 || fresh.FX.Rate != "6.5" {
+		t.Fatalf("新订单金额 = %+v 报价 = %+v", got, fresh.FX)
+	}
+
+	// 下单后通道收款货币被改：原来的 PayPal 订单是旧货币的，拒绝再次下单。
+	var ce *channel.Error
+	if _, err := submit(testChannel(s.srv.URL, "currency", "EUR"), first.FX); !errors.As(err, &ce) {
+		t.Fatalf("货币不一致应拒绝：%v", err)
+	}
+}
+
 func TestCaptureReportsForeignAmount(t *testing.T) {
 	c, err := loadConfig(testChannel("", "exchange_rate", "7.2"))
 	if err != nil {

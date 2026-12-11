@@ -48,7 +48,8 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 // returnLanding 是上游同步跳转的落地页。
 //
 // 同步跳转参数来自买家浏览器，可以被任意伪造，所以这里绝不凭参数本身判定支付成功：
-//   - 通道插件实现了 channel.Returner 时，先验签；验签通过、订单号一致且上游确认已支付，才调用 trade.MarkPaid（幂等）；
+//   - 通道插件实现了 channel.Returner 时，先验签；验签通过、报文里的商户订单号就是这笔订单的上游订单号
+//     （model.Order.UpstreamTradeNo）且上游确认已支付，才调用 trade.MarkPaid（幂等）；
 //   - 否则向上游主动查单一次（trade.SyncUpstream，结果来自上游而非浏览器），之后一律以数据库里的订单状态为准；
 //   - 仍未到账则展示「支付结果确认中」并轮询，等待上游异步通知。
 func (h *Handler) returnLanding(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +108,9 @@ func (h *Handler) confirmByReturn(r *http.Request, o *model.Order) {
 	if !ok {
 		return
 	}
-	req := &channel.NotifyRequest{Channel: ch, Method: r.Method, Header: r.Header, Query: r.URL.Query(), TradeNo: o.TradeNo}
+	// 插件只认识订单在上游的商户订单号（设置了「上游订单号前缀」时带前缀）
+	upNo := o.UpstreamTradeNo()
+	req := &channel.NotifyRequest{Channel: ch, Method: r.Method, Header: r.Header, Query: r.URL.Query(), TradeNo: upNo}
 	if r.Method == http.MethodPost {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -130,7 +133,7 @@ func (h *Handler) confirmByReturn(r *http.Request, o *model.Order) {
 	if res == nil || res.Paid == nil {
 		return
 	}
-	if res.TradeNo != o.TradeNo {
+	if res.TradeNo != upNo {
 		h.log.Warn("paypage: 同步跳转中的订单号与地址不一致，忽略", "trade_no", o.TradeNo, "plugin", mc.Plugin)
 		return
 	}

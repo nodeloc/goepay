@@ -56,9 +56,10 @@ func (p *Plugin) parse(req *channel.NotifyRequest) (*channel.NotifyResult, error
 	if params["trade_status"] != "TRADE_SUCCESS" {
 		return res, nil
 	}
+	// 金额必须存在且为正数：网关按它核对订单金额，缺失或为 0 的通知不能当作支付成功
 	amount, err := money.Parse(params["money"])
-	if err != nil {
-		return nil, errors.New("epay: 通知的金额格式不正确")
+	if err != nil || amount <= 0 {
+		return nil, errors.New("epay: 通知的金额缺失或格式不正确")
 	}
 	res.Paid = &channel.PaidInfo{APITradeNo: params["trade_no"], Buyer: params["buyer"], Amount: amount}
 	return res, nil

@@ -226,7 +226,8 @@ var (
 // 返回值是需要原样写回上游的应答；任何情况下都不会把内部错误细节放进应答。
 //
 //   - 验签失败：返回插件给出的失败应答（没有则为 "fail"），并记一条风控事件；
-//   - 通知里的订单号与回调地址里的不一致：拒绝；
+//   - 通知里的商户订单号不是这笔订单的上游订单号（model.Order.UpstreamTradeNo，见 upstream.go）：拒绝。
+//     这既挡住「把别的订单的通知发到这个地址」，也挡住共用上游账户的其它系统里同号订单的通知；
 //   - 入账时发生内部错误：返回 500，让上游稍后重试。
 func (s *Service) HandleUpstreamNotify(ctx context.Context, in UpstreamNotify) channel.Ack {
 	o, err := store.OrderGet(ctx, s.d.Pool, in.TradeNo)
@@ -249,8 +250,9 @@ func (s *Service) HandleUpstreamNotify(ctx context.Context, in UpstreamNotify) c
 		s.d.Logger.ErrorContext(ctx, "trade: 处理上游通知时载入通道失败", "trade_no", in.TradeNo, "err", err)
 		return ackRetry
 	}
+	upNo := o.UpstreamTradeNo()
 	res, err := plugin.Notify(ctx, &channel.NotifyRequest{
-		Channel: ch, Method: in.Method, Header: in.Header, Query: in.Query, Form: in.Form, Body: in.Body, TradeNo: in.TradeNo,
+		Channel: ch, Method: in.Method, Header: in.Header, Query: in.Query, Form: in.Form, Body: in.Body, TradeNo: upNo,
 	})
 	if err != nil {
 		// 不记录通知原文：里面可能有签名与敏感字段
@@ -264,8 +266,10 @@ func (s *Service) HandleUpstreamNotify(ctx context.Context, in UpstreamNotify) c
 	if res == nil {
 		return ackFail
 	}
-	if res.TradeNo != "" && res.TradeNo != in.TradeNo {
-		s.d.Logger.WarnContext(ctx, "trade: 上游通知的订单号与回调地址不一致", "path_trade_no", in.TradeNo, "ip", in.ClientIP)
+	// 报文里的商户订单号必须是这笔订单的上游订单号；支付成功的通知不允许不带订单号
+	if res.TradeNo != upNo && (res.TradeNo != "" || res.Paid != nil) {
+		s.d.Logger.WarnContext(ctx, "trade: 上游通知的订单号与回调地址不一致", "path_trade_no", in.TradeNo,
+			"upstream_no", upNo, "notify_no", truncateLog(res.TradeNo), "ip", in.ClientIP)
 		if s.d.Risk != nil {
 			s.d.Risk.Record(ctx, o.MerchantID, model.RiskNotifyFail,
 				"订单 "+in.TradeNo+" 的回调地址收到了其它订单的通知，来源 IP "+in.ClientIP, "")
@@ -296,8 +300,9 @@ func (s *Service) applyNotify(ctx context.Context, tradeNo string, res *channel.
 // HandleChannelNotify 处理按通道登记的上游 Webhook（ANY /pay/notify/ch/{channel_id}）。
 //
 // Stripe、PayPal 等上游只允许为一个账户登记固定的 Webhook 地址，无法使用带订单号的 /pay/notify/{trade_no}。
-// 流程：按通道配置验签 → 从通知报文取平台订单号（Stripe 为 metadata.trade_no，PayPal 为 custom_id）→
-// 确认订单确实属于该通道 → 入账。只对声明了 Info.WebhookByChannel 的插件开放。
+// 流程：按通道配置验签 → 从通知报文取下单时写入的商户订单号（Stripe 为 metadata.trade_no，PayPal 为 custom_id；
+// 即订单的上游订单号，设置了前缀时带前缀）→ 按它反查订单（OrderByUpstreamNo）→ 确认订单确实属于该通道 → 入账。
+// 只对声明了 Info.WebhookByChannel 的插件开放。
 //
 //   - 通道不存在 / 插件不支持：404；验签失败：插件给出的失败应答（记日志，不写风控事件——还不知道属于哪个商户）；
 //   - 验签通过但不是本平台关心的事件（没有订单号）、订单不存在、或订单属于其它通道（同一上游账户登记了多个端点）：
@@ -307,7 +312,7 @@ func (s *Service) HandleChannelNotify(ctx context.Context, channelID int64, in U
 	if channelID <= 0 {
 		return ackNotFound
 	}
-	_, plugin, ch, err := s.channelWithSub(ctx, channelID, 0)
+	_, plugin, ch, err := s.channelWithSub(ctx, channelID, 0, nil)
 	if err != nil {
 		if _, ok := model.AsBizError(err); ok {
 			s.notifyNotFound.Add(1)
@@ -335,13 +340,13 @@ func (s *Service) HandleChannelNotify(ctx context.Context, channelID int64, in U
 	if res.TradeNo == "" {
 		return pickAck(res, ackOK) // 与订单无关的事件：确认收到即可
 	}
-	o, err := store.OrderGet(ctx, s.d.Pool, res.TradeNo)
+	o, err := s.OrderByUpstreamNo(ctx, res.TradeNo)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			s.d.Logger.InfoContext(ctx, "trade: 通道 Webhook 的订单不存在，已忽略", "channel_id", channelID, "trade_no", truncateLog(res.TradeNo))
+			s.d.Logger.InfoContext(ctx, "trade: 通道 Webhook 的订单不存在，已忽略", "channel_id", channelID, "upstream_no", truncateLog(res.TradeNo))
 			return pickAck(&channel.NotifyResult{Ack: res.Ack}, ackOK)
 		}
-		s.d.Logger.ErrorContext(ctx, "trade: 处理通道 Webhook 时读取订单失败", "trade_no", res.TradeNo, "err", err)
+		s.d.Logger.ErrorContext(ctx, "trade: 处理通道 Webhook 时读取订单失败", "upstream_no", truncateLog(res.TradeNo), "err", err)
 		return ackRetry
 	}
 	if o.ChannelID != channelID {

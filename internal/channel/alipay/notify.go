@@ -39,7 +39,7 @@ func (p *Plugin) verified(req *channel.NotifyRequest, params url.Values) error {
 		return err
 	}
 	if err := verifyParams(c.alipayPub, params); err != nil {
-		if !c.certMode || p.verifyWithRotated(c.appID, params) != nil {
+		if !c.certMode || p.verifyWithRotated(c, params) != nil {
 			return err
 		}
 	}
@@ -73,10 +73,11 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 	default:
 		return res, nil
 	}
+	// 金额必须存在且为正数：网关按它核对订单金额，缺失或为 0 的通知不能当作支付成功
 	amount, err := money.Parse(params.Get("total_amount"))
-	if err != nil {
+	if err != nil || amount <= 0 {
 		fail.TradeNo = res.TradeNo
-		return fail, errors.New("通知的金额格式不正确")
+		return fail, errors.New("通知的金额缺失或格式不正确")
 	}
 	res.Paid = &channel.PaidInfo{
 		APITradeNo: params.Get("trade_no"),

@@ -90,8 +90,13 @@ func TestMerchantSubChannels(t *testing.T) {
 	}
 
 	// 平台添加的不能由商户删除
+	// 平台代收通道下的子通道只能填标识类参数，不能覆盖通知密钥这类收款凭证
+	if _, err := e.a.SubChannel.Create(ctx, subchannel.Input{ChannelID: platform.ID, MerchantID: m.ID, Name: strp("平台配置"),
+		Config: map[string]string{"secret": mySubSecret}}, false); err == nil {
+		t.Fatal("平台代收通道下的子通道不应允许覆盖通知密钥")
+	}
 	admin, err := e.a.SubChannel.Create(ctx, subchannel.Input{ChannelID: platform.ID, MerchantID: m.ID, Name: strp("平台配置"),
-		Config: map[string]string{"secret": mySubSecret}}, false)
+		Config: map[string]string{"sub_mchid": "1900000109"}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

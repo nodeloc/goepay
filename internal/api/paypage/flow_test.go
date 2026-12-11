@@ -585,3 +585,51 @@ func skipIfStubPage(t *testing.T, rec *httptest.ResponseRecorder) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// 设置了「上游订单号前缀」：mock「上游」拿到的商户订单号带前缀，买家页面、商户回调与跳转参数里仍是平台订单号。
+func TestMockPayFlowWithUpstreamPrefix(t *testing.T) {
+	e := newEnv(t, paypage.Options{})
+	ctx := testutil.Ctx(t)
+	if err := e.a.Conf.Set(ctx, sysconf.KeyUpstreamTradeNoPrefix, "GP"); err != nil {
+		t.Fatal(err)
+	}
+	o := e.create()
+	if o.UpstreamNo != "GP"+o.TradeNo || strings.HasPrefix(o.TradeNo, "GP") {
+		t.Fatalf("订单应记下带前缀的上游订单号：trade_no=%q upstream_no=%q", o.TradeNo, o.UpstreamNo)
+	}
+	submit := e.path(trade.PageSubmit, o.TradeNo)
+
+	// 手机端：mock 通道返回的跳转地址里是上游订单号
+	rec := e.get(submit, withUA(uaMobile))
+	wantStatus(t, rec, http.StatusFound)
+	if loc := rec.Header().Get("Location"); !strings.HasSuffix(loc, "/pay/mock/"+o.UpstreamNo) {
+		t.Fatalf("mock 通道收到的商户订单号应带前缀：%q", loc)
+	}
+	// 入口按上游订单号找到订单，再跳到以平台订单号寻址的页面
+	rec = e.get("/pay/mock/" + o.UpstreamNo)
+	wantStatus(t, rec, http.StatusFound)
+	mockPath := e.path(trade.PageMock, o.TradeNo)
+	if loc := rec.Header().Get("Location"); loc != mockPath {
+		t.Fatalf("入口应跳到 %q，实际 %q", mockPath, loc)
+	}
+	// 带前缀的订单不能用裸的平台订单号当作上游订单号找到
+	wantStatus(t, e.get("/pay/mock/"+o.TradeNo), http.StatusNotFound)
+
+	rec = e.do(http.MethodPost, mockPath, url.Values{}, withUA(uaMobile))
+	wantStatus(t, rec, http.StatusOK)
+	wantContains(t, rec, "支付成功")
+	paid := e.order(o.TradeNo)
+	if paid.Status != model.OrderPaid || paid.APITradeNo != "MOCK"+o.UpstreamNo {
+		t.Fatalf("订单应已支付：status=%d api_trade_no=%q", paid.Status, paid.APITradeNo)
+	}
+
+	// 给商户的跳转参数里只有平台订单号
+	st := e.status(o.TradeNo)
+	u, err := url.Parse(st.Redirect)
+	if err != nil || !st.Paid {
+		t.Fatalf("支付后的状态不正确：%+v", st)
+	}
+	if q := u.Query(); q.Get("trade_no") != o.TradeNo || strings.Contains(u.RawQuery, o.UpstreamNo) {
+		t.Fatalf("商户看到的订单号应是平台订单号：%s", u.RawQuery)
+	}
+}

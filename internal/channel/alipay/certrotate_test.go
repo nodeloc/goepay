@@ -88,14 +88,28 @@ func newCA(name string, parent *testCA) *testCA {
 	return &testCA{cert: c, key: key, pem: certPEM(der)}
 }
 
+// alipaySubject 是测试里「支付宝公钥证书」的主体；换证后通用名可以不同，组织信息不变。
+func alipaySubject(cn string) pkix.Name {
+	return pkix.Name{Country: []string{"CN"}, Organization: []string{"Test Alipay"}, OrganizationalUnit: []string{"Alipay.com"}, CommonName: cn}
+}
+
 // issueLeaf 用 CA 签发一张「支付宝公钥证书」，返回 证书 + 中间证书 的 PEM（与支付宝下发的文件结构一致）与其 SN。
 func issueLeaf(ca *testCA, key *rsa.PrivateKey, notAfter time.Time) (string, string) {
+	return issueLeafFor(ca, key, notAfter, alipaySubject("test-alipay-public-key"), false)
+}
+
+// issueLeafFor 签发主体为 subject 的证书；isCA 为 true 时签成 CA 证书。
+func issueLeafFor(ca *testCA, key *rsa.PrivateKey, notAfter time.Time, subject pkix.Name, isCA bool) (string, string) {
 	tpl := &x509.Certificate{
 		SerialNumber: nextSerial(),
-		Subject:      pkix.Name{Country: []string{"CN"}, Organization: []string{"Test Alipay"}, OrganizationalUnit: []string{"Alipay.com"}, CommonName: "test-alipay-public-key"},
+		Subject:      subject,
 		NotBefore:    rotNotBefore,
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	if isCA {
+		tpl.IsCA, tpl.BasicConstraintsValid = true, true
+		tpl.KeyUsage |= x509.KeyUsageCertSign
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -193,6 +207,16 @@ func rotChannel(gw string) *channel.Channel {
 	return ch
 }
 
+// rotConfig 解析通道参数（只为拿到轮换相关的字段，不解析私钥）。
+func rotConfig(t *testing.T, ch *channel.Channel) *config {
+	t.Helper()
+	c, err := loadConfig(ch, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 type logBuf struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -247,14 +271,28 @@ func TestAlipayCertRotation(t *testing.T) {
 		params := signedNotify(v)
 		sig, _ := rsa2Sign(rotNewKey, signContent(params, "sign_type"))
 		params.Set("sign", sig)
-		if err := p.verifyWithRotated("2021000000000001", params); err != nil {
+		cfg := rotConfig(t, ch)
+		if err := p.verifyWithRotated(cfg, params); err != nil {
 			t.Errorf("用轮换后的证书验签通知失败: %v", err)
 		}
-		if err := p.verifyWithRotated("2021000000000002", params); err == nil {
+		// 缓存的证书只在同一份信任依据（appid + 配置的支付宝公钥证书 + 根证书）下可见。
+		otherApp := rotChannel(g.srv.URL)
+		otherApp.Config["appid"] = "2021000000000002"
+		if err := p.verifyWithRotated(rotConfig(t, otherApp), params); err == nil {
 			t.Error("缓存的证书只能用于同一个应用")
 		}
+		otherRoot := rotChannel(g.srv.URL)
+		otherRoot.Config["root_cert"] = rogueRoot.pem
+		if err := p.verifyWithRotated(rotConfig(t, otherRoot), params); err == nil {
+			t.Error("根证书不同的通道不能用到别的通道校验过的证书")
+		}
+		otherCert := rotChannel(g.srv.URL)
+		otherCert.Config["alipay_cert"] = rotExpPEM
+		if err := p.verifyWithRotated(rotConfig(t, otherCert), params); err == nil {
+			t.Error("配置的支付宝公钥证书不同的通道不能用到别的通道校验过的证书")
+		}
 		params.Set("trade_status", "TRADE_CLOSED")
-		if err := p.verifyWithRotated("2021000000000001", params); err == nil {
+		if err := p.verifyWithRotated(cfg, params); err == nil {
 			t.Error("篡改后的通知不应验签通过")
 		}
 	})
@@ -311,6 +349,62 @@ func TestAlipayCertRotation(t *testing.T) {
 				t.Error("配置的证书能验签时不应下载")
 			}
 		})
+	}
+}
+
+// 只校验签发链不够：支付宝根证书同样签发商户的应用公钥证书。轮换后的证书必须是签给支付宝的非 CA 证书，
+// 即主体（国家 / 组织 / 部门）与通道配置的支付宝公钥证书一致。
+func TestAlipayCertRotationPinsSubject(t *testing.T) {
+	rotationKeys(t)
+	merchant := pkix.Name{Country: []string{"CN"}, Organization: []string{"Example Merchant Ltd"}, OrganizationalUnit: []string{"Alipay.com"}, CommonName: "2088000000000001-2021000000000009"}
+	cases := map[string]struct {
+		subject pkix.Name
+		isCA    bool
+		ok      bool
+	}{
+		"同一主体、通用名不同：接受":   {alipaySubject("test-alipay-public-key-2031"), false, true},
+		"同一个根签给别的主体：拒绝":   {merchant, false, false},
+		"部门不同：拒绝":         {pkix.Name{Country: []string{"CN"}, Organization: []string{"Test Alipay"}, OrganizationalUnit: []string{"Other"}, CommonName: "x"}, false, false},
+		"主体一致但是 CA 证书：拒绝": {alipaySubject("test-alipay-public-key"), true, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			leafPEM, sn := issueLeafFor(rotInter, rotNewKey, rotNotAfter, tc.subject, tc.isCA)
+			g := newRotGateway(t)
+			g.certSN = sn
+			g.download = func(string) (string, *rsa.PrivateKey, string) { return leafPEM, rotNewKey, sn }
+			p, _ := rotPlugin(g.srv.Client())
+			paid, err := p.Query(context.Background(), rotChannel(g.srv.URL), testOrder())
+			if tc.ok {
+				if err != nil || paid == nil || paid.Amount != 1230 {
+					t.Fatalf("paid = %+v err = %v", paid, err)
+				}
+				return
+			}
+			if err == nil || !chutil.IsUnknownOutcome(err) {
+				t.Fatalf("err = %v，want 结果未知", err)
+			}
+			if p.alipayCerts.len() != 0 {
+				t.Error("未通过校验的证书不能缓存")
+			}
+		})
+	}
+
+	// 直接核对 verifyAlipayCert 的判定与原因。
+	pinned := rotConfig(t, rotChannel("https://alipay.example.com/gateway.do")).alipayCert
+	root := rootPEM + rotRoot.pem
+	if _, err := verifyAlipayCert(rotNewPEM, root, rotNewSN, pinned, fixedNow); err != nil {
+		t.Fatalf("正常轮换的证书应通过: %v", err)
+	}
+	appLeaf, appSN := issueLeafFor(rotInter, rotNewKey, rotNotAfter, merchant, false)
+	if _, err := verifyAlipayCert(appLeaf, root, appSN, pinned, fixedNow); err == nil || !strings.Contains(err.Error(), "主体") {
+		t.Errorf("签给别的主体的证书应因主体不一致被拒: %v", err)
+	}
+	if _, err := verifyAlipayCert(rotNewPEM, root, rotNewSN, nil, fixedNow); err == nil {
+		t.Error("没有可比对的配置证书时应拒绝")
+	}
+	if _, err := verifyAlipayCert(rotNewPEM, root, rotNewSN, &x509.Certificate{}, fixedNow); err == nil {
+		t.Error("配置证书没有组织信息时应拒绝")
 	}
 }
 

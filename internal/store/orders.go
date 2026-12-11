@@ -45,6 +45,28 @@ func OrderGetByAPITradeNo(ctx context.Context, q db.Querier, apiTradeNo string) 
 		ORDER BY created_at DESC LIMIT 1`, apiTradeNo)
 }
 
+// OrderGetByUpstreamNo 按「发给上游通道的商户订单号」查询订单（上游通知 / 投诉等只带回这个单号时用）。
+//
+// 上游订单号是 orders.upstream_no；该列为空的订单（未设置前缀时下的单）就是 trade_no 本身。带前缀的单号形如
+// 前缀（字母开头、至多 model.MaxUpstreamPrefixLen 位字母数字）+ trade_no，这里枚举每一种切分得到候选 trade_no，
+// 走主键查询后再要求 upstream_no 与整个单号完全相等——不需要给 upstream_no 单独建索引，
+// 也不会把「恰好以另一笔订单号结尾」的单号误认成那笔订单。
+func OrderGetByUpstreamNo(ctx context.Context, q db.Querier, no string) (*model.Order, error) {
+	if no == "" {
+		return nil, ErrNotFound
+	}
+	cands := []string{no}
+	for i := 1; i <= model.MaxUpstreamPrefixLen && i < len(no); i++ {
+		if model.ValidUpstreamPrefix(no[:i]) {
+			cands = append(cands, no[i:])
+		}
+	}
+	return getOne[model.Order](ctx, q, `
+		SELECT `+cols[model.Order]()+` FROM orders
+		WHERE trade_no = ANY($1) AND CASE WHEN upstream_no = '' THEN trade_no ELSE upstream_no END = $2
+		ORDER BY upstream_no DESC LIMIT 1`, cands, no)
+}
+
 // OrderInsert 插入订单并回填 o。
 //
 // CreatedAt 为零值时取 now()；TradeDate 为零值时取创建时间在业务时区（Asia/Shanghai）的日期，不依赖会话时区。
@@ -55,18 +77,18 @@ func OrderInsert(ctx context.Context, q db.Querier, o *model.Order) error {
 			trade_no, out_trade_no, api_trade_no, merchant_id, biz_type, pay_type_id, channel_id, name,
 			amount, pay_amount, merchant_amount, profit, refunded, rate_bp, channel_mode, status,
 			notify_url, return_url, param, sign_version, client_ip, device, domain, buyer, ext,
-			created_at, expire_at, paid_at, closed_at, trade_date, sub_channel_id, province
+			created_at, expire_at, paid_at, closed_at, trade_date, sub_channel_id, province, upstream_no
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8,
 			$9, $10, $11, $12, $13, $14, $15, $16,
 			$17, $18, $19, $20, $21, $22, $23, $24, $25::jsonb,
 			COALESCE($26, now()), $27, $28, $29,
-			COALESCE($30, (COALESCE($26, now()) AT TIME ZONE 'Asia/Shanghai')::date), $31, $32
+			COALESCE($30, (COALESCE($26, now()) AT TIME ZONE 'Asia/Shanghai')::date), $31, $32, $33
 		) RETURNING `+cols[model.Order](),
 		o.TradeNo, o.OutTradeNo, o.APITradeNo, o.MerchantID, o.BizType, o.PayTypeID, o.ChannelID, o.Name,
 		o.Amount, o.PayAmount, o.MerchantAmount, o.Profit, o.Refunded, o.RateBP, o.ChannelMode, o.Status,
 		o.NotifyURL, o.ReturnURL, o.Param, o.SignVersion, o.ClientIP, o.Device, o.Domain, o.Buyer, jsonOr(o.Ext, "{}"),
-		nullTime(o.CreatedAt), o.ExpireAt, o.PaidAt, o.ClosedAt, o.TradeDate, o.SubChannelID, o.Province)
+		nullTime(o.CreatedAt), o.ExpireAt, o.PaidAt, o.ClosedAt, o.TradeDate, o.SubChannelID, o.Province, o.UpstreamNo)
 	if err != nil {
 		return err
 	}

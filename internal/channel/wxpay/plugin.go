@@ -115,10 +115,10 @@ func (p *Plugin) Info() channel.Info {
 				Note: "粘贴 apiclient_cert.pem 的全部内容；仅退款、付款码撤销、企业付款需要"},
 			{Key: "sslkey", Sub: true, Label: "商户证书私钥", Type: channel.InputTextarea, Secret: true,
 				Note: "粘贴 apiclient_key.pem 的全部内容"},
-			{Key: "sub_mch_id", Sub: true, Label: "子商户号", Type: channel.InputText,
+			{Key: "sub_mch_id", Sub: true, SubIdent: true, Label: "子商户号", Type: channel.InputText,
 				Note: "服务商模式：填写后以上 AppID、商户号、密钥与证书均为服务商的，平台以服务商身份替该特约商户（sub_mch_id）收款。" +
 					"普通商户留空；一般在子通道中为每个商户分别填写"},
-			{Key: "sub_appid", Sub: true, Label: "子商户AppID", Type: channel.InputText,
+			{Key: "sub_appid", Sub: true, SubIdent: true, Label: "子商户AppID", Type: channel.InputText,
 				Note: "可选，仅服务商模式：子商户的公众号/小程序/移动应用 AppID（sub_appid），须已与子商户号绑定"},
 			{Key: "api_base", Label: "接口地址", Type: channel.InputText,
 				Note: "可留空，默认 " + defaultAPIBase},
@@ -132,5 +132,7 @@ func (p *Plugin) Info() channel.Info {
 		Note:       "AppID 填写已认证的服务号/小程序/开放平台应用皆可，需要在微信支付商户平台关联该 AppID。JSAPI 支付需为通道绑定公众号或小程序；退款、企业付款、分账等资金操作需要填写 API 证书。",
 		NeedWxMP:   true,
 		NeedWxMini: true,
+		// 支付结果通知、查单、付款码应答都带 total_fee（缺失或为 0 时插件直接报错）：网关把没有金额的支付结果视为不一致
+		ReportsAmount: true,
 	}
 }

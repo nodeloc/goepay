@@ -15,7 +15,8 @@ func TestAdminSubChannelCRUD(t *testing.T) {
 	e := setup(t)
 	c, a := e.super()
 	m := testutil.NewMerchant(t, e.a.Pool)
-	ch := testutil.NewChannel(t, e.a.Pool)
+	// 覆盖通知密钥这类收款凭证只在商户直清通道下允许
+	ch := testutil.NewChannel(t, e.a.Pool, func(c *model.Channel) { c.Mode = model.ChannelModeDirect })
 
 	// 可覆盖输入项
 	in := c.get("/channels/" + id(ch.ID) + "/sub-inputs").ok()
@@ -84,7 +85,24 @@ func TestAdminSubChannelCRUD(t *testing.T) {
 	if !f.boolean("profit_sharing") || !f.boolean("sub_required") || f.boolean("sub_self_service") {
 		t.Fatalf("开关不符：%s", f.Raw)
 	}
-	c.put("/channels/"+id(ch.ID)+"/features", map[string]any{"sub_self_service": true}).fail(http.StatusUnprocessableEntity, 0)
+	// 自助添加只能在商户直清通道上开放
+	plat := testutil.NewChannel(t, e.a.Pool)
+	c.put("/channels/"+id(plat.ID)+"/features", map[string]any{"sub_self_service": true}).fail(http.StatusUnprocessableEntity, 0)
+
+	// 平台代收通道：只列出标识类输入项；带凭证的请求被拒绝，只填标识的可以保存
+	pin := c.get("/channels/" + id(plat.ID) + "/sub-inputs").ok()
+	if n := len(pin.list("inputs")); n == 0 || n >= len(in.list("inputs")) {
+		t.Fatalf("平台代收通道应只列出标识类输入项：%s", pin.Raw)
+	}
+	pin.lacks(`"key":"secret"`)
+	c.post("/sub-channels", map[string]any{"channel_id": plat.ID, "merchant_id": m.ID, "name": "代收-凭证",
+		"config": map[string]string{"secret": subTestSecret}}).fail(http.StatusBadRequest, 0)
+	c.post("/sub-channels", map[string]any{"channel_id": plat.ID, "merchant_id": m.ID, "name": "代收-凭证2",
+		"config": map[string]string{"sub_mchid": "1900000109", "secret": subTestSecret}}).fail(http.StatusBadRequest, 0)
+	ps := c.post("/sub-channels", map[string]any{"channel_id": plat.ID, "merchant_id": m.ID, "name": "代收-子商户号",
+		"config": map[string]string{"sub_mchid": "1900000109"}}).ok()
+	c.put("/sub-channels/"+id(int64(ps.num("sub_channel.id"))), map[string]any{
+		"config": map[string]string{"secret": subTestSecret}}).fail(http.StatusBadRequest, 0)
 }
 
 func TestAdminSubChannelPerms(t *testing.T) {

@@ -32,7 +32,7 @@ func (p *Plugin) Query(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	if c.sp() && data["sub_mch_id"] != c.subMchID {
 		return nil, errors.New("wxpay: 查单结果与请求的子商户不一致")
 	}
-	return paidFrom(data)
+	return paidFrom(data, o.TradeNo)
 }
 
 // Close 关闭未支付订单（closeorder）。订单不存在或已关闭视为成功；已支付返回错误。
