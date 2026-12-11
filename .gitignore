@@ -5,6 +5,9 @@
 /docs/ref/
 *.sql.gz
 *.dump
+# 数据库导出：一律忽略；只有 migrations/ 下的迁移脚本需要跟踪
+*.sql
+!/migrations/*.sql
 
 # 本地环境与凭据（.env.example 例外）
 .env
@@ -12,6 +15,18 @@
 !.env.example
 *.local
 *.credentials
+
+# 证书与私钥（商户 / 平台 / 通道证书一律不入库；测试用密钥在测试中现场生成）
+*.pem
+*.p12
+*.pfx
+*.key
+
+# 部署目录下的运行数据（数据卷、备份等）
+/deploy/data/
+
+# 本地 AI 助手 / 编辑器会话数据
+.claude/
 
 # IP 归属地数据（ip2region xdb，由 make ipdb 下载，不随仓库分发）
 /data/*.xdb

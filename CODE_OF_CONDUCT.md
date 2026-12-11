@@ -1,6 +1,6 @@
 <!--
-  本文件为 Contributor Covenant 2.1 原文（英文），未作改动，仅填写了举报联系方式。
-  发布前请把下面的 conduct@example.com 替换为项目维护者的真实联系方式（占位）。
+  本文件为 Contributor Covenant 2.1 原文（英文），仅在 Enforcement 一节填写了举报方式：
+  通过 GitHub 私下联系项目维护者（不公开邮箱）。
 -->
 
 # Contributor Covenant Code of Conduct
@@ -41,7 +41,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement at conduct@example.com (placeholder — replace before publishing). All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement by contacting the maintainers of the [nodeloc/goepay](https://github.com/nodeloc/goepay) repository privately through GitHub, for example via the contact details on their GitHub profiles (please do not report conduct issues in public issues or discussions). All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 

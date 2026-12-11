@@ -19,7 +19,7 @@
 
 ```sh
 make dev-up                     # 启动本地 PostgreSQL（127.0.0.1:5546）与 Redis（127.0.0.1:6391），仅绑定本机
-cp .env.example .env            # 本地配置；.env 已被 .gitignore 忽略
+cp .env.example .env            # 本地开发配置（默认 GOEPAY_ENV=dev、http 本机地址）；.env 已被 .gitignore 忽略
 sed -i "s|^GOEPAY_MASTER_KEY=.*|$(go run ./cmd/goepay keygen 2>/dev/null)|" .env
 make migrate
 go run ./cmd/goepay admin create --username admin --super
