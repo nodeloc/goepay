@@ -381,7 +381,7 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if _, err := p.execute(cctx, c, "alipay.trade.cancel", map[string]any{"out_trade_no": o.TradeNo}, nil); err != nil {
-		p.deps.Logger.Warn("alipay: 付款码支付超时后撤销交易失败", "trade_no", o.TradeNo, "err", err.Error())
+		p.deps.Logger.WarnContext(ctx, "alipay: 付款码支付超时后撤销交易失败", "trade_no", o.TradeNo, "err", err.Error())
 	}
 	return nil, channel.NewError("", "支付宝支付失败！订单已超时")
 }

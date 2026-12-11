@@ -300,7 +300,7 @@ func (s *Service) AutoSettle(ctx context.Context, force bool) (*AutoSettleResult
 			case errors.Is(err, errSkip):
 			case err != nil:
 				res.Failed++
-				s.d.Logger.Error("payout: 自动结算失败", "merchant_id", m.ID, "err", err)
+				s.d.Logger.ErrorContext(ctx, "payout: 自动结算失败", "merchant_id", m.ID, "err", err)
 			default:
 				res.Created++
 				res.Amount += st.Amount
@@ -309,7 +309,7 @@ func (s *Service) AutoSettle(ctx context.Context, force bool) (*AutoSettleResult
 	}
 	if res.Failed == 0 {
 		if err := conf.Set(ctx, sysconf.KeySettleAutoLastDay, today); err != nil {
-			s.d.Logger.Warn("payout: 记录自动结算日期失败", "err", err)
+			s.d.Logger.WarnContext(ctx, "payout: 记录自动结算日期失败", "err", err)
 		}
 	}
 	return res, nil

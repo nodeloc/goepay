@@ -271,13 +271,13 @@ func (s *Service) settleOutcome(ctx context.Context, bizNo string, res *channel.
 			}
 			if len(f) > 0 {
 				if _, err := store.TransferUpdate(ctx, s.d.Pool, bizNo, f); err != nil {
-					s.d.Logger.Warn("payout: 记录上游代付单号失败", "biz_no", bizNo, "err", err)
+					s.d.Logger.WarnContext(ctx, "payout: 记录上游代付单号失败", "biz_no", bizNo, "err", err)
 				}
 			}
 		}
 	case uerr == nil:
 		// 插件既没有结果也没有错误：按未知处理
-		s.d.Logger.Warn("payout: 通道未返回代付结果，保持处理中", "biz_no", bizNo)
+		s.d.Logger.WarnContext(ctx, "payout: 通道未返回代付结果，保持处理中", "biz_no", bizNo)
 	case errors.As(uerr, &ce) || errors.Is(uerr, channel.ErrNotSupported):
 		msg := "通道不支持该代付方式"
 		if ce != nil {
@@ -289,11 +289,11 @@ func (s *Service) settleOutcome(ctx context.Context, bizNo string, res *channel.
 			return nil, err
 		}
 	default:
-		s.d.Logger.Warn("payout: 代付结果未知，保持处理中等待查询", "biz_no", bizNo, "query", isQuery, "err", uerr)
+		s.d.Logger.WarnContext(ctx, "payout: 代付结果未知，保持处理中等待查询", "biz_no", bizNo, "query", isQuery, "err", uerr)
 		if isQuery {
 			queryErr = model.Rejected("暂时无法从上游查询代付结果，请稍后再试")
 		} else if _, err := store.TransferUpdate(ctx, s.d.Pool, bizNo, store.Fields{"result": "结果未知，等待向上游查询确认"}); err != nil {
-			s.d.Logger.Warn("payout: 更新代付单备注失败", "biz_no", bizNo, "err", err)
+			s.d.Logger.WarnContext(ctx, "payout: 更新代付单备注失败", "biz_no", bizNo, "err", err)
 		}
 	}
 	t, err := store.TransferGet(ctx, s.d.Pool, bizNo)
@@ -413,7 +413,7 @@ func (s *Service) QueryTransfer(ctx context.Context, merchantID int64, bizNo, ou
 		return latest, nil
 	}
 	if serr != nil {
-		s.d.Logger.Warn("payout: 查询代付单时同步上游失败", "biz_no", t.BizNo, "err", serr)
+		s.d.Logger.WarnContext(ctx, "payout: 查询代付单时同步上游失败", "biz_no", t.BizNo, "err", serr)
 	}
 	return t, nil
 }

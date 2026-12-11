@@ -121,7 +121,7 @@ func (s *Service) File(ctx context.Context, id, merchantID int64) (*model.ApplyF
 	}
 	data, err := s.d.Secret.OpenBytes(f.Data)
 	if err != nil {
-		s.d.Logger.Error("applyment: 进件材料解密失败", "file_id", f.ID)
+		s.d.Logger.ErrorContext(ctx, "applyment: 进件材料解密失败", "file_id", f.ID)
 		return nil, nil, model.Internal("文件无法读取")
 	}
 	return f, data, nil

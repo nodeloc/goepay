@@ -401,7 +401,7 @@ func (h *handler) merchantUpdate(w http.ResponseWriter, r *http.Request) {
 	// 封禁商户：立即下线其全部会话
 	if st, ok := f["status"].(int16); ok && st == model.MerchantBanned && cur.Status != model.MerchantBanned {
 		if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, cur.ID); err != nil {
-			h.a.Logger.Warn("admin: 封禁商户后吊销会话失败", "merchant_id", cur.ID, "err", err)
+			h.a.Logger.WarnContext(r.Context(), "admin: 封禁商户后吊销会话失败", "merchant_id", cur.ID, "err", err)
 		}
 	}
 	keys := make([]string, 0, len(f))
@@ -554,7 +554,7 @@ func (h *handler) unlockMerchant(r *http.Request, m *model.Merchant) {
 	}
 	for _, acct := range accounts {
 		if err := h.a.Auth.Unlock(r.Context(), auth.KindMerchant, acct); err != nil {
-			h.a.Logger.Warn("admin: 解除商户登录锁定失败", "merchant_id", m.ID, "err", err)
+			h.a.Logger.WarnContext(r.Context(), "admin: 解除商户登录锁定失败", "merchant_id", m.ID, "err", err)
 		}
 	}
 }
@@ -632,7 +632,7 @@ func (h *handler) merchantResetKey(w http.ResponseWriter, r *http.Request) {
 	h.a.Trade.InvalidateMerchant(r.Context(), m.ID)
 	// 用旧密钥登录的会话一并失效
 	if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, m.ID); err != nil {
-		h.a.Logger.Warn("admin: 重置密钥后吊销会话失败", "merchant_id", m.ID, "err", err)
+		h.a.Logger.WarnContext(r.Context(), "admin: 重置密钥后吊销会话失败", "merchant_id", m.ID, "err", err)
 	}
 	h.audit(r, actMerchantKeyReset, idStr(m.ID), nil)
 	w.Header().Set("Cache-Control", "no-store")
@@ -769,7 +769,7 @@ func (h *handler) merchantResetTOTP(w http.ResponseWriter, r *http.Request) {
 	// 关闭二次验证后注销该商户的全部会话：之后的登录不再需要动态码，已有会话不能继续沿用
 	n, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, m.ID)
 	if err != nil {
-		h.a.Logger.Warn("admin: 关闭商户二次验证后吊销会话失败", "merchant_id", m.ID, "err", err)
+		h.a.Logger.WarnContext(r.Context(), "admin: 关闭商户二次验证后吊销会话失败", "merchant_id", m.ID, "err", err)
 	}
 	h.audit(r, actMerchantTOTPReset, idStr(m.ID), map[string]any{"was_enabled": m.TOTPEnabled, "sessions_revoked": n})
 	httpx.OK(w, map[string]any{"totp_enabled": false})

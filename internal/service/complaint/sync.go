@@ -61,7 +61,7 @@ func (s *Service) sync(ctx context.Context, only int64) (*SyncResult, error) {
 		}
 		if err != nil {
 			// Redis 不可用时不加锁继续：落库是幂等的 upsert，并发同步只是多调几次上游
-			s.d.Logger.Warn("complaint: 获取同步锁失败，本次不加锁继续", "err", err)
+			s.d.Logger.WarnContext(ctx, "complaint: 获取同步锁失败，本次不加锁继续", "err", err)
 		} else {
 			defer func() { _ = lock.Unlock(context.WithoutCancel(ctx)) }()
 		}

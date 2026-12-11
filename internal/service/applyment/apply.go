@@ -546,7 +546,7 @@ func (s *Service) Submit(ctx context.Context, id, merchantID int64) (*model.Appl
 			callErr = errors.New("插件没有返回结果")
 		}
 		// 结果未知：保持「审核中 + 提交中」，由刷新任务查询收敛；绝不回退状态，避免重复提交
-		s.d.Logger.Warn("applyment: 提交结果未知，等待查询收敛", "apply_id", id, "apply_no", a.ApplyNo, "err", callErr.Error())
+		s.d.Logger.WarnContext(ctx, "applyment: 提交结果未知，等待查询收敛", "apply_id", id, "apply_no", a.ApplyNo, "err", callErr.Error())
 		_, _ = store.ApplyMerchantUpdate(ctx, s.d.Pool, id, store.Fields{"reason": "提交结果确认中，系统会自动查询"})
 		return s.Get(ctx, id, 0)
 	}
@@ -679,12 +679,12 @@ func (s *Service) apply(ctx context.Context, id int64, res *ap.Result, fromSubmi
 		// 已有子通道（例如重新授权）：同步新的子商户参数；从其它状态回到已完成时重新启用
 		if subCfgChanged {
 			if _, _, err := s.d.SubChannel.Update(ctx, *row.SubChannelID, subchannel.Input{Config: res.SubConfig}, 0); err != nil {
-				s.d.Logger.Error("applyment: 同步子通道参数失败", "apply_id", row.ID, "err", err.Error())
+				s.d.Logger.ErrorContext(ctx, "applyment: 同步子通道参数失败", "apply_id", row.ID, "err", err.Error())
 			}
 		}
 		if finished && prev != model.ApplyFinished {
 			if _, err := s.d.SubChannel.SetStatus(ctx, *row.SubChannelID, true, 0); err != nil {
-				s.d.Logger.Warn("applyment: 启用子通道失败", "apply_id", row.ID, "err", err.Error())
+				s.d.Logger.WarnContext(ctx, "applyment: 启用子通道失败", "apply_id", row.ID, "err", err.Error())
 			}
 		}
 		return row, nil
@@ -796,7 +796,7 @@ func (s *Service) ensureSubChannel(ctx context.Context, a *model.ApplyMerchant) 
 				note = "自动创建子通道失败：" + be.Msg
 			} else {
 				note = "自动创建子通道失败，请稍后在详情页重新查询或手动添加"
-				s.d.Logger.Error("applyment: 创建子通道失败", "apply_id", a.ID, "err", err.Error())
+				s.d.Logger.ErrorContext(ctx, "applyment: 创建子通道失败", "apply_id", a.ID, "err", err.Error())
 			}
 		} else {
 			linked, err := store.ApplyMerchantLinkSubChannel(ctx, s.d.Pool, a.ID, sc.ID)
@@ -824,7 +824,7 @@ func (s *Service) disableSub(ctx context.Context, a *model.ApplyMerchant) {
 		return
 	}
 	if _, err := s.d.SubChannel.SetStatus(ctx, *a.SubChannelID, false, 0); err != nil {
-		s.d.Logger.Warn("applyment: 停用子通道失败", "apply_id", a.ID, "sub_channel_id", *a.SubChannelID, "err", err.Error())
+		s.d.Logger.WarnContext(ctx, "applyment: 停用子通道失败", "apply_id", a.ID, "sub_channel_id", *a.SubChannelID, "err", err.Error())
 	}
 }
 

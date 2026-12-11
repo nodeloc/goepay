@@ -281,7 +281,7 @@ func (s *Service) deliverOne(ctx context.Context, d *model.NoticeDelivery) int {
 	if sendErr == nil {
 		_ = store.NoticeReceiverTouch(wctx, s.d.Pool, r.ID, now, "")
 		if _, err := store.NoticeDeliverySuccess(wctx, s.d.Pool, d.ID, now); err != nil {
-			s.d.Logger.Warn("notice: 记录投递成功失败", "id", d.ID, "err", err)
+			s.d.Logger.WarnContext(ctx, "notice: 记录投递成功失败", "id", d.ID, "err", err)
 			return 0
 		}
 		return 1

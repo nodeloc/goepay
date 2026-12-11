@@ -134,7 +134,7 @@ func cached[T any](ctx context.Context, s *Service, key string, fn func() (*T, e
 	}
 	if s.d.Cache != nil {
 		if err := s.d.Cache.SetJSON(ctx, "stats:"+key, v, CacheTTL); err != nil {
-			s.d.Logger.Debug("stats: 写入缓存失败", "key", key, "err", err)
+			s.d.Logger.DebugContext(ctx, "stats: 写入缓存失败", "key", key, "err", err)
 		}
 	}
 	return v, nil

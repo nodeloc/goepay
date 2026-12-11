@@ -18,7 +18,7 @@ func (s *Service) SendNoticeMail(ctx context.Context, to, subject, text string) 
 	case mailMissing:
 		return ErrMailUnavailable
 	case mailDevLog:
-		s.d.Logger.Info("account: 未配置邮件服务，通知邮件仅记录日志（开发环境）", "subject", subject)
+		s.d.Logger.InfoContext(ctx, "account: 未配置邮件服务，通知邮件仅记录日志（开发环境）", "subject", subject)
 		return nil
 	}
 	return m.Send(ctx, Message{To: to, Subject: subject, Text: text})

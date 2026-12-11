@@ -161,7 +161,7 @@ func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (expiresIn int
 
 	if mode == mailDevLog {
 		// 仅非生产环境：没有配置邮件服务时把验证码写入日志，方便本地开发联调
-		s.d.Logger.Info("account: 未配置邮件服务，验证码仅写入日志（开发环境）", "scene", in.Scene, "email", email, "code", code)
+		s.d.Logger.InfoContext(ctx, "account: 未配置邮件服务，验证码仅写入日志（开发环境）", "scene", in.Scene, "email", email, "code", code)
 		return ttl, nil
 	}
 	msg, err := s.codeMail(ctx, in.Scene, code)
@@ -176,13 +176,13 @@ func (s *Service) SendCode(ctx context.Context, in SendCodeInput) (expiresIn int
 			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if err := mailer.Send(sctx, msg); err != nil {
-				s.d.Logger.Warn("account: 找回密码验证码邮件发送失败", "err", err)
+				s.d.Logger.WarnContext(ctx, "account: 找回密码验证码邮件发送失败", "err", err)
 			}
 		}()
 		return ttl, nil
 	}
 	if err := mailer.Send(ctx, msg); err != nil {
-		s.d.Logger.Warn("account: 验证码邮件发送失败", "scene", in.Scene, "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 验证码邮件发送失败", "scene", in.Scene, "err", err)
 		// 没发出去：作废验证码并解除冷却，允许立即重试
 		_ = s.d.Cache.Del(ctx, codeKey(in.Scene, email), codeCoolKey(in.Scene, email))
 		return 0, model.NewBizError(502, 502, "邮件发送失败，请稍后再试")

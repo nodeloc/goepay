@@ -278,7 +278,7 @@ func (h *handler) orderExport(w http.ResponseWriter, r *http.Request) {
 	cw.Flush()
 	if err != nil {
 		// 响应头已发出，无法再改状态码：只记日志，客户端会得到一个被截断的文件
-		h.a.Logger.Warn("merchant: 订单导出中断", "merchant_id", f.MerchantID, "rows", n, "err", err)
+		h.a.Logger.WarnContext(r.Context(), "merchant: 订单导出中断", "merchant_id", f.MerchantID, "rows", n, "err", err)
 		return
 	}
 	h.a.Auth.Audit(r, "merchant.order.export", strconv.Itoa(n), map[string]any{"rows": n})

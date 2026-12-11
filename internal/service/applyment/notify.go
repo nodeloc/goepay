@@ -40,7 +40,7 @@ func (s *Service) Notify(ctx context.Context, applyChannelID int64, req *channel
 	res, err := n.Notify(ctx, env, req)
 	if err != nil {
 		// 只记录原因，不记录报文（可能含敏感信息）
-		s.d.Logger.Warn("applyment: 回调处理失败", "apply_channel_id", ac.ID, "plugin", ac.Plugin, "err", err.Error())
+		s.d.Logger.WarnContext(ctx, "applyment: 回调处理失败", "apply_channel_id", ac.ID, "plugin", ac.Plugin, "err", err.Error())
 		if res != nil {
 			return res.Ack
 		}
@@ -48,13 +48,13 @@ func (s *Service) Notify(ctx context.Context, applyChannelID int64, req *channel
 	}
 	for _, r := range res.Risks {
 		if err := s.saveRisk(ctx, ac, r); err != nil {
-			s.d.Logger.Error("applyment: 保存管控记录失败", "apply_channel_id", ac.ID, "err", err.Error())
+			s.d.Logger.ErrorContext(ctx, "applyment: 保存管控记录失败", "apply_channel_id", ac.ID, "err", err.Error())
 			return textAck(http.StatusInternalServerError, "fail") // 让上游重试
 		}
 	}
 	if res.ApplyNo != "" && res.Update != nil {
 		if err := s.applyCallback(ctx, ac, res.ApplyNo, res.Update); err != nil {
-			s.d.Logger.Error("applyment: 回调更新申请失败", "apply_channel_id", ac.ID, "apply_no", res.ApplyNo, "err", err.Error())
+			s.d.Logger.ErrorContext(ctx, "applyment: 回调更新申请失败", "apply_channel_id", ac.ID, "apply_no", res.ApplyNo, "err", err.Error())
 		}
 	}
 	return res.Ack
@@ -156,7 +156,7 @@ func (s *Service) RunRefresh(ctx context.Context, interval time.Duration, limit 
 		_ = store.ApplyMerchantTouchRefresh(ctx, s.d.Pool, rows[i].ID, now)
 		if err != nil {
 			st.Failed++
-			s.d.Logger.Warn("applyment: 刷新进度失败", "apply_id", rows[i].ID, "err", err.Error())
+			s.d.Logger.WarnContext(ctx, "applyment: 刷新进度失败", "apply_id", rows[i].ID, "err", err.Error())
 			continue
 		}
 		if row.Status != before || row.Submitting != rows[i].Submitting {

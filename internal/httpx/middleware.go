@@ -24,6 +24,8 @@ import (
 	"runtime/debug"
 	"strconv"
 	"time"
+
+	"github.com/nodeloc/goepay/internal/logctx"
 )
 
 type ctxKey int
@@ -106,7 +108,7 @@ func newRequestID() string {
 }
 
 // RequestID 读取或生成请求号：外部传入的 X-Request-Id 只接受不超过 64 位的 [A-Za-z0-9_-]，否则重新生成。
-// 请求号写回响应头并放入 context（GetRequestID 读取）。
+// 请求号写回响应头并放入 context（GetRequestID 读取；logctx 也会把它加到日志里）。
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get(HeaderRequestID)
@@ -114,7 +116,9 @@ func RequestID(next http.Handler) http.Handler {
 			id = newRequestID()
 		}
 		w.Header().Set(HeaderRequestID, id)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxRequestID, id)))
+		// 同时写入 logctx：service 层用 XxxContext(ctx, …) 记日志时自动带上 request_id
+		ctx := logctx.WithRequestID(context.WithValue(r.Context(), ctxRequestID, id), id)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -164,7 +168,7 @@ func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
 const maxUALen = 200
 
 // AccessLog 用 slog 记录每个请求：method、path、status、bytes、耗时、ip、request_id、ua。
-// 只记录路径，不记录查询串与请求体（查询串里可能有签名与商户密钥）。/healthz 降为 debug 级别。
+// 只记录路径，不记录查询串与请求体（查询串里可能有签名与商户密钥）。健康检查（/healthz、/livez、/readyz）降为 debug 级别。
 func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -190,10 +194,12 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+func isProbePath(p string) bool { return p == "/healthz" || p == "/livez" || p == "/readyz" }
+
 func logAccess(logger *slog.Logger, r *http.Request, status int, bytes int64, dur time.Duration) {
 	level := slog.LevelInfo
 	switch {
-	case r.URL.Path == "/healthz" && status < 500:
+	case isProbePath(r.URL.Path) && status < 500:
 		level = slog.LevelDebug
 	case status >= 500:
 		level = slog.LevelError

@@ -186,7 +186,7 @@ func (s *Service) ViewChannel(ctx context.Context, c *model.ApplyChannel) *Chann
 	}
 	cfg, err := s.openConfig(c)
 	if err != nil {
-		s.d.Logger.Error("applyment: 进件渠道参数解密失败", "apply_channel_id", c.ID)
+		s.d.Logger.ErrorContext(ctx, "applyment: 进件渠道参数解密失败", "apply_channel_id", c.ID)
 		v.ConfigError = "渠道参数无法读取（主密钥可能已更换），请重新填写并保存"
 		return v
 	}
@@ -515,7 +515,7 @@ func (s *Service) ChannelFor(ctx context.Context, id int64, m *model.Merchant) (
 func (s *Service) env(ctx context.Context, c *model.ApplyChannel) (*ap.Env, error) {
 	cfg, err := s.openConfig(c)
 	if err != nil {
-		s.d.Logger.Error("applyment: 进件渠道参数解密失败", "apply_channel_id", c.ID)
+		s.d.Logger.ErrorContext(ctx, "applyment: 进件渠道参数解密失败", "apply_channel_id", c.ID)
 		return nil, model.Internal("进件渠道参数无法读取，请在后台重新保存该渠道")
 	}
 	mc, err := store.ChannelGet(ctx, s.d.Pool, c.ChannelID)
@@ -527,7 +527,7 @@ func (s *Service) env(ctx context.Context, c *model.ApplyChannel) (*ap.Env, erro
 	}
 	raw := map[string]any{}
 	if err := s.d.Secret.OpenJSON(mc.Config, &raw); err != nil {
-		s.d.Logger.Error("applyment: 关联通道参数解密失败", "channel_id", mc.ID)
+		s.d.Logger.ErrorContext(ctx, "applyment: 关联通道参数解密失败", "channel_id", mc.ID)
 		return nil, model.Internal("关联通道的参数无法读取，请在后台重新保存该通道")
 	}
 	chCfg := make(map[string]string, len(raw))

@@ -185,7 +185,7 @@ func (h *handler) orderExport(w http.ResponseWriter, r *http.Request) {
 	c.flush()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		// 响应头已经发出，无法再改状态码：只能记日志并截断输出
-		h.a.Logger.Error("admin: 导出订单中断", "err", err)
+		h.a.Logger.ErrorContext(r.Context(), "admin: 导出订单中断", "err", err)
 	}
 }
 

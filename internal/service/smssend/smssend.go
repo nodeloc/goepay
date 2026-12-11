@@ -200,7 +200,7 @@ func (s *Service) Reserve(ctx context.Context, phone, ip string) error {
 			return fmt.Errorf("smssend: 短信配额不可用：%w", err)
 		}
 		if n >= limit {
-			s.d.Logger.Warn("smssend: 全站短信日上限已满，拒绝发送", "limit", limit)
+			s.d.Logger.WarnContext(ctx, "smssend: 全站短信日上限已满，拒绝发送", "limit", limit)
 			return errDailyLimit
 		}
 	}
@@ -245,7 +245,7 @@ func (s *Service) SendCode(ctx context.Context, in CodeInput) error {
 		return errNotConfigured
 	case modeDevLog:
 		// 仅非生产环境：没有配置短信服务时把验证码写入日志，方便本地开发联调
-		s.d.Logger.Info("smssend: 未配置短信服务，验证码仅写入日志（开发环境）", "scene", in.Scene, "phone", in.Phone, "code", in.Code)
+		s.d.Logger.InfoContext(ctx, "smssend: 未配置短信服务，验证码仅写入日志（开发环境）", "scene", in.Scene, "phone", in.Phone, "code", in.Code)
 		return nil
 	}
 	_, err := s.send(ctx, in.Phone, in.Scene, in.Scene, in.Code, in.IP, in.MerchantID)
@@ -303,14 +303,14 @@ func (s *Service) send(ctx context.Context, phone, tplScene, logScene, code, ip 
 		l.Status = model.SMSFailed
 		l.Error = errText(sendErr)
 	} else if _, err := s.d.Cache.Incr(ctx, s.globalKey(), 1, quotaTTL); err != nil {
-		s.d.Logger.Warn("smssend: 登记全站短信发送量失败", "err", err)
+		s.d.Logger.WarnContext(ctx, "smssend: 登记全站短信发送量失败", "err", err)
 	}
 	// 即使请求已取消也要留下发送记录
 	if err := store.SMSLogInsert(context.WithoutCancel(ctx), s.d.Pool, l); err != nil {
-		s.d.Logger.Error("smssend: 写入短信发送记录失败", "err", err)
+		s.d.Logger.ErrorContext(ctx, "smssend: 写入短信发送记录失败", "err", err)
 	}
 	if sendErr != nil {
-		s.d.Logger.Warn("smssend: 短信发送失败", "provider", l.Provider, "scene", logScene, "phone", l.PhoneMask, "err", l.Error)
+		s.d.Logger.WarnContext(ctx, "smssend: 短信发送失败", "provider", l.Provider, "scene", logScene, "phone", l.PhoneMask, "err", l.Error)
 		return l, errSendFailed
 	}
 	return l, nil

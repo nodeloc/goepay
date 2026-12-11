@@ -693,7 +693,7 @@ func (h *handler) adminDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindAdmin, a.ID); err != nil {
-		h.a.Logger.Error("admin: 删除管理员后吊销会话失败", "admin_id", a.ID, "err", err)
+		h.a.Logger.ErrorContext(r.Context(), "admin: 删除管理员后吊销会话失败", "admin_id", a.ID, "err", err)
 	}
 	h.audit(r, actAdminDelete, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper})
 	httpx.OK(w, nil)
@@ -955,7 +955,7 @@ func (h *handler) jobRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.a.Cache.Publish(r.Context(), cache.ChanJobWake, name); err != nil {
 		// 唤醒失败不影响结果：调度器下一轮轮询也会执行
-		h.a.Logger.Warn("admin: 唤醒任务调度器失败", "job", name, "err", err)
+		h.a.Logger.WarnContext(r.Context(), "admin: 唤醒任务调度器失败", "job", name, "err", err)
 	}
 	j, err := store.JobGet(r.Context(), h.a.Pool, name)
 	if err != nil {
@@ -993,7 +993,7 @@ func (h *handler) systemInfo(w http.ResponseWriter, r *http.Request) {
 	pending := 0
 	migErr := ""
 	if list, err := db.MigrationStatus(ctx, h.a.Pool); err != nil {
-		h.a.Logger.Error("admin: 读取迁移状态失败", "err", err)
+		h.a.Logger.ErrorContext(ctx, "admin: 读取迁移状态失败", "err", err)
 		migErr = "读取迁移状态失败"
 	} else {
 		for _, m := range list {
@@ -1015,7 +1015,7 @@ func (h *handler) systemInfo(w http.ResponseWriter, r *http.Request) {
 		hl := health{OK: err == nil, LatencyMs: time.Since(t).Milliseconds()}
 		if err != nil {
 			// 连接错误可能带地址等内部信息：只进日志，不回给前端
-			h.a.Logger.Error("admin: 健康检查失败", "target", name, "err", err)
+			h.a.Logger.ErrorContext(ctx, "admin: 健康检查失败", "target", name, "err", err)
 			hl.Error = "连接失败"
 		}
 		return hl

@@ -37,6 +37,7 @@ import (
 	"github.com/nodeloc/goepay/internal/config"
 	"github.com/nodeloc/goepay/internal/geoip"
 	"github.com/nodeloc/goepay/internal/idgen"
+	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/secret"
 	"github.com/nodeloc/goepay/internal/service/ledger"
@@ -71,11 +72,14 @@ type Service struct {
 	payLock        keyLock      // 入账前按商户排队（见 keylock.go）
 
 	// 进程内缓存（见 cache.go）
-	mu        sync.RWMutex
-	merchants map[int64]*merchantEntry
-	routing   *routing
-	loadMu    sync.Mutex // 串行化路由快照的加载
-	subOnce   sync.Once
+	mu          sync.RWMutex
+	merchants   map[int64]*merchantEntry
+	merchantGen uint64 // 商户缓存的失效代数（见 putMerchant）
+	routing     *localcache.Snapshot[*routing]
+	routesOnce  sync.Once
+	subOnce     sync.Once
+
+	testHookMerchantLoaded func() // 仅测试：商户行读出之后、写入缓存之前调用
 
 	rollSeq   sync.Map // roll_id → *atomic.Int64：Redis 不可用时的顺序轮询游标
 	touchedAt sync.Map // channel_id → time.Time：最近一次写 channels.last_paid_at 的时间（节流）
@@ -89,7 +93,9 @@ func New(d Deps) *Service {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Service{d: d, merchants: map[int64]*merchantEntry{}}
+	s := &Service{d: d, merchants: map[int64]*merchantEntry{}}
+	s.payLock.name = "pay"
+	return s
 }
 
 // CreateOrderInput 是下单入参（验签与参数格式校验由 gateway 完成，这里做业务校验、选路、计费、落库）。

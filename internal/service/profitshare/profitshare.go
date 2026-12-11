@@ -23,6 +23,7 @@ package profitshare
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/secret"
@@ -63,8 +65,7 @@ type Deps struct {
 type Service struct {
 	d Deps
 
-	mu      sync.Mutex
-	rcache  *receiverCache
+	rcache  *localcache.Snapshot[*receiverCache]
 	subOnce sync.Once
 }
 
@@ -76,7 +77,9 @@ func New(d Deps) *Service {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Service{d: d}
+	s := &Service{d: d}
+	s.rcache = localcache.New(localcache.Options{Name: "ps_receivers", TTL: cacheTTL, Logger: d.Logger, Now: d.Now}, s.loadReceivers)
+	return s
 }
 
 func (s *Service) now() time.Time { return s.d.Now() }
@@ -107,8 +110,8 @@ func (s *Service) outflowBlocked(ctx context.Context, q db.Querier, m *model.Mer
 
 // ---------------------------------------------------------------- 接收方的进程内缓存
 //
-// 下单热路径（RoutedHook）只读这里：全部已启用的接收方一次性载入，TTL 30 秒；
-// 接收方增删改之后经 cache.ChanInvalidate 广播 invReceivers，各进程丢弃缓存。
+// 下单热路径（RoutedHook）只读这里：全部已启用的接收方一次性载入，TTL 30 秒（过期后后台刷新，见 localcache）；
+// 接收方增删改之后本进程立即重新加载，并经 cache.ChanInvalidate 广播 invReceivers，其它进程在后台刷新。
 
 const (
 	cacheTTL     = 30 * time.Second
@@ -116,7 +119,6 @@ const (
 )
 
 type receiverCache struct {
-	at        time.Time
 	byChannel map[int64][]model.PSReceiver // 按 id 升序
 }
 
@@ -132,23 +134,19 @@ func (s *Service) Start(ctx context.Context) (stop func()) {
 	})
 }
 
-func (s *Service) dropReceivers() {
-	s.mu.Lock()
-	s.rcache = nil
-	s.mu.Unlock()
-}
+func (s *Service) dropReceivers() { s.rcache.Invalidate() }
 
 // InvalidateReceivers 使接收方缓存失效（直接改库之后调用；经本服务增删改时会自动调用）。
 func (s *Service) InvalidateReceivers(ctx context.Context) { s.invalidateReceivers(ctx) }
 
-// invalidateReceivers 丢弃本进程的接收方缓存并广播给其它进程。
+// invalidateReceivers 立即重新加载本进程的接收方缓存并广播给其它进程。
 func (s *Service) invalidateReceivers(ctx context.Context) {
-	s.dropReceivers()
+	_ = s.rcache.Reload(ctx)
 	if s.d.Cache == nil {
 		return
 	}
 	if err := s.d.Cache.Publish(ctx, cache.ChanInvalidate, invReceivers); err != nil {
-		s.d.Logger.Warn("profitshare: 广播缓存失效失败", "err", err)
+		s.d.Logger.WarnContext(ctx, "profitshare: 广播缓存失效失败", "err", err)
 	}
 }
 
@@ -159,23 +157,23 @@ func (s *Service) receivers(ctx context.Context, channelID int64) ([]model.PSRec
 			s.Start(context.Background())
 		}
 	})
-	s.mu.Lock()
-	rc := s.rcache
-	s.mu.Unlock()
-	if rc == nil || s.now().Sub(rc.at) > cacheTTL || s.now().Before(rc.at) {
-		all, err := store.PSReceiversActive(ctx, s.d.Pool)
-		if err != nil {
-			return nil, err
-		}
-		rc = &receiverCache{at: s.now(), byChannel: map[int64][]model.PSReceiver{}}
-		for _, r := range all {
-			rc.byChannel[r.ChannelID] = append(rc.byChannel[r.ChannelID], r)
-		}
-		s.mu.Lock()
-		s.rcache = rc
-		s.mu.Unlock()
+	rc, ok := s.rcache.Get(ctx)
+	if !ok {
+		return nil, errors.New("profitshare: 接收方缓存不可用")
 	}
 	return rc.byChannel[channelID], nil
+}
+
+func (s *Service) loadReceivers(ctx context.Context) (*receiverCache, error) {
+	all, err := store.PSReceiversActive(ctx, s.d.Pool)
+	if err != nil {
+		return nil, err
+	}
+	rc := &receiverCache{byChannel: map[int64][]model.PSReceiver{}}
+	for _, r := range all {
+		rc.byChannel[r.ChannelID] = append(rc.byChannel[r.ChannelID], r)
+	}
+	return rc, nil
 }
 
 // ---------------------------------------------------------------- 配置

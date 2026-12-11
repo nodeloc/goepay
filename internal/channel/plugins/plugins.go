@@ -21,13 +21,14 @@ import (
 // 进程启动时调用一次；重复调用会因插件重名而 panic（与 channel.Register 的约定一致）。
 func RegisterAll(deps channel.Deps, enableMock bool) {
 	deps = deps.WithDefaults()
-	channel.Register(alipay.New(deps))
-	channel.Register(wxpay.New(deps))
-	channel.Register(wxpayn.New(deps))
-	channel.Register(epay.New(deps))
-	channel.Register(paypal.New(deps))
-	channel.Register(stripe.New(deps))
+	// 每个插件拿到一个按插件名记录上游耗时与错误的客户端（共享同一个连接池）
+	channel.Register(alipay.New(deps.WithMetrics("alipay")))
+	channel.Register(wxpay.New(deps.WithMetrics("wxpay")))
+	channel.Register(wxpayn.New(deps.WithMetrics("wxpayn")))
+	channel.Register(epay.New(deps.WithMetrics("epay")))
+	channel.Register(paypal.New(deps.WithMetrics("paypal")))
+	channel.Register(stripe.New(deps.WithMetrics("stripe")))
 	if enableMock {
-		channel.Register(mock.New(deps))
+		channel.Register(mock.New(deps.WithMetrics("mock")))
 	}
 }

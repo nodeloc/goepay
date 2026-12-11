@@ -471,6 +471,6 @@ func (h *handler) balanceExport(w http.ResponseWriter, r *http.Request) {
 	})
 	c.flush()
 	if err != nil {
-		h.a.Logger.Error("admin: 导出资金明细中断", "err", err)
+		h.a.Logger.ErrorContext(r.Context(), "admin: 导出资金明细中断", "err", err)
 	}
 }

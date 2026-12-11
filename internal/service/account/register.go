@@ -197,7 +197,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*model.Mercha
 			if !errors.Is(err, store.ErrNotFound) {
 				return nil, err
 			}
-			s.d.Logger.Warn("account: 默认用户组不存在，新商户归入默认组", "group_id", groupID)
+			s.d.Logger.WarnContext(ctx, "account: 默认用户组不存在，新商户归入默认组", "group_id", groupID)
 			groupID = 0
 		}
 	}

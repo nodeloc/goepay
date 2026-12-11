@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/logctx"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/store"
@@ -30,6 +31,7 @@ func (s *Service) PayOrder(ctx context.Context, o *model.Order, in PayInput) (*m
 	if o == nil {
 		return nil, nil, model.NotFound("订单不存在")
 	}
+	ctx = logctx.WithMerchantID(logctx.WithTradeNo(ctx, o.TradeNo), o.MerchantID) // 发起支付的日志带上订单号与商户号
 	now := s.now()
 	switch {
 	case o.Status != model.OrderUnpaid:
@@ -158,6 +160,7 @@ func (s *Service) upstreamError(ctx context.Context, action, no string, err erro
 
 // SyncUpstream 主动向上游查单，已支付则补单（内部调用 MarkPaid）。返回最新订单。
 func (s *Service) SyncUpstream(ctx context.Context, tradeNo string) (*model.Order, error) {
+	ctx = logctx.WithTradeNo(ctx, tradeNo)
 	o, err := store.OrderGet(ctx, s.d.Pool, tradeNo)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

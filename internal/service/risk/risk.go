@@ -2,7 +2,8 @@
 //
 // 约定：
 //   - 判定类方法（CheckXxx）返回 *model.BizError 表示拦截（消息可直接展示），返回 nil 表示放行；
-//   - 黑名单与授权域名走进程内缓存（TTL 30s + cache.ChanInvalidate 失效广播，payload 为 "risk"），
+//   - 黑名单与授权域名走进程内缓存（TTL 30s + cache.ChanInvalidate 失效广播，payload 为 "risk"）；
+//     黑名单会在入账事务内被读取，因此是「过期后后台刷新」的快照（见 localcache），启动时由 Warm 预热；
 //     违禁词与各项开关来自 sysconf（它自带缓存），因此下单热路径上的风控判定不访问 PostgreSQL；
 //   - 限速用 Redis 固定窗口计数；Redis 故障时放行（Redis 不是事实来源，不能因它拒绝交易）；
 //   - 拦截时写 risk_events（同一事件一分钟内只记一次，避免被刷）。
@@ -23,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nodeloc/goepay/internal/cache"
+	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/secret"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
@@ -49,18 +51,21 @@ type Deps struct {
 type Service struct {
 	d Deps
 
-	mu      sync.RWMutex
-	black   *blackSnap
-	domains map[int64]*domainSnap
-	loadMu  sync.Mutex // 串行化黑名单加载，避免缓存过期瞬间并发打库
+	black *localcache.Snapshot[*blackSnap]
+
+	mu        sync.RWMutex
+	domains   map[int64]*domainSnap
+	domainGen uint64 // 授权域名缓存的失效代数：加载期间发生失效则丢弃加载结果
 
 	subOnce sync.Once
 }
 
 type blackSnap struct {
-	at    time.Time
 	items map[blackKey]*time.Time // 值为过期时间；nil 表示永久
 }
+
+// maxCachedDomains 是授权域名缓存的商户数上限；超出时随机淘汰一批（见 evictDomainsLocked）。
+const maxCachedDomains = 10000
 
 type blackKey struct {
 	kind    int16
@@ -80,7 +85,15 @@ func New(d Deps) *Service {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Service{d: d, domains: map[int64]*domainSnap{}}
+	s := &Service{d: d, domains: map[int64]*domainSnap{}}
+	s.black = localcache.New(localcache.Options{Name: "risk_blacklist", TTL: CacheTTL, Logger: d.Logger}, s.loadBlacklist)
+	return s
+}
+
+// Warm 同步加载黑名单快照（server / worker 启动时调用）。
+func (s *Service) Warm(ctx context.Context) error {
+	s.ensureSubscribed()
+	return s.black.Reload(ctx)
 }
 
 // ---------------------------------------------------------------- 缓存失效
@@ -106,63 +119,55 @@ func (s *Service) ensureSubscribed() {
 	})
 }
 
+// dropLocal 收到失效广播：黑名单后台刷新（刷新完成前继续用旧值），授权域名缓存清空。
 func (s *Service) dropLocal() {
+	s.black.Invalidate()
+	s.dropDomains()
+}
+
+func (s *Service) dropDomains() {
 	s.mu.Lock()
-	s.black = nil
+	s.domainGen++
 	s.domains = map[int64]*domainSnap{}
 	s.mu.Unlock()
 }
 
-// Invalidate 使本进程的黑名单 / 授权域名缓存失效，并广播给其它进程。
+// Invalidate 立即重新加载本进程的黑名单、清空授权域名缓存，并广播给其它进程。
 // 后台增删黑名单、审核或删除授权域名后调用。
 func (s *Service) Invalidate(ctx context.Context) {
-	s.dropLocal()
+	_ = s.black.Reload(ctx) // 失败已记日志；快照标记为失效，后续读取会在后台重试
+	s.dropDomains()
 	if s.d.Cache != nil {
 		if err := s.d.Cache.Publish(ctx, cache.ChanInvalidate, invalidatePayload); err != nil {
-			s.d.Logger.Warn("risk: 广播缓存失效失败", "err", err)
+			s.d.Logger.WarnContext(ctx, "risk: 广播缓存失效失败", "err", err)
 		}
 	}
 }
 
 // ---------------------------------------------------------------- 黑名单
 
+// blacklist 返回黑名单快照；从未加载成功时视为空（不因风控数据不可用而中断交易）。
 func (s *Service) blacklist(ctx context.Context) *blackSnap {
 	s.ensureSubscribed()
-	now := time.Now()
-	s.mu.RLock()
-	snap := s.black
-	s.mu.RUnlock()
-	if snap != nil && now.Sub(snap.at) < CacheTTL {
+	if snap, ok := s.black.Get(ctx); ok && snap != nil {
 		return snap
 	}
-	s.loadMu.Lock()
-	defer s.loadMu.Unlock()
-	s.mu.RLock()
-	cur := s.black
-	s.mu.RUnlock()
-	if cur != nil && time.Since(cur.at) < CacheTTL {
-		return cur
-	}
+	return &blackSnap{items: map[blackKey]*time.Time{}}
+}
+
+func (s *Service) loadBlacklist(ctx context.Context) (*blackSnap, error) {
 	if s.d.Pool == nil {
-		return &blackSnap{at: now, items: map[blackKey]*time.Time{}}
+		return &blackSnap{items: map[blackKey]*time.Time{}}, nil
 	}
 	rows, err := store.BlacklistAllActive(ctx, s.d.Pool, s.d.Now())
 	if err != nil {
-		// 加载失败：沿用旧快照（没有则视为空），不因风控数据不可用而中断交易
-		s.d.Logger.Error("risk: 加载黑名单失败", "err", err)
-		if cur != nil {
-			return cur
-		}
-		return &blackSnap{at: time.Time{}, items: map[blackKey]*time.Time{}}
+		return nil, err
 	}
-	next := &blackSnap{at: time.Now(), items: make(map[blackKey]*time.Time, len(rows))}
+	next := &blackSnap{items: make(map[blackKey]*time.Time, len(rows))}
 	for _, b := range rows {
 		next.items[blackKey{b.Kind, normalizeBlack(b.Kind, b.Content)}] = b.ExpireAt
 	}
-	s.mu.Lock()
-	s.black = next
-	s.mu.Unlock()
-	return next
+	return next, nil
 }
 
 func normalizeBlack(kind int16, content string) string {
@@ -313,7 +318,7 @@ func mainDomain(host string) string {
 func (s *Service) approvedDomains(ctx context.Context, merchantID int64) (map[string]bool, error) {
 	s.ensureSubscribed()
 	s.mu.RLock()
-	snap := s.domains[merchantID]
+	snap, gen := s.domains[merchantID], s.domainGen
 	s.mu.RUnlock()
 	if snap != nil && time.Since(snap.at) < CacheTTL {
 		return snap.set, nil
@@ -332,12 +337,37 @@ func (s *Service) approvedDomains(ctx context.Context, merchantID int64) (map[st
 		}
 	}
 	s.mu.Lock()
-	if len(s.domains) > 10000 { // 防止商户数极多时无限增长
-		s.domains = map[int64]*domainSnap{}
+	if s.domainGen == gen { // 加载期间发生了失效：结果可能是旧的，只用于本次判断，不写回缓存
+		if len(s.domains) >= maxCachedDomains {
+			s.evictDomainsLocked()
+		}
+		s.domains[merchantID] = &domainSnap{at: time.Now(), set: set}
 	}
-	s.domains[merchantID] = &domainSnap{at: time.Now(), set: set}
 	s.mu.Unlock()
 	return set, nil
+}
+
+// evictDomainsLocked 淘汰约 1/8 的条目：先淘汰已过期的，不够再随机淘汰（map 遍历顺序是随机的）。
+// 避免整表清空导致所有商户同时回源。
+func (s *Service) evictDomainsLocked() {
+	want := len(s.domains) / 8
+	if want < 1 {
+		want = 1
+	}
+	n := 0
+	for id, d := range s.domains {
+		if time.Since(d.at) >= CacheTTL {
+			delete(s.domains, id)
+			n++
+		}
+	}
+	for id := range s.domains {
+		if n >= want {
+			break
+		}
+		delete(s.domains, id)
+		n++
+	}
 }
 
 // DomainAllowed 判断域名是否为该商户已审核通过的授权域名：精确匹配，或匹配通配记录 *.上级域名。
@@ -379,7 +409,7 @@ func (s *Service) CheckRate(ctx context.Context, merchantID int64, ip string) er
 	if limit := int(s.d.Conf.GetInt(ctx, sysconf.KeyOrderLimitPerMinute)); limit > 0 && ip != "" {
 		res, err := s.d.Cache.AllowFixed(ctx, "order:ip:"+ip, limit, time.Minute)
 		if err != nil {
-			s.d.Logger.Warn("risk: 限速计数失败，已放行", "err", err)
+			s.d.Logger.WarnContext(ctx, "risk: 限速计数失败，已放行", "err", err)
 		} else if !res.Allowed {
 			s.Record(ctx, merchantID, model.RiskRateLimit, "IP 下单过于频繁："+ip, "")
 			return model.TooMany("下单过于频繁，请稍后再试")
@@ -388,7 +418,7 @@ func (s *Service) CheckRate(ctx context.Context, merchantID int64, ip string) er
 	if limit := int(s.d.Conf.GetInt(ctx, sysconf.KeyOrderLimitMerchantPerMinute)); limit > 0 && merchantID > 0 {
 		res, err := s.d.Cache.AllowFixed(ctx, "order:mch:"+strconv.FormatInt(merchantID, 10), limit, time.Minute)
 		if err != nil {
-			s.d.Logger.Warn("risk: 限速计数失败，已放行", "err", err)
+			s.d.Logger.WarnContext(ctx, "risk: 限速计数失败，已放行", "err", err)
 		} else if !res.Allowed {
 			s.Record(ctx, merchantID, model.RiskRateLimit, "商户下单过于频繁", "")
 			return model.TooMany("当前商户下单过于频繁，请稍后再试")
@@ -443,7 +473,7 @@ func (s *Service) Record(ctx context.Context, merchantID int64, kind, content, u
 	defer cancel()
 	ev := &model.RiskEvent{MerchantID: merchantID, Kind: kind, Content: content, URL: url, CreatedAt: s.d.Now()}
 	if err := store.RiskEventInsert(wctx, s.d.Pool, ev); err != nil && !errors.Is(err, context.Canceled) {
-		s.d.Logger.Error("risk: 写入风控事件失败", "kind", kind, "err", err)
+		s.d.Logger.ErrorContext(ctx, "risk: 写入风控事件失败", "kind", kind, "err", err)
 	}
 }
 

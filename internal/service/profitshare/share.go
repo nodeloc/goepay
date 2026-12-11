@@ -267,7 +267,7 @@ func (s *Service) Query(ctx context.Context, shareNo string) (*model.PSOrder, er
 // touch 记录一次没有结论的查询（推后下一次查询）。
 func (s *Service) touch(ctx context.Context, shareNo, msg string) {
 	if _, err := store.PSOrderUpdate(ctx, s.d.Pool, shareNo, store.Fields{"checked_at": s.now(), "err_msg": truncate(msg, 200)}); err != nil {
-		s.d.Logger.Warn("profitshare: 记录查询时间失败", "share_no", shareNo, "err", err)
+		s.d.Logger.WarnContext(ctx, "profitshare: 记录查询时间失败", "share_no", shareNo, "err", err)
 	}
 }
 

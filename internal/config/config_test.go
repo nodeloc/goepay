@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func lookupFrom(m map[string]string) func(string) (string, bool) {
@@ -168,5 +169,43 @@ func TestLoadDotEnvDoesNotOverride(t *testing.T) {
 	}
 	if err := LoadDotEnv(filepath.Join(dir, "missing.env")); err != nil {
 		t.Fatalf("文件不存在应返回 nil：%v", err)
+	}
+}
+
+func TestRuntimeResilienceConfig(t *testing.T) {
+	c, err := FromLookup(lookupFrom(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DBStatementTimeout != 30*time.Second || c.DBIdleTxTimeout != 60*time.Second || c.RequestTimeout != 30*time.Second ||
+		c.RedisOpTimeout != 200*time.Millisecond || c.RedisBreakerFails != 5 || c.RedisBreakerCool != 10*time.Second ||
+		c.RedisRequired || c.MetricsAddr != "" {
+		t.Fatalf("默认值不符：%+v", c)
+	}
+	env := validEnv()
+	env["GOEPAY_DB_STATEMENT_TIMEOUT_SECONDS"] = "0"
+	env["GOEPAY_REDIS_OP_TIMEOUT_MS"] = "500"
+	env["GOEPAY_REDIS_REQUIRED"] = "true"
+	env["GOEPAY_METRICS_ADDR"] = "127.0.0.1:9190"
+	if c, err = FromLookup(lookupFrom(env)); err != nil {
+		t.Fatal(err)
+	}
+	if c.DBStatementTimeout != 0 || c.RedisOpTimeout != 500*time.Millisecond || !c.RedisRequired || c.MetricsAddr != "127.0.0.1:9190" {
+		t.Fatalf("覆盖值不符：%+v", c)
+	}
+	for k, v := range map[string]string{
+		"GOEPAY_METRICS_ADDR":        "127.0.0.1:8190", // 与业务端口相同
+		"GOEPAY_REDIS_OP_TIMEOUT_MS": "1",
+	} {
+		env := validEnv()
+		env[k] = v
+		if _, err := FromLookup(lookupFrom(env)); err == nil || !strings.Contains(err.Error(), k) {
+			t.Fatalf("%s=%s 应报错：%v", k, v, err)
+		}
+	}
+	env = validEnv()
+	env["GOEPAY_METRICS_ADDR"] = "no-port"
+	if _, err := FromLookup(lookupFrom(env)); err == nil {
+		t.Fatal("非法的指标地址应报错")
 	}
 }

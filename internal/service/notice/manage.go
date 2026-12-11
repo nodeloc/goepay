@@ -254,7 +254,7 @@ func (s *Service) DeleteReceiver(ctx context.Context, merchantID, id int64) erro
 	if !ok {
 		return errReceiverNotFound
 	}
-	s.invalidateSubs()
+	s.invalidateSubs(ctx)
 	return nil
 }
 
@@ -302,10 +302,10 @@ func (s *Service) TestReceiver(ctx context.Context, merchantID, id int64) (*Test
 	}
 	wctx := context.WithoutCancel(ctx)
 	if _, err := store.NoticeDeliveryInsert(wctx, s.d.Pool, d); err != nil {
-		s.d.Logger.Warn("notice: 写入测试发送记录失败", "err", err)
+		s.d.Logger.WarnContext(ctx, "notice: 写入测试发送记录失败", "err", err)
 	}
 	if err := store.NoticeReceiverTouch(wctx, s.d.Pool, r.ID, now, res.Error); err != nil {
-		s.d.Logger.Warn("notice: 记录接收地址投递结果失败", "err", err)
+		s.d.Logger.WarnContext(ctx, "notice: 记录接收地址投递结果失败", "err", err)
 	}
 	return res, nil
 }
@@ -414,7 +414,7 @@ func (s *Service) SaveSubscription(ctx context.Context, merchantID int64, event 
 	if err := store.NoticeSubscriptionUpsert(ctx, s.d.Pool, sub); err != nil {
 		return nil, err
 	}
-	s.invalidateSubs()
+	s.invalidateSubs(ctx)
 	at := sub.UpdatedAt
 	v := SubscriptionView{Event: event, Title: def.Title, Note: def.Note, Enabled: sub.Enabled, ReceiverIDs: ids,
 		Params: defaultParams(def), ParamDefs: def.Params, UpdatedAt: &at}

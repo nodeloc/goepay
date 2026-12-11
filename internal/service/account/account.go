@@ -131,7 +131,7 @@ func (s *Service) invalidateMerchant(ctx context.Context, merchantID int64) {
 		return
 	}
 	if err := s.d.Cache.Publish(ctx, cache.ChanInvalidate, "merchant:"+midStr(merchantID)); err != nil {
-		s.d.Logger.Warn("account: 广播商户缓存失效失败", "merchant_id", merchantID, "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 广播商户缓存失效失败", "merchant_id", merchantID, "err", err)
 	}
 }
 

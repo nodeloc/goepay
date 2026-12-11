@@ -210,7 +210,7 @@ func (s *Service) Overview(ctx context.Context, merchantID int64, days int) (*Ov
 	}
 
 	if err := s.d.Cache.SetJSON(ctx, key, ov, overviewTTL); err != nil {
-		s.d.Logger.Warn("account: 写入概览缓存失败", "merchant_id", merchantID, "err", err)
+		s.d.Logger.WarnContext(ctx, "account: 写入概览缓存失败", "merchant_id", merchantID, "err", err)
 	}
 	return ov, nil
 }

@@ -13,8 +13,8 @@ import (
 // enableMock 为 true（开启了测试通道）时额外注册测试插件 mock。进程启动时调用一次，重复调用会 panic。
 func RegisterAll(deps channel.Deps, enableMock bool) {
 	deps = deps.WithDefaults()
-	applyment.Register(wxpaysp.New(deps, nil))
-	applyment.Register(alipayauth.New(deps, nil))
+	applyment.Register(wxpaysp.New(deps.WithMetrics("applyment_wxpaysp"), nil))
+	applyment.Register(alipayauth.New(deps.WithMetrics("applyment_alipayauth"), nil))
 	if enableMock {
 		applyment.Register(mock.New())
 	}

@@ -109,7 +109,7 @@ func (h *handler) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		if be, ok := model.AsBizError(err); ok {
 			msg = be.Msg
 		} else {
-			h.a.Logger.Warn("merchant: 第三方授权回调处理失败", "provider", provider, "err", err)
+			h.a.Logger.WarnContext(r.Context(), "merchant: 第三方授权回调处理失败", "provider", provider, "err", err)
 		}
 		if nonce == "" {
 			h.oauthPage(w, r, http.StatusBadRequest, "授权未完成", msg, nil)

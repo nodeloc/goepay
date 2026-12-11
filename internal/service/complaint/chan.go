@@ -55,7 +55,7 @@ func (s *Service) buildChannel(ctx context.Context, mc *model.Channel) (*channel
 	raw := map[string]any{}
 	if err := s.d.Secret.OpenJSON(mc.Config, &raw); err != nil {
 		// 不输出密文与解密细节
-		s.d.Logger.Error("complaint: 通道参数解密失败", "channel_id", mc.ID)
+		s.d.Logger.ErrorContext(ctx, "complaint: 通道参数解密失败", "channel_id", mc.ID)
 		return nil, model.Internal("通道参数无法读取，请在后台重新保存该通道")
 	}
 	cfg := make(map[string]string, len(raw))
@@ -85,7 +85,7 @@ func (s *Service) buildChannel(ctx context.Context, mc *model.Channel) (*channel
 		}
 		sec, err := s.d.Secret.Open(acc.AppSecret)
 		if err != nil {
-			s.d.Logger.Error("complaint: 公众号密钥解密失败", "wx_account_id", acc.ID)
+			s.d.Logger.ErrorContext(ctx, "complaint: 公众号密钥解密失败", "wx_account_id", acc.ID)
 			continue
 		}
 		*bind.dst = &channel.WxAccount{AppID: acc.AppID, AppSecret: sec}

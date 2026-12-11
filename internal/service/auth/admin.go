@@ -41,7 +41,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 	fail := func(adminID int64, reason string) error {
 		res, ferr := s.LoginFailed(ctx, KindAdmin, username, in.IP)
 		if ferr != nil {
-			s.d.Logger.Error("auth: 登记登录失败出错", "err", ferr)
+			s.d.Logger.ErrorContext(ctx, "auth: 登记登录失败出错", "err", ferr)
 		}
 		s.AuditAs(ctx, model.ActorAdmin, adminID, in.IP, ActionLoginFail, username, map[string]any{"reason": reason, "fails": res.Fails})
 		if res.LockedFor > 0 {
@@ -81,12 +81,12 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 	}
 
 	if err := s.LoginSucceededFrom(ctx, KindAdmin, username, in.IP); err != nil {
-		s.d.Logger.Warn("auth: 清除登录失败计数出错", "err", err)
+		s.d.Logger.WarnContext(ctx, "auth: 清除登录失败计数出错", "err", err)
 	}
 	if rehash {
 		if h, herr := HashPassword(in.Password); herr == nil {
 			if _, uerr := store.AdminUpdate(ctx, s.d.Pool, admin.ID, store.Fields{"password_hash": h}); uerr != nil {
-				s.d.Logger.Warn("auth: 升级管理员口令哈希失败", "admin_id", admin.ID, "err", uerr)
+				s.d.Logger.WarnContext(ctx, "auth: 升级管理员口令哈希失败", "admin_id", admin.ID, "err", uerr)
 			}
 		}
 	}
@@ -98,7 +98,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 		return "", nil, err
 	}
 	if err := store.AdminTouchLogin(ctx, s.d.Pool, admin.ID, s.d.Now(), in.IP); err != nil {
-		s.d.Logger.Warn("auth: 记录管理员登录时间失败", "err", err)
+		s.d.Logger.WarnContext(ctx, "auth: 记录管理员登录时间失败", "err", err)
 	}
 	s.AuditAs(ctx, model.ActorAdmin, admin.ID, in.IP, ActionLogin, username, nil)
 	return token, sess, nil

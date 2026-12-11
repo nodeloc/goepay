@@ -76,12 +76,21 @@ func TestNewFailsFast(t *testing.T) {
 	if _, err := app.New(context.Background(), cfg); err == nil {
 		t.Fatal("数据库不可达应报错")
 	}
-	// Redis 不可达
+	// Redis 不可达：默认降级启动（Redis 不是事实来源）；GOEPAY_REDIS_REQUIRED=true 时拒绝启动
 	pool := testutil.NewDB(t)
 	cfg = apptest.Config()
 	cfg.RedisURL = "redis://127.0.0.1:1/0"
+	a, err := app.NewWith(context.Background(), cfg, app.Options{Pool: pool})
+	if err != nil {
+		t.Fatalf("Redis 不可达时默认应降级启动：%v", err)
+	}
+	if rd := a.Ready(context.Background()); !rd.Ready || rd.Redis == "ok" || rd.Postgres != "ok" {
+		t.Fatalf("Redis 不可达时应就绪但报告 Redis 异常：%+v", rd)
+	}
+	a.Close()
+	cfg.RedisRequired = true
 	if _, err := app.NewWith(context.Background(), cfg, app.Options{Pool: pool}); err == nil || !strings.Contains(err.Error(), "Redis") {
-		t.Fatalf("Redis 不可达应报错：%v", err)
+		t.Fatalf("GOEPAY_REDIS_REQUIRED=true 时 Redis 不可达应报错：%v", err)
 	}
 	_ = config.EnvTest
 }

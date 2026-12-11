@@ -227,7 +227,7 @@ func (h *handler) totpEnable(w http.ResponseWriter, r *http.Request) {
 	_ = h.a.Cache.Del(r.Context(), totpSetupKey(sess.SubjectID))
 	// 当前会话保留，其它设备下线
 	if _, err := h.a.Auth.RevokeOthers(r.Context(), auth.KindAdmin, sess.SubjectID, auth.TokenFromRequest(r, auth.KindAdmin)); err != nil {
-		h.a.Logger.Warn("admin: 开启二次验证后吊销其它会话失败", "admin_id", sess.SubjectID, "err", err)
+		h.a.Logger.WarnContext(r.Context(), "admin: 开启二次验证后吊销其它会话失败", "admin_id", sess.SubjectID, "err", err)
 	}
 	h.audit(r, actTOTPEnable, sess.Name, nil)
 	httpx.OK(w, map[string]any{"totp_enabled": true})

@@ -182,7 +182,7 @@ func (s *Service) load(ctx context.Context, provider string) (*providerConf, err
 		}
 		acc, err := store.WxAccountGet(ctx, s.d.Pool, id)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && (acc.Status != model.StatusOn || acc.Kind != model.WxKindMP)) {
-			s.d.Logger.Warn("oauthlogin: 微信登录使用的公众号不存在、已停用或不是公众号", "wx_account_id", id)
+			s.d.Logger.WarnContext(ctx, "oauthlogin: 微信登录使用的公众号不存在、已停用或不是公众号", "wx_account_id", id)
 			return nil, disabled(provider)
 		}
 		if err != nil {
@@ -190,7 +190,7 @@ func (s *Service) load(ctx context.Context, provider string) (*providerConf, err
 		}
 		sec, err := s.d.Secret.Open(acc.AppSecret)
 		if err != nil || sec == "" {
-			s.d.Logger.Error("oauthlogin: 解密公众号 appsecret 失败", "wx_account_id", id)
+			s.d.Logger.ErrorContext(ctx, "oauthlogin: 解密公众号 appsecret 失败", "wx_account_id", id)
 			return nil, disabled(provider)
 		}
 		return &providerConf{appID: acc.AppID, secret: sec}, nil
@@ -200,7 +200,7 @@ func (s *Service) load(ctx context.Context, provider string) (*providerConf, err
 		}
 		ac, err := s.alipayConf(ctx)
 		if err != nil {
-			s.d.Logger.Warn("oauthlogin: 支付宝登录配置不完整", "err", err)
+			s.d.Logger.WarnContext(ctx, "oauthlogin: 支付宝登录配置不完整", "err", err)
 			return nil, disabled(provider)
 		}
 		return &providerConf{appID: ac.appID, alipay: ac}, nil

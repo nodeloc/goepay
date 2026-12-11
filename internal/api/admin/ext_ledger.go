@@ -216,7 +216,7 @@ func (h *handler) ledgerEntriesExport(w http.ResponseWriter, r *http.Request) {
 	})
 	c.flush()
 	if err != nil && !errors.Is(err, context.Canceled) {
-		h.a.Logger.Error("admin: 导出记账凭证中断", "err", err)
+		h.a.Logger.ErrorContext(r.Context(), "admin: 导出记账凭证中断", "err", err)
 	}
 }
 

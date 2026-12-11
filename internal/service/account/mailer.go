@@ -342,7 +342,7 @@ func (s *Service) sendAsync(ctx context.Context, msg Message) {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if err := m.Send(sctx, msg); err != nil {
-			s.d.Logger.Warn("account: 邮件发送失败", "subject", msg.Subject, "err", err)
+			s.d.Logger.WarnContext(ctx, "account: 邮件发送失败", "subject", msg.Subject, "err", err)
 		}
 	}()
 }

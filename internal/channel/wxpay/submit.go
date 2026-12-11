@@ -337,7 +337,7 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 	r := c.trade("")
 	r["out_trade_no"] = o.TradeNo
 	if _, err := p.call(cctx, c, "/secapi/pay/reverse", r, callOpt{cert: true}); err != nil {
-		p.deps.Logger.Warn("wxpay: 付款码支付超时后撤销订单失败", "trade_no", o.TradeNo, "err", err.Error())
+		p.deps.Logger.WarnContext(ctx, "wxpay: 付款码支付超时后撤销订单失败", "trade_no", o.TradeNo, "err", err.Error())
 	}
 	return nil, channel.NewError("", "微信支付失败！订单已超时")
 }
