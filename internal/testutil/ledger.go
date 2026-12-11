@@ -24,7 +24,7 @@ func LedgerProblems(ctx context.Context, q db.Querier) ([]string, error) {
 	if dr != cr {
 		out = append(out, fmt.Sprintf("全部分录借方 %s ≠ 贷方 %s", dr, cr))
 	}
-	bad, err := store.LedgerBadEntries(ctx, q, 0, 20)
+	bad, err := store.LedgerBadEntries(ctx, q, 0, 0, 20)
 	if err != nil {
 		return nil, err
 	}

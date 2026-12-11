@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -400,33 +401,47 @@ func LedgerSyncOpening(ctx context.Context, q db.Querier, bizType, memo string) 
 	return scalar[int](ctx, q, `SELECT ledger_sync_opening($1, $2)`, bizType, memo)
 }
 
-// LedgerBadEntries 返回 id > after 的凭证中借贷不平衡、分录不足两行或金额与分录不符的凭证 id（最多 limit 个）。
-func LedgerBadEntries(ctx context.Context, q db.Querier, after int64, limit int) ([]int64, error) {
+// LedgerBadEntries 返回 after < id <= upto 的凭证中借贷不平衡、分录不足两行或金额与分录不符的凭证 id（最多 limit 个）。
+// upto <= 0 表示不设上限。
+func LedgerBadEntries(ctx context.Context, q db.Querier, after, upto int64, limit int) ([]int64, error) {
 	rows, err := q.Query(ctx, `
 		SELECT e.id FROM journal_entries e
 		LEFT JOIN LATERAL (
 			SELECT count(*) AS n, COALESCE(sum(debit), 0) AS d, COALESCE(sum(credit), 0) AS c
 			FROM journal_lines WHERE entry_id = e.id
 		) x ON true
-		WHERE e.id > $1 AND (x.n < 2 OR x.d <> x.c OR x.d <> e.amount)
-		ORDER BY e.id LIMIT $2`, after, limit)
+		WHERE e.id > $1 AND ($3 <= 0 OR e.id <= $3) AND (x.n < 2 OR x.d <> x.c OR x.d <> e.amount)
+		ORDER BY e.id LIMIT $2`, after, limit, upto)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
-// LedgerEntryRange 返回 id > after 的凭证数与最大 id。
-func LedgerEntryRange(ctx context.Context, q db.Querier, after int64) (n, maxID int64, err error) {
-	err = q.QueryRow(ctx, `SELECT count(*), COALESCE(max(id), $1) FROM journal_entries WHERE id > $1`, after).Scan(&n, &maxID)
-	return n, maxID, err
+// LedgerSafeMark 返回增量对账可以安全推进到的水位：created_at 早于 before 的行里最大的 id（table 为
+// journal_entries 或 balance_records），不小于 after。只按自增 id 推进会漏掉「先取号、后提交」的行——
+// 对账快照里看到了 id 更大的行，id 更小的那行所在事务还没提交，下次又只从更大的 id 往后看。
+// 调用方保证 before 足够早，使所有 id 不超过返回值的行都已提交（见 ledger.Reconcile）。走主键倒序扫描。
+func LedgerSafeMark(ctx context.Context, q db.Querier, table string, before time.Time, after int64) (int64, error) {
+	if table != "journal_entries" && table != "balance_records" {
+		return 0, fmt.Errorf("store: LedgerSafeMark 不支持的表 %s", table)
+	}
+	var id int64
+	err := q.QueryRow(ctx, `SELECT COALESCE((SELECT id FROM `+table+` WHERE created_at < $1 ORDER BY id DESC LIMIT 1), 0)`, before).Scan(&id)
+	return max(id, after), err
 }
 
-// LedgerOrphanLines 返回 entry_id > after 的分录中引用了不存在科目的分录 id（最多 limit 个）。
-func LedgerOrphanLines(ctx context.Context, q db.Querier, after int64, limit int) ([]int64, error) {
+// LedgerEntryRange 返回 after < id <= upto 的凭证数。
+func LedgerEntryRange(ctx context.Context, q db.Querier, after, upto int64) (n int64, err error) {
+	err = q.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE id > $1 AND id <= $2`, after, upto).Scan(&n)
+	return n, err
+}
+
+// LedgerOrphanLines 返回 after < entry_id <= upto 的分录中引用了不存在科目的分录 id（最多 limit 个）。
+func LedgerOrphanLines(ctx context.Context, q db.Querier, after, upto int64, limit int) ([]int64, error) {
 	rows, err := q.Query(ctx, `
 		SELECT l.id FROM journal_lines l LEFT JOIN ledger_accounts a ON a.id = l.account_id
-		WHERE l.entry_id > $1 AND a.id IS NULL ORDER BY l.id LIMIT $2`, after, limit)
+		WHERE l.entry_id > $1 AND l.entry_id <= $3 AND a.id IS NULL ORDER BY l.id LIMIT $2`, after, limit, upto)
 	if err != nil {
 		return nil, err
 	}
@@ -457,15 +472,12 @@ type RecordGap struct {
 	Msg        string `db:"msg"`
 }
 
-// BalanceRecordGaps 核对 id > after 的余额流水：每条的变更前余额 = 同商户上一条的变更后余额，变更后余额 = 前 ± 金额；
-// 有新流水的商户，其最后一条的变更后余额 = merchants.balance。返回问题（最多 limit 个）与本次核对到的最大流水 id。
-func BalanceRecordGaps(ctx context.Context, q db.Querier, after int64, limit int) ([]RecordGap, int64, error) {
-	var maxID int64
-	if err := q.QueryRow(ctx, `SELECT COALESCE(max(id), $1) FROM balance_records WHERE id > $1`, after).Scan(&maxID); err != nil {
-		return nil, 0, err
-	}
-	if maxID == after {
-		return nil, maxID, nil
+// BalanceRecordGaps 核对 after < id <= upto 的余额流水：每条的变更前余额 = 同商户上一条的变更后余额，变更后余额 = 前 ± 金额；
+// 有新流水的商户，其最后一条的变更后余额 = merchants.balance。返回问题（最多 limit 个）。
+func BalanceRecordGaps(ctx context.Context, q db.Querier, after, upto int64, limit int) ([]RecordGap, error) {
+	maxID := upto
+	if maxID <= after {
+		return nil, nil
 	}
 	gaps, err := getAll[RecordGap](ctx, q, `
 		WITH r AS (
@@ -492,7 +504,7 @@ func BalanceRecordGaps(ctx context.Context, q db.Querier, after int64, limit int
 		   OR (r.rn_desc = 1 AND m.id IS NOT NULL AND m.balance <> r.balance_after
 		       AND NOT EXISTS (SELECT 1 FROM balance_records x WHERE x.merchant_id = r.merchant_id AND x.id > $2))
 		ORDER BY r.id LIMIT $3`, after, maxID, limit)
-	return gaps, maxID, err
+	return gaps, err
 }
 
 // LedgerCheckInsert 写入一次对账结果并回填 c。
