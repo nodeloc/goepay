@@ -166,7 +166,7 @@ func TestRenotify(t *testing.T) {
 	e := newEnv(t)
 	o := e.paid(100)
 	task, _ := store.NotifyTaskGetByTradeNo(e.ctx, e.a.Pool, o.TradeNo)
-	if _, err := store.NotifyTaskAbandon(e.ctx, e.a.Pool, task.ID, e.a.Now(), 500, "x"); err != nil {
+	if _, err := store.NotifyTaskAbandon(e.ctx, e.a.Pool, task.ID, task.NextAt, e.a.Now(), 500, "x"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.a.Trade.Renotify(e.ctx, o.TradeNo); err != nil {

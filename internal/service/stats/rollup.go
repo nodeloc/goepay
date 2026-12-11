@@ -39,7 +39,7 @@ func (s *Service) Rollup(ctx context.Context) (*RollupResult, error) {
 	if s.d.Now().Sub(today.Time()) < CalibrateGrace {
 		return res, nil
 	}
-	// 每个业务日只校准一次：用 Redis 标记去重；没有 Redis 时每次都校准（结果幂等，只是多一次表锁）
+	// 每个业务日只校准一次：用 Redis 标记去重；没有 Redis 时每次都校准（结果幂等，只是多一次聚合查询）
 	marker := "stats:calibrated:" + yesterday.String()
 	if s.d.Cache != nil {
 		ok, err := s.d.Cache.SetNX(ctx, marker, "1", 48*time.Hour)
@@ -65,8 +65,14 @@ func (s *Service) Rollup(ctx context.Context) (*RollupResult, error) {
 	return res, nil
 }
 
-// Recalc 用 orders / refunds 的事实重算某个业务日的成交与退款统计，返回被改写的行数。
-// 期间短暂持有 stats_daily 的表锁（阻塞支付成功事务里的统计累加，不阻塞读）。
+// Recalc 用 orders / refunds 的事实校准某个业务日的成交与退款统计（stats_daily 与地区统计），返回改写的行数。
+//
+// 分两步，全程不加表锁、不阻塞支付成功事务：
+//  1. 在 REPEATABLE READ 只读快照里同时读取订单事实与聚合表现值，算出两者的差额（大聚合都在这一步，不持有任何写锁）；
+//  2. 在一个很短的事务里只把有差额的几行以「现值 + 差额」的方式合并（行锁，与入账的累加互不覆盖）。
+//
+// 入账事务在同一事务内改订单并累加统计，所以快照里两边同时包含或同时不包含某笔入账；快照之后提交的入账在第 2 步之前或之后
+// 累加都不影响结果。同一时刻只允许一个校准（advisory lock），避免两次校准基于相同的快照把同一份差额合并两次。
 func (s *Service) Recalc(ctx context.Context, day model.Date) (int64, error) {
 	if day.IsZero() {
 		return 0, model.BadRequest("请选择要重算的日期")
@@ -74,19 +80,61 @@ func (s *Service) Recalc(ctx context.Context, day model.Date) (int64, error) {
 	if s.today().Before(day) {
 		return 0, model.BadRequest("不能重算未来的日期")
 	}
-	var rows int64
-	err := db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
-		n, err := store.StatsRecalcDay(ctx, tx, day)
-		if err != nil {
-			return err
-		}
-		// 地区统计在同一事务内校准（表锁顺序 stats_daily → stats_region_daily，与入账语句一致）
-		m, err := store.StatsRegionRecalcDay(ctx, tx, day)
-		rows = n + m
-		return err
-	})
+	conn, err := s.d.Pool.Acquire(ctx)
 	if err != nil {
 		return 0, err
+	}
+	defer conn.Release()
+	const lockSQL = `SELECT pg_advisory_lock(hashtextextended('goepay:stats_recalc:' || current_schema(), 0))`
+	const unlockSQL = `SELECT pg_advisory_unlock(hashtextextended('goepay:stats_recalc:' || current_schema(), 0))`
+	if _, err := conn.Exec(ctx, lockSQL); err != nil {
+		return 0, err
+	}
+	defer func() {
+		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(uctx, unlockSQL)
+	}()
+
+	// 第 1 步：快照内算差额
+	var daily, region []store.StatsDelta
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return 0, err
+	}
+	daily, err = store.StatsDriftDay(ctx, tx, day)
+	if err == nil {
+		region, err = store.StatsRegionDriftDay(ctx, tx, day)
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	if s.afterSnapshot != nil {
+		s.afterSnapshot()
+	}
+
+	// 第 2 步：短事务合并差额（行锁顺序 stats_daily → stats_region_daily，与入账语句一致）
+	var rows int64
+	if len(daily)+len(region) > 0 {
+		err = db.InTx(ctx, conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+				return err
+			}
+			n, err := store.StatsApplyDelta(ctx, tx, day, daily)
+			if err != nil {
+				return err
+			}
+			m, err := store.StatsRegionApplyDelta(ctx, tx, day, region)
+			rows = n + m
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
 	}
 	if _, err := s.fillOrderCount(ctx, day); err != nil {
 		return rows, err

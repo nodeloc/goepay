@@ -56,6 +56,13 @@ func AuditList(ctx context.Context, q db.Querier, f AuditFilter, p Page) ([]mode
 }
 
 // AuditDeleteBefore 删除某时间之前的审计日志（cleanup 任务用），返回删除行数。
-func AuditDeleteBefore(ctx context.Context, q db.Querier, before time.Time) (int64, error) {
-	return execN(ctx, q, `DELETE FROM audit_logs WHERE created_at < $1`, before)
+// 每次最多删除 limit 条（走 audit_logs_created_idx），调用方循环直到返回 0。
+func AuditDeleteBefore(ctx context.Context, q db.Querier, before time.Time, limit int) (int64, error) {
+	return execN(ctx, q, `
+		WITH picked AS MATERIALIZED (
+			SELECT id FROM audit_logs WHERE created_at < $1
+			ORDER BY created_at LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM audit_logs d USING picked WHERE d.id = picked.id`, before, maxLimit(limit))
 }

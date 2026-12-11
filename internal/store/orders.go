@@ -166,12 +166,35 @@ func OrdersExpireBatch(ctx context.Context, q db.Querier, now, createdBefore tim
 		RETURNING o.trade_no`, now, createdBefore, maxLimit(limit))
 }
 
-// OrdersUnpaidSince 返回 [since, until) 内创建、仍未支付且未关闭、已选定通道的订单（补单任务用，走 orders_unpaid_idx），按创建时间升序。
-func OrdersUnpaidSince(ctx context.Context, q db.Querier, since, until time.Time, limit int) ([]model.Order, error) {
+// OrderQueryScan 是主动查单（order_query 任务）的取数条件。
+type OrderQueryScan struct {
+	ChannelIDs []int64   // 只取这些通道上的订单（调用方传入支持查单的通道）；为空时不返回任何订单
+	Closed     bool      // false：未关闭的订单，按创建时间取 [From, To)；true：已关闭的订单，按关闭时间取 [From, To)
+	From, To   time.Time // 时间范围
+	AfterAt    time.Time // 游标：上一批最后一行的（时间，订单号），零值表示从头开始
+	AfterNo    string
+	Limit      int
+}
+
+// OrdersToQuery 返回需要向上游查单的未支付订单，按（时间，订单号）升序、从游标之后开始取。
+// 未关闭的走 orders_unpaid_idx（按创建时间），已关闭的走 orders_closed_unpaid_idx（按关闭时间）。
+func OrdersToQuery(ctx context.Context, q db.Querier, s OrderQueryScan) ([]model.Order, error) {
+	if len(s.ChannelIDs) == 0 {
+		return []model.Order{}, nil
+	}
+	col, cond := "created_at", "closed_at IS NULL"
+	if s.Closed {
+		col, cond = "closed_at", "closed_at IS NOT NULL"
+	}
+	after, afterNo := s.From, ""
+	if !s.AfterAt.Before(after) { // 游标落在范围之前（时间窗已前移）时从范围起点开始
+		after, afterNo = s.AfterAt, s.AfterNo
+	}
 	return getAll[model.Order](ctx, q, `
 		SELECT `+cols[model.Order]()+` FROM orders
-		WHERE status = 0 AND closed_at IS NULL AND created_at >= $1 AND created_at < $2 AND channel_id <> 0
-		ORDER BY created_at LIMIT $3`, since, until, maxLimit(limit))
+		WHERE status = 0 AND `+cond+` AND channel_id = ANY($1)
+		  AND `+col+` >= $2 AND `+col+` < $3 AND (`+col+`, trade_no) > ($2, $4)
+		ORDER BY `+col+`, trade_no LIMIT $5`, s.ChannelIDs, after, s.To, afterNo, maxLimit(s.Limit))
 }
 
 // OrderUpdate 更新订单的非资金列（api_trade_no / buyer / ext / expire_at / notify_url / return_url / device / domain）。返回是否命中。
@@ -319,7 +342,7 @@ func OrderCountByDay(ctx context.Context, q db.Querier, day model.Date) ([]Order
 }
 
 // OrdersDeleteUnpaidBefore 删除 before 之前创建、从未支付且没有退款/回调记录的订单（cleanup 任务用），返回删除行数。
-// 每次最多删除 limit 条，调用方循环直到返回 0。
+// 每次最多删除 limit 条，调用方循环直到返回 0。选取走 orders_unpaid_any_created_idx（status = 0 的部分索引，含已关闭订单）。
 func OrdersDeleteUnpaidBefore(ctx context.Context, q db.Querier, before time.Time, limit int) (int64, error) {
 	return execN(ctx, q, `
 		WITH picked AS MATERIALIZED (

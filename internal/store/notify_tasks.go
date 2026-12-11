@@ -26,45 +26,84 @@ func NotifyTaskGetByTradeNo(ctx context.Context, q db.Querier, tradeNo string) (
 	return getOne[model.NotifyTask](ctx, q, `SELECT `+cols[model.NotifyTask]()+` FROM notify_tasks WHERE trade_no = $1`, tradeNo)
 }
 
+// NotifyClaim 是领取回调任务的参数。
+type NotifyClaim struct {
+	Now   time.Time     // 当前时间：next_at <= Now 的任务到期
+	Limit int           // 本次最多领取的任务数
+	Lease time.Duration // 租约：应大于单次投递的最长耗时（HTTP 超时 + 余量）
+	// PerMerchant 是单个商户同时在途的任务数上限（<=0 不限）。Busy 是调用方各商户已在途的任务数，计入上限。
+	// 领取按商户轮转：先给每个商户各 1 个，再各第 2 个……一个商户积压再多，也只占用 PerMerchant 个投递并发。
+	PerMerchant int
+	Busy        map[int64]int
+}
+
 // NotifyTasksClaimDue 领取到期的待投递任务（走 notify_tasks_due_idx）。
 //
-// 单条语句内完成「FOR UPDATE SKIP LOCKED 选取 + 把 next_at 推迟到 now+lease」：
+// 单条语句内完成「按商户轮转选取 + FOR UPDATE SKIP LOCKED + 把 next_at 推迟到 now+lease」：
 // 多个 worker 并发领取不会拿到同一任务；领取后即使 worker 崩溃，任务也会在租约到期后被重新领取。
-// 可以在事务内调用，也可以直接用连接池（语句本身是原子的）。lease 应大于单次投递的最长耗时（HTTP 超时 + 余量）。
-// 返回的任务中 NextAt 已是租约到期时间；投递结束后必须调用 NotifyTaskSuccess / Retry / Abandon 之一。
-func NotifyTasksClaimDue(ctx context.Context, q db.Querier, now time.Time, limit int, lease time.Duration) ([]model.NotifyTask, error) {
+// 可以在事务内调用，也可以直接用连接池（语句本身是原子的）。
+// 返回的任务中 NextAt 已是租约到期时间，它同时是本次领取的租约令牌：投递结束后必须带着它调用
+// NotifyTaskSuccess / Retry / Abandon / Defer 之一；租约过期被别的 worker 重新领取后，旧令牌写回不会命中。
+func NotifyTasksClaimDue(ctx context.Context, q db.Querier, c NotifyClaim) ([]model.NotifyTask, error) {
+	per := c.PerMerchant
+	if per <= 0 {
+		per = 1 << 30
+	}
+	ids := make([]int64, 0, len(c.Busy))
+	busy := make([]int32, 0, len(c.Busy))
+	for id, n := range c.Busy {
+		if n > 0 {
+			ids, busy = append(ids, id), append(busy, int32(n))
+		}
+	}
+	// cand 只读快照、不加锁；pick 锁行时重新检查 status / next_at（READ COMMITTED 下会对最新版本复核），
+	// 防止领取到别的 worker 刚刚领走并提交的任务。
 	return getAll[model.NotifyTask](ctx, q, `
-		WITH due AS MATERIALIZED (
-			SELECT id FROM notify_tasks
-			WHERE status = 0 AND next_at <= $1
-			ORDER BY next_at
+		WITH busy AS (
+			SELECT * FROM unnest($4::bigint[], $5::int[]) AS b (merchant_id, n)
+		), cand AS MATERIALIZED (
+			SELECT t.id, t.next_at,
+			       row_number() OVER (PARTITION BY t.merchant_id ORDER BY t.next_at, t.id) + COALESCE(b.n, 0) AS rn
+			FROM notify_tasks t LEFT JOIN busy b ON b.merchant_id = t.merchant_id
+			WHERE t.status = 0 AND t.next_at <= $1
+		), pick AS MATERIALIZED (
+			SELECT t.id FROM notify_tasks t JOIN cand c ON c.id = t.id
+			WHERE c.rn <= $6 AND t.status = 0 AND t.next_at <= $1
+			ORDER BY c.rn, c.next_at, c.id
 			LIMIT $2
-			FOR UPDATE SKIP LOCKED
+			FOR UPDATE OF t SKIP LOCKED
 		)
 		UPDATE notify_tasks t SET next_at = $3
-		FROM due WHERE t.id = due.id
-		RETURNING `+colsAs[model.NotifyTask]("t"), now, maxLimit(limit), now.Add(lease))
+		FROM pick WHERE t.id = pick.id
+		RETURNING `+colsAs[model.NotifyTask]("t"), c.Now, maxLimit(c.Limit), c.Now.Add(c.Lease), ids, busy, per)
 }
 
-// NotifyTaskSuccess 记录一次成功的投递：status=1，attempts+1。仅待投递状态命中。
-func NotifyTaskSuccess(ctx context.Context, q db.Querier, id int64, at time.Time, code int) (bool, error) {
+// NotifyTaskSuccess 记录一次成功的投递：status=1，attempts+1。仅待投递状态、且租约令牌（领取时返回的 next_at）未变时命中。
+func NotifyTaskSuccess(ctx context.Context, q db.Querier, id int64, lease, at time.Time, code int) (bool, error) {
 	return hit(ctx, q, `
-		UPDATE notify_tasks SET status = 1, attempts = attempts + 1, last_at = $2, last_code = $3, last_error = ''
-		WHERE id = $1 AND status = 0`, id, at, code)
+		UPDATE notify_tasks SET status = 1, attempts = attempts + 1, last_at = $3, last_code = $4, last_error = ''
+		WHERE id = $1 AND status = 0 AND next_at = $2`, id, lease, at, code)
 }
 
-// NotifyTaskRetry 记录一次失败的投递并安排下次重试：attempts+1，next_at=nextAt。仅待投递状态命中。
-func NotifyTaskRetry(ctx context.Context, q db.Querier, id int64, at time.Time, code int, errMsg string, nextAt time.Time) (bool, error) {
+// NotifyTaskRetry 记录一次失败的投递并安排下次重试：attempts+1，next_at=nextAt。命中条件同 NotifyTaskSuccess。
+func NotifyTaskRetry(ctx context.Context, q db.Querier, id int64, lease, at time.Time, code int, errMsg string, nextAt time.Time) (bool, error) {
 	return hit(ctx, q, `
-		UPDATE notify_tasks SET attempts = attempts + 1, last_at = $2, last_code = $3, last_error = $4, next_at = $5
-		WHERE id = $1 AND status = 0`, id, at, code, truncate(errMsg, 500), nextAt)
+		UPDATE notify_tasks SET attempts = attempts + 1, last_at = $3, last_code = $4, last_error = $5, next_at = $6
+		WHERE id = $1 AND status = 0 AND next_at = $2`, id, lease, at, code, truncate(errMsg, 500), nextAt)
 }
 
-// NotifyTaskAbandon 记录最后一次失败并放弃：status=2，attempts+1。仅待投递状态命中。
-func NotifyTaskAbandon(ctx context.Context, q db.Querier, id int64, at time.Time, code int, errMsg string) (bool, error) {
+// NotifyTaskAbandon 记录最后一次失败并放弃：status=2，attempts+1。命中条件同 NotifyTaskSuccess。
+func NotifyTaskAbandon(ctx context.Context, q db.Querier, id int64, lease, at time.Time, code int, errMsg string) (bool, error) {
 	return hit(ctx, q, `
-		UPDATE notify_tasks SET status = 2, attempts = attempts + 1, last_at = $2, last_code = $3, last_error = $4
-		WHERE id = $1 AND status = 0`, id, at, code, truncate(errMsg, 500))
+		UPDATE notify_tasks SET status = 2, attempts = attempts + 1, last_at = $3, last_code = $4, last_error = $5
+		WHERE id = $1 AND status = 0 AND next_at = $2`, id, lease, at, code, truncate(errMsg, 500))
+}
+
+// NotifyTaskDefer 把已领取的任务延后到 nextAt 再投递，不计尝试次数（目标主机熔断时用）。命中条件同 NotifyTaskSuccess。
+func NotifyTaskDefer(ctx context.Context, q db.Querier, id int64, lease, nextAt time.Time, reason string) (bool, error) {
+	return hit(ctx, q, `
+		UPDATE notify_tasks SET next_at = $3, last_error = $4
+		WHERE id = $1 AND status = 0 AND next_at = $2`, id, lease, nextAt, truncate(reason, 500))
 }
 
 // NotifyTaskReset 手动重发：把任务重新置为待投递并立即到期（不清 attempts，便于看累计次数）。返回是否命中。
@@ -97,6 +136,13 @@ func NotifyTaskList(ctx context.Context, q db.Querier, f NotifyTaskFilter, p Pag
 }
 
 // NotifyTasksDeleteBefore 删除 before 之前创建且已结束（成功或放弃）的回调任务（cleanup 任务用），返回删除行数。
-func NotifyTasksDeleteBefore(ctx context.Context, q db.Querier, before time.Time) (int64, error) {
-	return execN(ctx, q, `DELETE FROM notify_tasks WHERE status <> 0 AND created_at < $1`, before)
+// 每次最多删除 limit 条（走 notify_tasks_done_created_idx），调用方循环直到返回 0。
+func NotifyTasksDeleteBefore(ctx context.Context, q db.Querier, before time.Time, limit int) (int64, error) {
+	return execN(ctx, q, `
+		WITH picked AS MATERIALIZED (
+			SELECT id FROM notify_tasks WHERE status <> 0 AND created_at < $1
+			ORDER BY created_at LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM notify_tasks d USING picked WHERE d.id = picked.id AND d.status <> 0`, before, maxLimit(limit))
 }

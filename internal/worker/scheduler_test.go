@@ -352,3 +352,60 @@ func TestRegisterValidationAndRunNow(t *testing.T) {
 		t.Fatal("不存在的任务")
 	}
 }
+
+// 本机时钟比数据库快（多台 worker 之间有时钟偏差）：任务仍按数据库时钟到期，不会被提前认领执行。
+// 修复前 JobClaim 用调用方传入的本机时间判断到期，这里的任务会被提前运行。
+func TestSchedulerUsesDatabaseClock(t *testing.T) {
+	pool := testutil.NewDB(t)
+	ctx := testutil.Ctx(t)
+	skewed := func() time.Time { return time.Now().Add(time.Hour) }
+	s := worker.New(worker.Deps{Pool: pool, Now: skewed}, fastOpts)
+	var runs atomic.Int32
+	s.Register(worker.Job{Name: "skew_job", Title: "时钟偏差", Interval: time.Minute, Run: func(context.Context) error {
+		runs.Add(1)
+		return nil
+	}})
+	if err := store.JobEnsure(ctx, pool, "skew_job", "时钟偏差", 60); err != nil {
+		t.Fatal(err)
+	}
+	// 按数据库时钟 10 分钟后才到期
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET next_run_at = now() + interval '10 minutes' WHERE name = 'skew_job'`); err != nil {
+		t.Fatal(err)
+	}
+	stop := start(t, s)
+	time.Sleep(300 * time.Millisecond)
+	if n := runs.Load(); n != 0 {
+		t.Fatalf("按数据库时钟尚未到期，不应运行（运行了 %d 次）", n)
+	}
+	// 数据库时钟到期后照常运行
+	if _, err := store.JobTrigger(ctx, pool, "skew_job"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "到期后运行", func() bool { return runs.Load() == 1 })
+	stop()
+	j, err := store.JobGet(ctx, pool, "skew_job")
+	if err != nil || j.NextRunAt == nil || time.Until(*j.NextRunAt) > 2*time.Minute {
+		t.Fatalf("下次运行时间应按数据库时钟推进一个间隔：%+v %v", j, err)
+	}
+}
+
+// 本机时钟比数据库慢：按数据库时钟已到期的任务照常运行，不会等本机时钟追上来。
+func TestSchedulerSlowLocalClock(t *testing.T) {
+	pool := testutil.NewDB(t)
+	ctx := testutil.Ctx(t)
+	slow := func() time.Time { return time.Now().Add(-time.Hour) }
+	s := worker.New(worker.Deps{Pool: pool, Now: slow}, fastOpts)
+	var runs atomic.Int32
+	s.Register(worker.Job{Name: "slow_clock_job", Title: "本机时钟慢", Interval: time.Hour, Run: func(context.Context) error {
+		runs.Add(1)
+		return nil
+	}})
+	if err := store.JobEnsure(ctx, pool, "slow_clock_job", "本机时钟慢", 3600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET next_run_at = now() - interval '1 second' WHERE name = 'slow_clock_job'`); err != nil {
+		t.Fatal(err)
+	}
+	start(t, s)
+	waitFor(t, "按数据库时钟到期的任务应运行", func() bool { return runs.Load() == 1 })
+}

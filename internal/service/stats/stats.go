@@ -38,6 +38,8 @@ type Deps struct {
 // Service 是统计服务。
 type Service struct {
 	d Deps
+
+	afterSnapshot func() // 测试用：校准算完快照差额、合并之前调用
 }
 
 // New 创建统计服务。

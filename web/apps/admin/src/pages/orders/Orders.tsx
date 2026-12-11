@@ -63,6 +63,8 @@ const T = {
   resultCount: '筛选结果',
   resultAmount: '成交',
   defaultRange: '未指定时间时默认最近 7 天',
+  cappedHint: '结果较多，只计数到 1 万笔；点「统计」查看完整合计，或缩小时间范围',
+  cappedPager: (total: string) => `共 ${total} 条（超过 1 万条只显示前 1 万条，请缩小筛选范围）`,
   refresh: '刷新',
   sort: '排序',
   columns: '列设置',
@@ -160,15 +162,18 @@ export default function Orders() {
   const api = useApi();
   const { can } = useSession();
   const acts = useOrderActions();
-  const list = useList<Order, typeof FILTERS>('/orders', { filters: FILTERS });
-  const extra = listExtra<{ summary: OrderSummary; range: { from: string | null; to: string | null } }>(list);
+  const [showSum, setShowSum] = useState(false);
+  // 命中行数超过上限时后端默认不算合计；打开「统计」才请求完整合计（summary=1）
+  const list = useList<Order, typeof FILTERS>('/orders', { filters: FILTERS, params: showSum ? { summary: 1 } : undefined });
+  const extra = listExtra<{ summary: OrderSummary | null; total_capped: boolean; range: { from: string | null; to: string | null } }>(list);
+  const capped = extra.total_capped === true;
+  const totalText = `${formatCount(list.total)}${capped ? '+' : ''}`;
   const d = list.draft;
 
   const activeField = (FIELDS.find((f) => d[f.value] !== '')?.value ?? 'q') as FieldKey;
   const [field, setField] = useState<FieldKey>(activeField);
   const curField = d[field] !== '' || FIELDS.every((f) => d[f.value] === '') ? field : activeField;
   const [expanded, setExpanded] = useState(() => Boolean(d.channel_id || d.biz_type || d.amount_min || d.amount_max || d.paid_from || d.paid_to));
-  const [showSum, setShowSum] = useState(false);
   const [selected, setSelected] = useState<RowKey[]>([]);
   const [hidden, setHidden] = useState<string[]>(readHidden);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -422,7 +427,8 @@ export default function Orders() {
                 {T.selected} <b>{selected.length}</b> {T.items} ·{' '}
               </>
             )}
-            {T.resultCount} {formatCount(list.total)} 笔，{T.resultAmount} <b>{formatMoney(sum?.pay_amount)}</b>
+            {T.resultCount} {totalText} 笔，{T.resultAmount} <b>{sum ? formatMoney(sum.pay_amount) : '—'}</b>
+            {capped && !sum && <span className="gp-hide-narrow"> · {T.cappedHint}</span>}
             {!list.filters.from && !list.filters.to && !list.filters.paid_from && !list.filters.paid_to && <span className="gp-hide-narrow"> · {T.defaultRange}</span>}
           </span>
         </TableTools>
@@ -444,7 +450,7 @@ export default function Orders() {
           selection={can(P.orderOperate) ? { selected, onChange: setSelected } : undefined}
           caption="订单列表"
         />
-        <Pagination {...list.pagerProps} />
+        <Pagination {...list.pagerProps} summary={capped ? T.cappedPager(totalText) : undefined} />
       </Card>
     </>
   );

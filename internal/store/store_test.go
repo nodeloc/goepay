@@ -452,16 +452,23 @@ func TestJobs(t *testing.T) {
 		t.Fatalf("%+v %v", j, err)
 	}
 
-	// 认领：首次（next_run_at 为空）命中，并推进一个间隔
-	got, ok, err := store.JobClaim(ctx, pool, "order_expire", now)
-	if err != nil || !ok || got.NextRunAt == nil || !got.NextRunAt.Equal(now.Add(120*time.Second)) {
+	// 认领：首次（next_run_at 为空）命中，并按数据库时钟推进一个间隔
+	var dbNow time.Time
+	if err := pool.QueryRow(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.JobClaim(ctx, pool, "order_expire")
+	if err != nil || !ok || got.NextRunAt == nil || got.NextRunAt.Sub(dbNow) < 119*time.Second || got.NextRunAt.Sub(dbNow) > 125*time.Second {
 		t.Fatalf("ok=%v job=%+v err=%v", ok, got, err)
 	}
-	// 未到期不命中；到期后再次命中
-	if _, ok, _ := store.JobClaim(ctx, pool, "order_expire", now.Add(119*time.Second)); ok {
+	// 未到期不命中（以数据库时钟为准）；到期后再次命中
+	if _, ok, _ := store.JobClaim(ctx, pool, "order_expire"); ok {
 		t.Fatal("未到期不应认领")
 	}
-	if _, ok, _ := store.JobClaim(ctx, pool, "order_expire", now.Add(120*time.Second)); !ok {
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET next_run_at = now() - interval '1 second' WHERE name = 'order_expire'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := store.JobClaim(ctx, pool, "order_expire"); !ok {
 		t.Fatal("到期应可认领")
 	}
 	// 并发认领只有一个成功
@@ -469,7 +476,7 @@ func TestJobs(t *testing.T) {
 	wins := make(chan bool, 8)
 	for i := 0; i < 8; i++ {
 		go func() {
-			_, ok, _ := store.JobClaim(ctx, pool, "order_expire", time.Now().Add(time.Second))
+			_, ok, _ := store.JobClaim(ctx, pool, "order_expire")
 			wins <- ok
 		}()
 	}
@@ -485,10 +492,10 @@ func TestJobs(t *testing.T) {
 	// 禁用后不可认领
 	_, _ = store.JobSetEnabled(ctx, pool, "order_expire", false)
 	_, _ = store.JobTrigger(ctx, pool, "order_expire")
-	if _, ok, _ := store.JobClaim(ctx, pool, "order_expire", time.Now().Add(time.Hour)); ok {
+	if _, ok, _ := store.JobClaim(ctx, pool, "order_expire"); ok {
 		t.Fatal("禁用的任务不应被认领")
 	}
-	if _, ok, _ := store.JobClaim(ctx, pool, "no_such_job", now); ok {
+	if _, ok, _ := store.JobClaim(ctx, pool, "no_such_job"); ok {
 		t.Fatal("不存在的任务")
 	}
 
@@ -543,8 +550,13 @@ func TestAuditLogs(t *testing.T) {
 	if total != 2 {
 		t.Fatalf("按目标：%d", total)
 	}
-	n, err := store.AuditDeleteBefore(ctx, pool, time.Now().Add(time.Minute))
-	if err != nil || n != 4 {
-		t.Fatalf("清理：%d %v", n, err)
+	// 分批清理：每批最多 limit 条
+	n, err := store.AuditDeleteBefore(ctx, pool, time.Now().Add(time.Minute), 3)
+	if err != nil || n != 3 {
+		t.Fatalf("清理第一批应删 3 条：%d %v", n, err)
+	}
+	n, err = store.AuditDeleteBefore(ctx, pool, time.Now().Add(time.Minute), 3)
+	if err != nil || n != 1 {
+		t.Fatalf("清理第二批应删剩下的 1 条：%d %v", n, err)
 	}
 }

@@ -76,11 +76,12 @@
 
 ### 2.5 通知成功的判定
 
-- **易支付**：商户的响应体里**包含** `success`（或 `SUCCESS`、`Success`）就算成功。
-- **GoePay**：响应体去掉 UTF-8 BOM 与首尾空白后，**以** `success` **开头**（不区分大小写）就算成功。`success`、` SUCCESS\n`、`success<br>`、`Success!` 都可以；`ok`、`fail`、`unsuccess`、`{"result":"success"}`、HTML 页面中间夹带的 `success` 不算，会进入重试。
-  这样既兼容易支付商户常见的写法，又避免把「错误页里恰好出现 success 字样」误判为成功。
-- **你需要做什么**：通知处理成功后输出 `success`。如果你的代码把 `success` 放在 JSON 或 HTML 里面返回，需要改成直接输出。
-- 依据：`internal/worker/jobs_trade.go`（`isSuccessAck`）；worker 测试 `TestIsSuccessAck`、`TestNotifyDeliversSignedCallback`。
+- **易支付**：商户的响应体里**包含** `success`、`SUCCESS` 或 `Success` 之一就算成功（区分这三种写法，不看 HTTP 状态码）。
+- **GoePay**：默认与易支付**相同**：响应体包含 `success`、`SUCCESS` 或 `Success` 即成功，不看 HTTP 状态码。`success`、` SUCCESS\n`、`success<br>`、`{"result":"success"}`、`<p>SUCCESS</p>` 都算成功；`ok`、`fail`、`sUcCeSs` 这类大小写混写不算，会进入重试。
+  注意这也意味着 `unsuccess`、错误页里恰好出现的 `success` 字样同样会被当作成功（与易支付一致）。
+  平台可在后台「系统设置 → 订单与回调 → 回调成功判定」（`notify_success_match`）改为**严格模式**：响应体去掉 UTF-8 BOM 与首尾空白后以 `success` 开头（不区分大小写）才算成功，`unsuccess`、HTML / JSON 里夹带的 `success` 不算。
+- **你需要做什么**：通知处理成功后直接输出 `success`。这样两种判定方式下都能被正确识别；处理失败时不要输出任何含 `success` 字样的内容。
+- 依据：`internal/worker/jobs_trade.go`（`isSuccessAck`）；worker 测试 `TestIsSuccessAck`、`TestNotifyHostCircuitBreaker`。
 
 ### 2.6 同一个 `out_refund_no` 换了金额会被拒绝
 
@@ -110,9 +111,10 @@
 
 ### 2.9 通知地址不能指向内网
 
-- **GoePay**：投递通知前检查目标地址解析出的 IP，回环、内网、链路本地和保留地址一律拒绝（直接放弃，不重试），也不会跟随重定向到这类地址。只允许 `http` / `https`。每次请求默认超时 10 秒（平台可调），只读取响应体前 4 KB，请求头 `User-Agent: GoePay-Notify/1.0`。
+- **GoePay**：投递通知前检查目标地址解析出的 IP，回环、内网、链路本地和保留地址一律拒绝（直接放弃，不重试），也不会跟随重定向到这类地址。只允许 `http` / `https`。第一次投递默认超时 3 秒、重试默认 10 秒（平台可调），只读取响应体前 4 KB，请求头 `User-Agent: GoePay-Notify/1.0`。
+  同一个回调主机连续无响应、超时或返回 5xx 时会被短暂熔断（默认连续 5 次后暂停 30 秒，再失败则逐次加倍，最长 10 分钟）：熔断期间发往该主机的通知不发请求、**不计入重试次数**，熔断结束后自动继续。单个商户同时在途的通知数也有上限，一个商户的地址很慢不会拖慢其他商户的通知。
 - **易支付**：没有这类限制（未验证所有版本）。
-- **你需要做什么**：`notify_url` 必须是平台能从公网访问的地址。确实部署在同一内网的私有化场景，由平台管理员评估后开启 `GOEPAY_ALLOW_PRIVATE_NOTIFY`（仅建议开发测试使用）。
+- **你需要做什么**：`notify_url` 必须是平台能从公网访问的地址，并在 3 秒内应答（耗时的业务处理放到应答之后异步进行；超时的那次会按重试间隔再通知）。确实部署在同一内网的私有化场景，由平台管理员评估后开启 `GOEPAY_ALLOW_PRIVATE_NOTIFY`（仅建议开发测试使用）。
 - 依据：`internal/worker/jobs_trade.go`、`internal/httpx`（`SafeClient`）。
 
 ### 2.10 退款查询的 `status`
@@ -191,7 +193,7 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
 ## 5. 迁移自查清单
 
 - [ ] 下单金额总是不超过两位小数，最好直接传两位小数的字符串（2.1、2.3）。
-- [ ] 通知处理成功后直接输出 `success`（不要包在 JSON 或 HTML 里，2.5）。
+- [ ] 通知处理成功后直接输出 `success`；处理失败时不要输出含 `success` 字样的内容（2.5）。
 - [ ] 验签使用收到的全部参数；`notify_url` 不带自己的查询参数（2.2）。
 - [ ] 每笔新退款使用新的 `out_refund_no`；退款查询 `status=0` 时看 `msg`（2.6、2.10）。
 - [ ] 表单提交时参数都在请求体里，没有拆到地址上（2.7）。

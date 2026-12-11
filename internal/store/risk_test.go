@@ -122,8 +122,12 @@ func TestRiskEvents(t *testing.T) {
 	if total != 1 {
 		t.Fatalf("按类型+时间：%d", total)
 	}
-	if n, err := store.RiskEventsDeleteBefore(ctx, pool, time.Now().Add(-24*time.Hour)); err != nil || n != 1 {
+	if n, err := store.RiskEventsDeleteBefore(ctx, pool, time.Now().Add(-24*time.Hour), 10); err != nil || n != 1 {
 		t.Fatalf("%d %v", n, err)
+	}
+	// 分批：每批最多 limit 条
+	if n, err := store.RiskEventsDeleteBefore(ctx, pool, time.Now().Add(time.Minute), 1); err != nil || n != 1 {
+		t.Fatalf("每批最多 1 条：%d %v", n, err)
 	}
 }
 

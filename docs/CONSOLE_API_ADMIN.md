@@ -406,7 +406,8 @@
 - `GET /stats/trend`：任意区间的 `{days, total, series}`（参数同上，不含 `dim`）。
 - `GET /stats/report/export`：按 `/stats/report` 的参数导出 CSV，末行为合计。
 - `POST /stats/recalc`：`{"day": "2026-01-02"}`，用订单 / 退款事实重算该日的统计聚合（聚合出现偏差时的修复手段），
-  返回 `{"day": "2026-01-02", "rows": 3}`，`rows` 是被修正的聚合行数（已一致时为 0）。
+  返回 `{"day": "2026-01-02", "rows": 3}`，`rows` 是被修正的聚合行数（交易统计与地区统计合计；已一致时为 0）。
+  重算不加表锁：在只读快照里算出差额后只对有偏差的行做增量合并，期间入账照常进行。
   同一事务里也会重算地区聚合 `stats_region_daily`，`rows` 是两张表被修正的行数之和。
 
 ### 统计补充：地区、支付用户、代付、投诉
@@ -509,18 +510,24 @@
 | `buyer`、`name` | 买家账号、商品名称（模糊） |
 | `amount_min`、`amount_max` | 订单金额范围（元） |
 | `from`、`to` | 创建时间；未给且没有指定平台订单号 / 上游交易号 / 支付时间时默认最近 7 天 |
-| `paid_from`、`paid_to` | 支付时间 |
+| `paid_from`、`paid_to` | 支付时间。**只给了支付时间、没给创建时间时**，自动补上创建时间条件：`from = paid_from − 1 天`、`to = paid_to`（订单有效期最长 1 天，支付必然在创建后 1 天内）；只给了 `paid_to` 时 `paid_from` 取 `paid_to` 前 7 天。补上的范围在响应的 `range` / `paid_range` 里 |
+| `summary` | `1`：命中行数超过计数上限时也计算合计（见下文）；不传时超过上限不算合计 |
 | `sort` | `created_at`（默认倒序）、`paid_at`、`amount`，可加 `-` 前缀 |
 
 响应是分页结构，另带：
 
 ```json
-{"items": [], "total": 1, "page": 1, "page_size": 20,
+{"items": [], "total": 1, "page": 1, "page_size": 20, "total_capped": false,
  "summary": {"count": 1, "amount": "10.00", "pay_amount": "10.00", "merchant_amount": "9.90", "refunded": "0.00"},
- "range": {"from": "2025-12-27T00:00:00+08:00", "to": "2026-01-03T00:00:00+08:00"}}
+ "range": {"from": "2025-12-27T00:00:00+08:00", "to": "2026-01-03T00:00:00+08:00"},
+ "paid_range": {"from": null, "to": null}}
 ```
 
-`summary` 是当前筛选条件下的合计（不限于当前页）；`range` 是实际生效的创建时间范围（`to` 是不包含的上界，未限制的一端为 `null`）。列表项：
+- `total` 最多数到 10000：命中超过 10000 行时 `total = 10000`、`total_capped = true`（前端显示为「10,000+」，只能翻到前 10000 条，请缩小筛选范围），
+  此时默认不计算合计，`summary` 为 `null`；带 `summary=1` 时照常计算（会扫描全部命中行）。未超过上限时 `total` 精确、`summary` 照常返回。
+- `summary` 是当前筛选条件下的合计（不限于当前页）；`range` / `paid_range` 是实际生效的创建 / 支付时间范围（`to` 是不包含的上界，未限制的一端为 `null`）。
+
+列表项：
 
 ```json
 {"trade_no": "2026010215040500001", "out_trade_no": "ORDER-1", "api_trade_no": "", "merchant_id": 1000,

@@ -51,9 +51,11 @@ type Config struct {
 	IP2RegionV4 string // 默认 ./data/ip2region_v4.xdb
 	IP2RegionV6 string // 默认 ./data/ip2region_v6.xdb
 
-	DBMaxConns      int           // 连接池上限
-	NotifyWorkers   int           // 商户回调并发投递数
-	ShutdownTimeout time.Duration // 优雅退出等待时长
+	DBMaxConns    int // 连接池上限
+	NotifyWorkers int // 商户回调并发投递数
+	// NotifyMerchantWorkers 是单个商户同时在途的回调投递数上限；0 表示自动（NotifyWorkers/4，至少 1）
+	NotifyMerchantWorkers int
+	ShutdownTimeout       time.Duration // 优雅退出等待时长
 
 	// 运行时韧性（见 docs/deployment.md「超时与降级」）
 	DBStatementTimeout time.Duration // 会话默认 statement_timeout，0 = 不限；后台任务按自己的超时放宽
@@ -197,6 +199,7 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 	c.IP2RegionV6 = get("GOEPAY_IP2REGION_V6", "./data/ip2region_v6.xdb")
 	c.DBMaxConns = parseInt("GOEPAY_DB_MAX_CONNS", 20, 1, 1000)
 	c.NotifyWorkers = parseInt("GOEPAY_NOTIFY_WORKERS", 16, 1, 256)
+	c.NotifyMerchantWorkers = parseInt("GOEPAY_NOTIFY_MERCHANT_WORKERS", 0, 0, 256)
 	c.ShutdownTimeout = time.Duration(parseInt("GOEPAY_SHUTDOWN_TIMEOUT_SECONDS", 20, 1, 600)) * time.Second
 	c.DBStatementTimeout = time.Duration(parseInt("GOEPAY_DB_STATEMENT_TIMEOUT_SECONDS", 30, 0, 3600)) * time.Second
 	c.DBIdleTxTimeout = time.Duration(parseInt("GOEPAY_DB_IDLE_TX_TIMEOUT_SECONDS", 60, 0, 3600)) * time.Second

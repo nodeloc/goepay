@@ -76,7 +76,7 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 | `internal/sms`、`internal/wechat` | 短信服务商适配、微信公众号接口 |
 | `internal/webui` | 内嵌前端产物（`dist/admin`、`dist/merchant`），带 SPA 回退与缓存策略 |
 | `internal/testutil` | 测试助手：每个测试独立 PG schema、miniredis、模拟商户服务器 |
-| `migrations/` | SQL 迁移，只追加不修改 |
+| `migrations/` | SQL 迁移，只追加不修改。默认每个文件在一个事务里执行（`SET LOCAL lock_timeout`，默认 5 秒）；首行为 `-- goepay:no-transaction` 的文件逐条语句、不包事务执行，用于 `CREATE INDEX CONCURRENTLY` 等在线 DDL（语句须可重复执行，见 `internal/db/migrate.go`） |
 | `web/` | pnpm workspace：`packages/ui`（共享组件与设计系统）、`apps/admin`、`apps/merchant`（React + TypeScript + Vite） |
 | `sdk/` | 商户 SDK：Go、PHP、Python、Node.js，以及共用的签名测试向量 |
 | `deploy/` | docker compose、systemd、Caddy / Nginx 示例 |
@@ -94,7 +94,8 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 - **敏感字段密文存储**：商户 API 密钥、通道参数、TOTP 密钥、公众号 AppSecret、子通道参数、消息渠道凭据，以及系统配置中标记为机密的项（平台 RSA 私钥、SMTP 口令等），均由主密钥 `GOEPAY_MASTER_KEY` 以 AES-256-GCM 加密后落库。`store` 只存取密文原值，加解密统一在 service 层完成。
 - **商户进件**（`0008_applyments.sql`）：`apply_channels`（进件渠道：进件插件 + 关联的服务商支付通道 + 进件费，参数密文）、`apply_merchants`（进件申请：表单数据整体密文存于 `info`，非敏感的上游信息在 `ext`；`submitting` 标记提交结果未知）、`apply_files`（材料，二进制 AES-GCM 密文，≤ 5MB）、`mch_risks`（上游推送的商户管控记录，原文密文）。状态机：草稿 0 → 审核中 1 → 待账户验证 2 → 待签约 3 → 已完成 4，驳回 5 可修改重提，后台可取消 6 / 冻结 7。提交遵循与退款相同的三态约定：上游明确拒绝时回到原状态并退回本次扣的进件费，结果未知时保持「提交中」、禁止重提，由 `applyment_refresh` 以平台申请单号（即上游的业务申请编号）查询收敛。进件完成后经 `service/subchannel` 以插件返回的子商户参数（`sub_mchid`、`app_auth_token`）自动创建子通道。
 - **业务日**：订单的 `trade_date`、统计表的日期、通道日限额的计数键，一律按 Asia/Shanghai 计算，由应用显式写入，不依赖数据库默认时区。
-- **统计聚合表**：`stats_daily`（日 × 商户 × 通道 × 支付方式）与 `stats_region_daily`（日 × 商户 × 省份）在入账、退款时于同一事务内增量更新，仪表盘和报表只读聚合表，不扫描订单表。两张表由同一条语句（两个数据修改 CTE，外层 `SELECT 1`）按固定顺序 `stats_daily → stats_region_daily` 加锁，与 `POST /stats/recalc` 的重算顺序一致，避免死锁；下单数（`order_count`）由 `stats_rollup` 只增不减地补齐。
+- **统计聚合表**：`stats_daily`（日 × 商户 × 通道 × 支付方式）与 `stats_region_daily`（日 × 商户 × 省份）在入账、退款时于同一事务内增量更新，仪表盘和报表只读聚合表，不扫描订单表。两张表由同一条语句（两个数据修改 CTE，外层 `SELECT 1`）按固定顺序 `stats_daily → stats_region_daily` 加行锁，与校准合并差额的顺序一致，避免死锁；下单数（`order_count`）由 `stats_rollup` 只增不减地补齐。
+  **校准**（`stats_rollup` 每天校准昨日、`POST /stats/recalc` 手动重算）不加表锁：先在 REPEATABLE READ 只读快照里同时读订单 / 退款事实与聚合表现值，算出差额（入账在同一事务内既改订单又累加统计，快照里两边一致，差额即真实偏差）；再用一个很短的事务只把有差额的行以「现值 + 差额」合并。快照之后提交的入账照常累加，不会被覆盖或重复计入；同一时刻只有一个校准在跑（advisory lock）。
 - **买家省份**：下单时用 `internal/geoip` 解析买家 IP，写入 `orders.province`（GB/T 2260 两位代码，71 台湾、81 香港、82 澳门，0 = 未知，与易支付导入数据的口径一致）。IP 库是 ip2region 的 xdb 文件（`make ipdb` 下载，不进仓库），整文件读入内存、只读并发查询；文件缺失时只记一条日志，省份一律为 0，不影响下单。支付用户、代付、投诉统计直接聚合明细表，但都限定时间跨度并命中 `0009_stats_region.sql` 建的索引。
 
 ### 3.1 复式账本
@@ -211,8 +212,10 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 
 商户回调采用 outbox 模式：回调任务与入账在同一事务里写入 `notify_tasks`，提交后才可能被投递，因此「入账成功但回调丢失」「回调发出但入账回滚」都不会发生。
 
-- **取任务**：`SELECT … FROM notify_tasks WHERE status=0 AND next_at<=now() ORDER BY next_at LIMIT n FOR UPDATE SKIP LOCKED`，多个 worker 并发安全。投递并发数由 `GOEPAY_NOTIFY_WORKERS` 控制（默认 16）。
-- **投递**：GET 请求商户的 `notify_url`，参数拼在地址后，字段集合与签名方式跟随下单时的接口版本。响应体去掉空白后等于 `success` 视为成功。
+- **取任务**：一条语句内「按商户轮转选取到期任务 + `FOR UPDATE SKIP LOCKED` + 把 `next_at` 推迟到租约到期」，多个 worker 并发安全。轮转：先给每个商户各取 1 个，再各取第 2 个……单个商户同时在途的投递数不超过 `GOEPAY_NOTIFY_MERCHANT_WORKERS`（默认为总并发的 1/4），一个商户积压或地址不可达不会占满全部并发。投递并发数由 `GOEPAY_NOTIFY_WORKERS` 控制（默认 16）。
+- **租约**：领取时写入的 `next_at`（租约到期时间）同时是租约令牌，结果写回带 `WHERE next_at = 令牌`：租约过期被别的 worker 重新领取、或后台手动重发改写过的任务，旧的写回不会覆盖。
+- **投递**：GET 请求商户的 `notify_url`，参数拼在地址后，字段集合与签名方式跟随下单时的接口版本。响应体包含 `success` / `SUCCESS` / `Success` 视为成功（与易支付一致；系统设置 `notify_success_match` 可改为「去空白后以 success 开头」的严格判定）。首次投递超时默认 3 秒（`notify_first_timeout_seconds`），重试用 `notify_timeout_seconds`（默认 10 秒）。
+- **熔断**：同一目标主机（host:port）连续无响应、超时或 5xx 达到 5 次后熔断 30 秒（再失败逐次加倍，最长 10 分钟）：熔断期间该主机的任务不发请求、不计尝试次数，直接把 `next_at` 推到熔断结束；结束后先放一个探测请求，成功即恢复。熔断状态与商户在途计数都在进程内。
 - **重试**：立即、1 分钟、9 分钟、40 分钟、1 小时，共 5 次；仍失败标记为放弃，管理后台与商户中心可以手动重发。
 - **防 SSRF**：只允许 http/https；拨号前校验解析出的 IP，拒绝回环、内网、链路本地、组播与保留地址（`GOEPAY_ALLOW_PRIVATE_NOTIFY=true` 时放行，仅供本地联调，生产环境禁止开启）；不跟随跳转到内网；固定超时；响应体只读取前若干 KB。
 
@@ -248,21 +251,21 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 
 ### 4.6 后台任务
 
-所有周期任务由 worker 的调度器执行：每个任务经 Redis 锁保证同一时刻只有一个实例在跑，运行状态写入 `jobs` 表，可在管理后台查看与手动触发。
+所有周期任务由 worker 的调度器执行：每次运行先在 `jobs` 表里原子认领（到期判断与下次运行时间都用数据库的 `now()`，不受各机器时钟偏差影响），再经 Redis 锁保证同一时刻只有一个实例在跑，运行状态写入 `jobs` 表，可在管理后台查看与手动触发。
 
 | 任务 | 作用 |
 | --- | --- |
 | `notify` | 常驻循环：投递商户回调（被入账唤醒，另有轮询兜底） |
 | `order_expire` | 关闭超时未支付的订单（有效期可配置） |
-| `order_query` | 对近期未支付订单向支持查单的通道主动查询并补单 |
+| `order_query` | 对近期未支付订单、以及最近关闭（默认 30 分钟内）的未支付订单向支持查单的通道主动查询并补单。SQL 里只取支持查单的通道；分「新订单 / 较早订单 / 最近关闭」三档按游标轮转取数，有限并发查询；同一订单的查询间隔用 Redis 标记，Redis 不可用时用进程内标记 |
 | `refund_query` / `transfer_query` | 收敛处理中的退款 / 代付 |
 | `settle_auto` | 每日自动结算 |
-| `stats_rollup` | 回填下单数（含地区聚合）、校准统计 |
+| `stats_rollup` | 回填下单数（含地区聚合）、校准统计（快照算差额 + 短事务合并，不加表锁，见 2 节「统计聚合表」） |
 | `complaint_sync` | 从支持投诉接口的通道同步交易投诉 |
 | `ps_submit` / `ps_query` / `ps_alarm` | 发起分账、收敛分账结果、超时告警 |
 | `group_expire` / `invite_rebate` / `growth_gate` | 用户组到期回落、邀请返利入账、实名与保证金门禁对账 |
 | `notice_collect` / `notice_deliver` | 采集业务事件、分发与投递消息通知 |
-| `cleanup` / `messaging_clean` | 清理过期订单、过期黑名单、旧日志与消息记录（保留期可配置） |
+| `cleanup` / `messaging_clean` | 清理过期订单、过期黑名单、旧日志与消息记录（保留期可配置）；`cleanup` 每批最多删 1000 行、批间停顿，走 `0013` 的部分索引 |
 | `applyment_refresh` | 查询审核中 / 待验证 / 待签约及提交结果未知的进件申请，完成时自动创建子通道 |
 | `ledger_rollup` / `ledger_verify` | 账本日结（每 10 分钟检查，业务日结束 10 分钟后汇总前一日）、每日对账（不一致时发平台通知），见 3.1 |
 

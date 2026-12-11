@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -259,70 +260,111 @@ func StatsByDayAndDim(ctx context.Context, q db.Querier, f StatsFilter, dim stri
 		` GROUP BY day, `+dim+` ORDER BY day, key`, w.args...)
 }
 
-// StatsRecalcDay 用 orders / refunds 的事实重算某个业务日的成交与退款统计（stats_rollup 校准昨日用）。必须在事务内调用。
+// StatsDelta 是某个业务日、某个统计维度上「订单事实 − 聚合表现值」的差额（stats_daily 校准用）。
+// 维度：stats_daily 为（商户，通道，支付方式），stats_region_daily 为（商户，省份），不用的列为零值。
+type StatsDelta struct {
+	MerchantID     int64        `db:"merchant_id"`
+	ChannelID      int64        `db:"channel_id"`
+	PayTypeID      int          `db:"pay_type_id"`
+	Province       int16        `db:"province"`
+	PaidCount      int64        `db:"paid_count"`
+	PaidAmount     money.Amount `db:"paid_amount"`
+	MerchantAmount money.Amount `db:"merchant_amount"`
+	Profit         money.Amount `db:"profit"`
+	RefundCount    int64        `db:"refund_count"`
+	RefundAmount   money.Amount `db:"refund_amount"`
+}
+
+// statsFactsCTE 是某个业务日的成交与退款事实（$2 / $3 为当日起止时间），按 dims 分组。
 //
 // 口径：成交 = 支付时间落在当日、状态为已支付/已退款/已冻结的订单，金额取买家实付；退款 = 完成时间落在当日的成功退款。
-// 为了与并发的支付成功事务互不丢失，先对 stats_daily 加表级锁（等待进行中的 upsert 提交、阻塞新的 upsert），
-// 之后的语句快照才包含全部已提交订单；被阻塞的 upsert 在本事务提交后叠加到校准后的值上。
-// 支付时间与创建时间的跨度按 lookback 估计（订单有效期上限 1 天，默认回看 3 天；退款回看 30 天）。
-// 返回被改写的行数。
-func StatsRecalcDay(ctx context.Context, tx pgx.Tx, day model.Date) (int64, error) {
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec(ctx, `LOCK TABLE stats_daily IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-		return 0, err
-	}
-	from, to := day.Time(), day.AddDays(1).Time()
-	tag, err := tx.Exec(ctx, `
-		WITH paid AS (
-			SELECT merchant_id, channel_id, pay_type_id,
-			       count(*)::int AS paid_count,
+// 支付时间与创建时间的跨度按 lookback 估计（订单有效期上限 1 天，回看 3 天；退款回看 30 天）。
+func statsFactsCTE(dims string) string {
+	return `
+		paid AS (
+			SELECT ` + dims + `,
+			       count(*)::bigint AS paid_count,
 			       COALESCE(sum(pay_amount), 0)::bigint AS paid_amount,
 			       COALESCE(sum(merchant_amount), 0)::bigint AS merchant_amount,
 			       COALESCE(sum(profit), 0)::bigint AS profit
-			FROM orders
+			FROM orders o
 			WHERE created_at >= $2::timestamptz - interval '3 days' AND created_at < $3
 			  AND paid_at >= $2 AND paid_at < $3 AND status IN (1, 2, 3)
-			GROUP BY merchant_id, channel_id, pay_type_id
+			GROUP BY ` + dims + `
 		), refunded AS (
-			SELECT o.merchant_id, o.channel_id, o.pay_type_id,
-			       count(*)::int AS refund_count,
+			SELECT ` + dims + `,
+			       count(*)::bigint AS refund_count,
 			       COALESCE(sum(r.amount), 0)::bigint AS refund_amount
 			FROM refunds r JOIN orders o ON o.trade_no = r.trade_no
 			WHERE r.created_at >= $2::timestamptz - interval '30 days' AND r.created_at < $3
 			  AND r.status = 1 AND r.finished_at >= $2 AND r.finished_at < $3
-			GROUP BY o.merchant_id, o.channel_id, o.pay_type_id
+			GROUP BY ` + dims + `
+		)`
+}
+
+// statsDriftSQL 返回「事实 − 聚合表现值」不为零的维度（table 为 stats_daily 或 stats_region_daily）。
+func statsDriftSQL(table, dims, using string) string {
+	return `
+		WITH ` + statsFactsCTE("o."+strings.ReplaceAll(dims, ", ", ", o.")) + `,
+		cur AS (
+			SELECT ` + dims + `, paid_count::bigint AS paid_count, paid_amount, merchant_amount, profit,
+			       refund_count::bigint AS refund_count, refund_amount
+			FROM ` + table + ` WHERE day = $1
 		), keys AS (
-			SELECT merchant_id, channel_id, pay_type_id FROM paid
-			UNION SELECT merchant_id, channel_id, pay_type_id FROM refunded
-			UNION SELECT merchant_id, channel_id, pay_type_id FROM stats_daily WHERE day = $1
-		), facts AS (
-			SELECT k.merchant_id, k.channel_id, k.pay_type_id,
-			       COALESCE(p.paid_count, 0) AS paid_count, COALESCE(p.paid_amount, 0) AS paid_amount,
-			       COALESCE(p.merchant_amount, 0) AS merchant_amount, COALESCE(p.profit, 0) AS profit,
-			       COALESCE(f.refund_count, 0) AS refund_count, COALESCE(f.refund_amount, 0) AS refund_amount
+			SELECT ` + dims + ` FROM paid UNION SELECT ` + dims + ` FROM refunded UNION SELECT ` + dims + ` FROM cur
+		), diff AS (
+			SELECT k.*,
+			       COALESCE(p.paid_count, 0) - COALESCE(c.paid_count, 0) AS paid_count,
+			       COALESCE(p.paid_amount, 0) - COALESCE(c.paid_amount, 0) AS paid_amount,
+			       COALESCE(p.merchant_amount, 0) - COALESCE(c.merchant_amount, 0) AS merchant_amount,
+			       COALESCE(p.profit, 0) - COALESCE(c.profit, 0) AS profit,
+			       COALESCE(f.refund_count, 0) - COALESCE(c.refund_count, 0) AS refund_count,
+			       COALESCE(f.refund_amount, 0) - COALESCE(c.refund_amount, 0) AS refund_amount
 			FROM keys k
-			LEFT JOIN paid p USING (merchant_id, channel_id, pay_type_id)
-			LEFT JOIN refunded f USING (merchant_id, channel_id, pay_type_id)
+			LEFT JOIN paid p USING (` + using + `)
+			LEFT JOIN refunded f USING (` + using + `)
+			LEFT JOIN cur c USING (` + using + `)
 		)
-		INSERT INTO stats_daily AS s (day, merchant_id, channel_id, pay_type_id,
-			paid_count, paid_amount, merchant_amount, profit, refund_count, refund_amount)
-		SELECT $1, merchant_id, channel_id, pay_type_id,
-		       paid_count, paid_amount, merchant_amount, profit, refund_count, refund_amount
-		FROM facts
-		ON CONFLICT (day, merchant_id, channel_id, pay_type_id) DO UPDATE SET
-			paid_count = EXCLUDED.paid_count, paid_amount = EXCLUDED.paid_amount,
-			merchant_amount = EXCLUDED.merchant_amount, profit = EXCLUDED.profit,
-			refund_count = EXCLUDED.refund_count, refund_amount = EXCLUDED.refund_amount
-		WHERE (s.paid_count, s.paid_amount, s.merchant_amount, s.profit, s.refund_count, s.refund_amount)
-		   IS DISTINCT FROM
-		      (EXCLUDED.paid_count, EXCLUDED.paid_amount, EXCLUDED.merchant_amount, EXCLUDED.profit, EXCLUDED.refund_count, EXCLUDED.refund_amount)`,
-		day, from, to)
+		SELECT * FROM diff
+		WHERE (paid_count, paid_amount, merchant_amount, profit, refund_count, refund_amount) <> (0, 0, 0, 0, 0, 0)
+		ORDER BY ` + dims
+}
+
+// StatsDriftDay 用 orders / refunds 的事实与 stats_daily 的现值对比某个业务日，返回有差额的维度（stats_rollup 校准昨日用）。
+//
+// 必须在 REPEATABLE READ 事务（或单条语句）内调用：事实与现值取自同一个快照。支付成功事务在同一事务内既改订单又累加统计，
+// 因此快照内两者的差额只反映真正的偏差，与并发入账无关；之后用 StatsApplyDelta 以增量方式合并，
+// 快照之后提交的入账照常累加，不会丢失也不会被覆盖。整个过程不加表锁、不阻塞入账。
+func StatsDriftDay(ctx context.Context, q db.Querier, day model.Date) ([]StatsDelta, error) {
+	return statsDrift(ctx, q, statsDriftSQL("stats_daily", "merchant_id, channel_id, pay_type_id", "merchant_id, channel_id, pay_type_id"), day)
+}
+
+func statsDrift(ctx context.Context, q db.Querier, sql string, day model.Date) ([]StatsDelta, error) {
+	rows, err := q.Query(ctx, sql, day, day.Time(), day.AddDays(1).Time())
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return tag.RowsAffected(), nil
+	// 两张表的维度列不同，按名宽松映射（缺的列保持零值）
+	return pgx.CollectRows(rows, pgx.RowToStructByNameLax[StatsDelta])
+}
+
+// StatsApplyDelta 把 StatsDriftDay 算出的差额以增量方式合并进 stats_daily（只锁有差额的那几行），返回合并的行数。
+// 与支付成功事务一样先锁 stats_daily 的行；调用方在同一事务内若还要合并地区统计，须放在之后（锁顺序 stats_daily → stats_region_daily）。
+func StatsApplyDelta(ctx context.Context, q db.Querier, day model.Date, deltas []StatsDelta) (int64, error) {
+	for _, d := range deltas {
+		if _, err := q.Exec(ctx, `
+			INSERT INTO stats_daily AS s (day, merchant_id, channel_id, pay_type_id,
+				paid_count, paid_amount, merchant_amount, profit, refund_count, refund_amount)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			ON CONFLICT (day, merchant_id, channel_id, pay_type_id) DO UPDATE SET
+				paid_count = s.paid_count + EXCLUDED.paid_count, paid_amount = s.paid_amount + EXCLUDED.paid_amount,
+				merchant_amount = s.merchant_amount + EXCLUDED.merchant_amount, profit = s.profit + EXCLUDED.profit,
+				refund_count = s.refund_count + EXCLUDED.refund_count, refund_amount = s.refund_amount + EXCLUDED.refund_amount`,
+			day, d.MerchantID, d.ChannelID, d.PayTypeID, d.PaidCount, d.PaidAmount, d.MerchantAmount, d.Profit, d.RefundCount, d.RefundAmount); err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(deltas)), nil
 }
 
 // StatsRaiseOrderCount 回填某日某维度的创建订单数，但只增不减：

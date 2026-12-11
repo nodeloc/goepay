@@ -33,8 +33,9 @@ func openApp(ctx context.Context) (*app.App, error) {
 // ---------------------------------------------------------------- migrate
 
 func cmdMigrate(ctx context.Context, std stdio, args []string) error {
-	fs := newFlagSet(std, "migrate", "migrate [--status]")
+	fs := newFlagSet(std, "migrate", "migrate [--status] [--lock-timeout 5s]")
 	status := fs.Bool("status", false, "只列出迁移及其执行时间，不做任何改动")
+	lockTimeout := fs.Duration("lock-timeout", db.DefaultLockTimeout, "事务内迁移等待表锁的上限（lock_timeout），超时报错，可稍后重试；0 表示不限")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -66,7 +67,11 @@ func cmdMigrate(ctx context.Context, std stdio, args []string) error {
 		return tw.Flush()
 	}
 
-	done, err := db.Migrate(ctx, pool)
+	lt := *lockTimeout
+	if lt == 0 {
+		lt = -1 // MigrateOptions 里 0 表示默认值，负数表示不限
+	}
+	done, err := db.MigrateWith(ctx, pool, db.MigrateOptions{LockTimeout: lt})
 	for _, v := range done {
 		fmt.Fprintln(std.out, "已执行迁移：", v)
 	}

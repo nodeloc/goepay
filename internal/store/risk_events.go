@@ -43,6 +43,13 @@ func RiskEventList(ctx context.Context, q db.Querier, f RiskEventFilter, p Page)
 }
 
 // RiskEventsDeleteBefore 删除某时间之前的风控事件（cleanup 任务用），返回删除行数。
-func RiskEventsDeleteBefore(ctx context.Context, q db.Querier, before time.Time) (int64, error) {
-	return execN(ctx, q, `DELETE FROM risk_events WHERE created_at < $1`, before)
+// 每次最多删除 limit 条（走 risk_events_created_idx），调用方循环直到返回 0，避免一条大 DELETE 长时间持锁、产生大量 WAL。
+func RiskEventsDeleteBefore(ctx context.Context, q db.Querier, before time.Time, limit int) (int64, error) {
+	return execN(ctx, q, `
+		WITH picked AS MATERIALIZED (
+			SELECT id FROM risk_events WHERE created_at < $1
+			ORDER BY created_at LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM risk_events d USING picked WHERE d.id = picked.id`, before, maxLimit(limit))
 }
