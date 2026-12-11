@@ -87,6 +87,8 @@ const adminUsage = `用法：goepay admin <子命令> [参数]
   passwd --username <用户名> [--password-stdin | --generate] [--reset-totp]
          重置口令并吊销该管理员的全部会话；--reset-totp 同时关闭两步验证
   list   列出管理员
+  rehash-legacy
+         把从易支付导入、仍以旧 MD5 格式保存的商户登录口令哈希再包一层 argon2id（商户口令不变，可重复执行）
 
 口令的三种给法：在终端里交互输入（默认）；--password-stdin 从标准输入读取一行；--generate 随机生成并只显示一次。
 不提供通过命令行参数传入口令的方式（会留在 shell 历史和进程列表里）。
@@ -104,6 +106,8 @@ func cmdAdmin(ctx context.Context, std stdio, args []string) error {
 		return cmdAdminPasswd(ctx, std, args[1:])
 	case "list":
 		return cmdAdminList(ctx, std, args[1:])
+	case "rehash-legacy":
+		return cmdAdminRehashLegacy(ctx, std, args[1:])
 	case "help", "--help", "-h":
 		fmt.Fprint(std.out, adminUsage)
 		return nil
@@ -300,6 +304,33 @@ func cmdAdminList(ctx context.Context, std stdio, args []string) error {
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", u.ID, u.Username, role, state, totp, last)
 	}
 	return tw.Flush()
+}
+
+func cmdAdminRehashLegacy(ctx context.Context, std stdio, args []string) error {
+	fs := newFlagSet(std, "admin rehash-legacy", "admin rehash-legacy")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	a, err := openApp(ctx)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	n, err := a.Account.RehashLegacyPasswords(ctx, func(done int) {
+		fmt.Fprintf(std.out, "已处理 %d 个商户…\n", done)
+	})
+	if n > 0 {
+		a.Auth.AuditAs(ctx, model.ActorSystem, 0, "", "merchant.password.rehash_legacy", "", map[string]any{"via": "cli", "count": n})
+	}
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		fmt.Fprintln(std.out, "没有需要处理的旧口令哈希")
+		return nil
+	}
+	fmt.Fprintf(std.out, "已包装 %d 个商户的旧口令哈希（商户登录口令不变）\n", n)
+	return nil
 }
 
 func permKeys() []string {

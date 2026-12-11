@@ -119,7 +119,11 @@ func mapAdmin(r Row, seal sealFunc) (*model.AdminUser, []string, error) {
 			}
 			a.TOTPSecret, a.TOTPEnabled = &sealed, true
 		} else {
-			notes = append(notes, "两步验证密钥无法识别，已关闭两步验证，请登录后重新绑定")
+			// 不能静默关闭两步验证（那等于降低了该账号的安全级别）：导入为停用状态，由超级管理员核实后启用，
+			// 本人登录后再重新绑定
+			a.Status = model.StatusOff
+			notes = append(notes, "两步验证密钥无法识别：该管理员已导入为「停用」状态且未开启两步验证，"+
+				"请超级管理员核实身份后在后台启用，并要求其登录后立即重新绑定两步验证")
 		}
 	}
 	if t, ok := parseSourceTime(r.Str("addtime")); ok {
@@ -194,10 +198,15 @@ func mapMerchant(r Row, mc *merchantContext, seal sealFunc) (*model.Merchant, []
 		}
 	}
 
-	// 登录口令：md5(md5(口令) + md5(固定串 + 商户ID))，校验时以商户 ID 为盐，登录成功后自动升级
+	// 登录口令：md5(md5(口令) + md5(固定串 + 商户ID))。不原样保存 MD5（库泄露时可直接撞库），
+	// 而是再包一层 argon2id（epaywrap$...）；校验时以商户 ID 为盐先算出 MD5 再校验，登录成功后升级为标准 argon2id
 	hash, err := legacyPasswordHash(auth.LegacyMD5Prefix, r.Str("pwd"))
 	if err != nil {
 		notes = append(notes, "登录口令哈希格式无法识别，未带入；该商户需要通过找回密码或后台重置口令")
+	} else if hash != "" {
+		if hash, err = auth.WrapLegacyMD5(hash); err != nil {
+			return nil, nil, err
+		}
 	}
 	m.PasswordHash = hash
 

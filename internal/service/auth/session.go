@@ -58,7 +58,8 @@ type Session struct {
 	SubjectID int64     `json:"subject_id"` // 管理员 ID 或商户 ID
 	Name      string    `json:"name"`       // 管理员用户名 / 商户展示名
 	IsSuper   bool      `json:"is_super,omitempty"`
-	Perms     []string  `json:"perms,omitempty"` // 管理员权限点快照；权限变更后需 RevokeAll 让其重新登录
+	Perms     []string  `json:"perms,omitempty"` // 管理员权限点快照；RequireAdmin 每次请求会换成数据库里的当前值
+	Ver       int64     `json:"ver,omitempty"`   // 管理员会话版本号（admin_users.session_version），不一致即失效
 	CSRF      string    `json:"csrf"`
 	IP        string    `json:"ip"`
 	UA        string    `json:"ua"`

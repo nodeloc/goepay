@@ -51,3 +51,60 @@ func TestUpstreamNotifyRateLimitAndRiskNoise(t *testing.T) {
 		t.Fatalf("合法通知：%d %q", up.Status, up.Body)
 	}
 }
+
+// 回归（安全审查 M-4）：上游通知入口只对验签失败（含订单不存在）的请求按来源计数——同一来源（上游通道的出口 IP）
+// 大量的真实回调不会被挡；修复前按 IP 计全部请求，超过每分钟上限后真实回调也收到 429。
+func TestUpstreamNotifyOnlyFailuresCounted(t *testing.T) {
+	e := newEnv(t)
+	e.noOrderLimit()
+	e.setConf(sysconf.KeyNotifyLimitIPPerMinute, "2")
+	var nos []string
+	for i := 0; i < 6; i++ {
+		r := e.post("/mapi.php", e.v1Sign(e.orderParams("1.00")))
+		nos = append(nos, r.str("trade_no"))
+	}
+	// 6 次真实回调（含重复通知）都应成功：远超每分钟 2 次的上限
+	for _, no := range nos {
+		if up := e.upstream(no, 100); up.Status != http.StatusOK || up.Body != "success" {
+			t.Fatalf("真实回调不应被限流：%d %q", up.Status, up.Body)
+		}
+	}
+	if up := e.upstream(nos[0], 100); up.Body != "success" {
+		t.Fatalf("重复的真实回调：%d %q", up.Status, up.Body)
+	}
+	// 伪造请求计数：2 次之后该来源被拒绝
+	bad := mock.SignNotify("wrong-secret", nos[1], 100, "X", "x")
+	for i := 0; i < 2; i++ {
+		if up := e.postValues("/pay/notify/"+nos[1], bad); up.Status != http.StatusOK || up.Body != "fail" {
+			t.Fatalf("第 %d 次伪造通知：%d %q", i+1, up.Status, up.Body)
+		}
+	}
+	if up := e.postValues("/pay/notify/"+nos[1], bad); up.Status != http.StatusTooManyRequests || up.Header.Get("Retry-After") == "" {
+		t.Fatalf("验签失败超限应返回 429：%d", up.Status)
+	}
+}
+
+// 回归（安全审查 M-4）：商户接口验签前按来源的总量限速默认关闭（合法请求不计入来源维度），
+// 只对验签失败的请求按来源计数；验签通过后按商户限速。
+func TestAPIFailGuard(t *testing.T) {
+	e := newEnv(t)
+	e.noOrderLimit()
+	if e.a.Conf.GetInt(e.ctx, sysconf.KeyAPILimitIPPerMinute) != 0 {
+		t.Fatal("验签前按来源的总量限速应默认关闭")
+	}
+	e.setConf(sysconf.KeyAPIFailLimitIPPerMinute, "3")
+	// 合法请求不计数
+	for i := 0; i < 8; i++ {
+		wantCode(t, e.v2("/api/merchant/info", nil), 0, "")
+	}
+	// 签名错误计数：第 4 次起该来源被拒绝（429，不再验签）
+	bad := e.v1Sign(e.orderParams("1.00"))
+	bad["sign"] = "00000000000000000000000000000000"
+	for i := 0; i < 3; i++ {
+		wantCode(t, e.post("/mapi.php", bad), -3, "签名")
+	}
+	r := e.post("/mapi.php", e.v1Sign(e.orderParams("1.00")))
+	if r.Status != http.StatusTooManyRequests {
+		t.Fatalf("验签失败超限后应返回 429：%d %s", r.Status, r.Body)
+	}
+}

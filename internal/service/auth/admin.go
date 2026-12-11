@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/store"
 )
@@ -70,9 +73,16 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 			// 口令正确但缺动态码：不计失败，提示前端弹出二次验证
 			return "", nil, model.ErrNeedTOTP
 		}
+		if d := s.TOTPLocked(ctx, KindAdmin, admin.ID); d > 0 {
+			s.AuditAs(ctx, model.ActorAdmin, admin.ID, in.IP, ActionLoginFail, username, map[string]any{"reason": "totp_locked"})
+			return "", nil, TOTPLockedErr(d)
+		}
 		if !s.TOTPVerifySealed(ctx, KindAdmin, admin.ID, admin.TOTPSecret, in.TOTPCode) {
 			res, _ := s.LoginFailed(ctx, KindAdmin, username, in.IP)
 			s.AuditAs(ctx, model.ActorAdmin, admin.ID, in.IP, ActionLoginFail, username, map[string]any{"reason": "bad_totp", "fails": res.Fails})
+			if d := s.TOTPLocked(ctx, KindAdmin, admin.ID); d > 0 {
+				return "", nil, TOTPLockedErr(d)
+			}
 			if res.LockedFor > 0 {
 				return "", nil, lockedErr(res.LockedFor)
 			}
@@ -92,7 +102,7 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 	}
 	token, sess, err = s.CreateSession(ctx, Session{
 		Kind: KindAdmin, SubjectID: admin.ID, Name: admin.Username,
-		IsSuper: admin.IsSuper, Perms: admin.Permissions, IP: in.IP, UA: in.UA,
+		IsSuper: admin.IsSuper, Perms: admin.Permissions, Ver: admin.SessionVersion, IP: in.IP, UA: in.UA,
 	})
 	if err != nil {
 		return "", nil, err
@@ -104,7 +114,8 @@ func (s *Service) AdminLogin(ctx context.Context, in AdminLoginInput) (token str
 	return token, sess, nil
 }
 
-// AdminSetPassword 设置管理员口令并吊销其全部会话（CLI 重置、后台改密共用）。
+// AdminSetPassword 设置管理员口令并让其全部会话失效（CLI 重置、后台改密共用）：
+// 会话版本号加一（即使 Redis 里的会话没删掉也不能再用），并吊销 Redis 里的会话。
 func (s *Service) AdminSetPassword(ctx context.Context, adminID int64, newPassword string) error {
 	if err := ValidatePassword(newPassword); err != nil {
 		return err
@@ -113,12 +124,19 @@ func (s *Service) AdminSetPassword(ctx context.Context, adminID int64, newPasswo
 	if err != nil {
 		return err
 	}
-	hit, err := store.AdminUpdate(ctx, s.d.Pool, adminID, store.Fields{"password_hash": hash})
+	err = db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
+		hit, err := store.AdminUpdate(ctx, tx, adminID, store.Fields{"password_hash": hash})
+		if err != nil {
+			return fmt.Errorf("auth: 保存管理员口令失败：%w", err)
+		}
+		if !hit {
+			return model.NotFound("管理员不存在")
+		}
+		_, err = store.AdminBumpSessionVersion(ctx, tx, adminID)
+		return err
+	})
 	if err != nil {
-		return fmt.Errorf("auth: 保存管理员口令失败：%w", err)
-	}
-	if !hit {
-		return model.NotFound("管理员不存在")
+		return err
 	}
 	if _, err := s.RevokeAll(ctx, KindAdmin, adminID); err != nil {
 		// 口令已改；会话吊销失败必须让调用方知道

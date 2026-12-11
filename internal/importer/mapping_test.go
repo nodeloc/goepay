@@ -12,6 +12,7 @@ import (
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/money"
+	"github.com/nodeloc/goepay/internal/service/auth"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 )
 
@@ -75,8 +76,21 @@ func TestMapAdmin(t *testing.T) {
 	if a.IsSuper || a.Status != model.StatusOff || a.TOTPEnabled || a.TOTPSecret != nil {
 		t.Errorf("普通管理员映射不对：%+v", a)
 	}
+	if !strings.Contains(strings.Join(notes, "；"), "停用") {
+		t.Errorf("无法识别两步验证密钥时应在报告中说明已导入为停用：%v", notes)
+	}
 	if !reflect.DeepEqual(a.Permissions, []string{model.PermOrderView}) || len(notes) != 3 {
 		t.Errorf("权限或说明不对：%v %v", a.Permissions, notes)
+	}
+
+	// 回归（安全审查）：原本启用的管理员两步验证密钥无法识别时，不能静默关闭两步验证后照常启用，应导入为停用
+	a, notes, err = mapAdmin(RowOf("uid", 6, "username", "boss", "password", bcryptHash, "totp", 1, "totp_secret", "???",
+		"status", 1, "super", 1, "permission", nil), fakeSeal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Status != model.StatusOff || a.TOTPEnabled || len(notes) != 1 || !strings.Contains(notes[0], "停用") {
+		t.Errorf("两步验证密钥无法识别的管理员应导入为停用：%+v %v", a, notes)
 	}
 
 	for _, r := range []Row{
@@ -113,8 +127,9 @@ func TestMapMerchant(t *testing.T) {
 	if m.ID != 1000 || m.GroupID != 2 || m.APIKey != "sealed(k0123456789abcdef0123456789abcde)" {
 		t.Errorf("基本字段不对：%+v", m)
 	}
-	if m.PasswordHash != "epaymd5$0123456789abcdef0123456789abcdef" {
-		t.Errorf("口令哈希应加上旧算法前缀，得到 %q", m.PasswordHash)
+	// 回归（安全审查）：旧 MD5 哈希不能原样落库，应再包一层 argon2id
+	if !strings.HasPrefix(m.PasswordHash, auth.LegacyWrappedPrefix+"argon2id$") || strings.Contains(m.PasswordHash, "0123456789abcdef0123456789abcdef") {
+		t.Errorf("口令哈希应为包装后的 argon2id，得到 %q", m.PasswordHash)
 	}
 	if m.Balance != 123456 || m.SettleType != model.SettleWxpay || m.SettleAccount != "payee@example.com" || m.SettleName != "张三" {
 		t.Errorf("余额或结算信息不对：%+v", m)

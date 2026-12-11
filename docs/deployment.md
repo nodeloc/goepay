@@ -259,6 +259,18 @@ docker compose up -d
 
 收到停止信号后，进程会停止接收新请求，等在途请求与任务结束（最长 `GOEPAY_SHUTDOWN_TIMEOUT_SECONDS` 秒）后退出。上游回调在这段时间里失败的话，支付机构会重试，不会丢单。
 
+**升级到含迁移 `0012_admin_session_version` 的版本时注意**：
+
+- 新增高危权限点 `merchant.security`（重置商户密码 / 密钥 / 二次验证、设置 RSA 公钥、开关代付与密钥登录、修改结算账户），
+  **已有的普通管理员不会自动获得**，原来靠 `merchant.edit` 做这些操作的管理员需要超级管理员在「系统 → 管理员」里重新授予；超级管理员不受影响。
+  这些操作现在每次都要输入操作者本人的登录密码。
+- 管理员会话增加版本号校验，升级前登录的会话照常可用，权限变更后立即失效。
+- 网关限流语义变化（「风控设置」）：`api_limit_ip_per_minute`（验签前按来源总量）默认改为 0（不限）；新增 `api_fail_limit_ip_per_minute`
+  （验签失败按来源，默认 120）；`api_key_limit_ip_per_minute` 与 `notify_limit_ip_per_minute` 改为只统计验签 / 密钥失败的请求（默认 120）。
+  已经在后台显式保存过的旧值会保留，请按新含义复核。
+- V2 接口用 MD5 签名的请求现在也必须带 `timestamp`，V2 退款 / 代付必须带 `out_refund_no` / `out_biz_no`（见 api-compat.md 2.12），升级前请通知相关商户。
+- 从易支付导入、仍是 `epaymd5$` 格式的商户口令，可执行一次 `goepay admin rehash-legacy` 包装为 argon2id（见 migration-from-epay.md）。
+
 **回退**：迁移只有向前的脚本，没有自动的向后迁移。需要回退到旧版本时，用升级前的数据库备份恢复。因此升级务必先备份，并尽量安排在低峰期。
 
 ## 9. 主密钥
@@ -308,6 +320,7 @@ goepay migrate --status
 goepay admin list
 goepay admin passwd --username <用户名> --generate        # 重置口令
 goepay admin passwd --username <用户名> --reset-totp      # 验证器丢失时关闭两步验证
+goepay admin rehash-legacy                                 # 把导入的易支付 MD5 商户口令包装为 argon2id（可重复执行）
 ```
 
 Compose 部署时把 `goepay` 换成 `docker compose run --rm app`；systemd 部署时在 `/etc/goepay` 目录下执行。
@@ -335,7 +348,8 @@ make ipdb                                   # 下载到 ./data/；IPDB_DIR=… �
 - [ ] `GOEPAY_TRUSTED_PROXIES` 只包含你自己的反向代理；反向代理会覆盖客户端自带的 `X-Forwarded-For`
 - [ ] 全站 HTTPS，HTTP 跳转到 HTTPS，证书会自动续期
 - [ ] 所有管理员都使用强口令并开启了两步验证；没有共用账号
-- [ ] 管理后台有来源 IP 限制，或者至少有登录告警
+- [ ] 管理后台有来源 IP 限制，或者至少有登录告警（「消息通知」里订阅平台事件「安全告警」）
+- [ ] 只有确实需要的管理员拥有 `merchant.security`（商户安全设置）权限
 - [ ] `GOEPAY_ENABLE_MOCK_CHANNEL`、`GOEPAY_ALLOW_PRIVATE_NOTIFY` 都是 `false`
 - [ ] `server` 和 `worker` 都在运行，健康检查已接入监控
 - [ ] 数据库有每日备份，并且实际演练过一次恢复

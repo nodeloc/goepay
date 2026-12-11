@@ -192,8 +192,8 @@ goepay import-epay --mysql <连接串> [--prefix pay_] [--cert-dir <目录>]
 | `password` | `password_hash` | bcrypt 哈希原样沿用，原口令可以直接登录；不是 bcrypt 的不迁移 |
 | `super` | `is_super` | |
 | `permission` | `permissions` | 两边的权限模型不同。普通管理员只会得到与原权限相关的**查看类**权限，其余需要超级管理员在后台重新授予 |
-| `totp` / `totp_secret` | `totp_enabled` / `totp_secret` | 密钥加密保存，原来的验证器可以继续使用；密钥无法识别时关闭两步验证并在报告里说明 |
-| `status`、`addtime`、`lasttime` | `status`、`created_at`、`last_login_at` | |
+| `totp` / `totp_secret` | `totp_enabled` / `totp_secret` | 密钥加密保存，原来的验证器可以继续使用。原来开启了两步验证、但密钥无法识别的管理员**导入为「停用」状态**（同时不开启两步验证），并在报告的警告里列出：避免一个原本受两步验证保护的账号在新系统里只凭口令就能登录。请超级管理员核实身份后在后台启用，并要求其登录后立即重新绑定两步验证 |
+| `status`、`addtime`、`lasttime` | `status`、`created_at`、`last_login_at` | 两步验证密钥无法识别时 `status` 强制为停用（见上一行） |
 
 有些版本的易支付没有管理员表，后台账号以明文保存在系统配置里。这种情况下管理员不迁移，请用 `goepay admin create` 创建。
 
@@ -275,7 +275,18 @@ GoePay 预置了几种支付方式。与源库 ID 相同的会被源库的定义
 | `addtime`、`lasttime` | `created_at`、`last_login_at` | |
 | 保证金、实名认证资料、第三方登录绑定、支付密码、渠道子商户号等 | — | 见[第 8 节](#8-不迁移的内容) |
 
-**登录口令**　易支付保存的是加盐 MD5。导入器把它原样带过来并打上「旧算法」标记；商户用原口令登录时按旧算法校验，校验通过后立即用新的强哈希算法重新保存。商户感知不到这个过程，也不需要重置口令。
+**登录口令**　易支付保存的是加盐 MD5（`md5(md5(口令) + md5(固定串 + 商户ID))`），没有慢哈希，数据库一旦泄露可以被快速撞库。
+导入器不会原样保存它，而是再套一层 argon2id，存为 `epaywrap$argon2id$…`；商户用原口令登录时先按易支付算法算出 MD5，再校验 argon2id，
+通过后立即改存为标准的 argon2id。商户感知不到这个过程，也不需要重置口令。
+
+早期版本的导入器把旧哈希原样保存为 `epaymd5$<32 位 hex>`（仍可登录，登录后同样升级）。用这些版本导入过数据的平台，请在升级后执行一次：
+
+```sh
+goepay admin rehash-legacy
+```
+
+它把所有仍是 `epaymd5$` 格式的商户口令包装为 `epaywrap$`（按批处理，逐条比较后替换，可以在服务运行时执行，可重复执行），
+输出处理条数，并写一条审计日志 `merchant.password.rehash_legacy`。执行后数据库里不再有可直接撞库的 MD5 口令。
 
 ### 5.9 授权域名与邀请码
 

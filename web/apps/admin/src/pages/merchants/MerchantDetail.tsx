@@ -196,18 +196,24 @@ function View({ d }: { d: Detail }) {
   const isSuper = useIsSuper();
   const ops = useMerchantOps();
   const canEdit = can(P.merchantEdit);
+  const canSecurity = can(P.merchantSecurity);
   const stats = d.stats;
+  const sessionCount = d.session_count ?? 0;
 
   const moreItems: MenuEntry[] = [];
-  if (canEdit) {
+  if (canSecurity) {
     moreItems.push(
       { key: 'pwd', label: OT.resetPwd, icon: 'lock', onSelect: () => void ops.resetPassword(m) },
       { key: 'key', label: OT.resetKey, icon: 'key', onSelect: () => void ops.resetKey(m) },
       { key: 'pk', label: OT.publicKey, icon: 'code', onSelect: () => void ops.setPublicKey(m) },
-      { type: 'separator', key: 's1' },
+      { key: 'totp', label: OT.resetTotp, icon: 'x-circle', danger: true, disabled: !m.totp_enabled, onSelect: () => void ops.resetTotp(m) },
+    );
+  }
+  if (canEdit) {
+    if (moreItems.length > 0) moreItems.push({ type: 'separator', key: 's1' });
+    moreItems.push(
       { key: 'unlock', label: OT.unlock, icon: 'shield', onSelect: () => void ops.unlock(m) },
       { key: 'kick', label: OT.kick, icon: 'logout', onSelect: () => void ops.kick(m) },
-      { key: 'totp', label: OT.resetTotp, icon: 'x-circle', danger: true, disabled: !m.totp_enabled, onSelect: () => void ops.resetTotp(m) },
       { type: 'separator', key: 's2' },
       m.pay_status === 1 ? { key: 'payoff', label: OT.payOff, icon: 'minus', onSelect: () => void ops.setPay(m, false) } : { key: 'payon', label: OT.payOn, icon: 'plus', onSelect: () => void ops.setPay(m, true) },
     );
@@ -341,7 +347,7 @@ function View({ d }: { d: Detail }) {
                     value: (
                       <span className="gp-copy">
                         <span className="pa-mono">{m.has_key ? d.api_key_masked : T.noKey}</span>
-                        {canEdit && <IconButton icon="refresh" label={T.resetKey} variant="ghost" size="sm" onClick={() => void ops.resetKey(m)} />}
+                        {canSecurity && <IconButton icon="refresh" label={T.resetKey} variant="ghost" size="sm" onClick={() => void ops.resetKey(m)} />}
                       </span>
                     ),
                   },
@@ -351,7 +357,7 @@ function View({ d }: { d: Detail }) {
                     value: (
                       <span className="gp-copy">
                         <span>{m.public_key ? T.pkSet : T.pkUnset}</span>
-                        {canEdit && <IconButton icon="edit" label={T.setPk} variant="ghost" size="sm" onClick={() => void ops.setPublicKey(m)} />}
+                        {canSecurity && <IconButton icon="edit" label={T.setPk} variant="ghost" size="sm" onClick={() => void ops.setPublicKey(m)} />}
                       </span>
                     ),
                   },
@@ -394,8 +400,8 @@ function View({ d }: { d: Detail }) {
                     label: T.sessions,
                     value: (
                       <span className="gp-copy">
-                        <span>{T.sessionsN(d.session_count)}</span>
-                        {canEdit && d.session_count > 0 && (
+                        <span>{T.sessionsN(sessionCount)}</span>
+                        {canEdit && sessionCount > 0 && (
                           <Button size="sm" variant="text" onClick={() => void ops.kick(m)}>
                             {OT.kick}
                           </Button>

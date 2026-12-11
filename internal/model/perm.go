@@ -17,8 +17,12 @@ const (
 	PermOrderRefund  = "order.refund"  // 订单退款
 
 	PermMerchantView    = "merchant.view"    // 查看商户、商户组、域名、邀请码
-	PermMerchantEdit    = "merchant.edit"    // 新增/编辑商户、商户组、审核域名、管理邀请码、重置商户密钥
+	PermMerchantEdit    = "merchant.edit"    // 新增/编辑商户、商户组、审核域名、管理邀请码
 	PermMerchantBalance = "merchant.balance" // 调整商户余额、查看资金明细
+	// PermMerchantSecurity 是商户安全设置（高危）：重置登录密码 / API 密钥 / 二次验证、设置 RSA 公钥、
+	// 开关代付与密钥登录、修改结算账户。这些操作还要求再次输入本人登录密码，并写审计。
+	// 升级时不会自动授予已有的普通管理员（超管天然拥有）。
+	PermMerchantSecurity = "merchant.security"
 
 	PermChannelView = "channel.view" // 查看支付方式、通道、轮询组、公众号/小程序
 	PermChannelEdit = "channel.edit" // 编辑支付方式、通道（含密钥参数）、轮询组、公众号/小程序
@@ -77,8 +81,9 @@ func init() {
 		PermDef{PermOrderRefund, "订单", "订单退款"},
 
 		PermDef{PermMerchantView, "商户", "查看商户、商户组、授权域名、邀请码"},
-		PermDef{PermMerchantEdit, "商户", "新增/编辑商户与商户组、审核域名、管理邀请码、重置商户密钥"},
+		PermDef{PermMerchantEdit, "商户", "新增/编辑商户与商户组、审核域名、管理邀请码"},
 		PermDef{PermMerchantBalance, "商户", "调整商户余额、查看资金明细"},
+		PermDef{PermMerchantSecurity, "商户", "商户安全设置（高危）：重置登录密码/API 密钥/二次验证、设置 RSA 公钥、开关代付与密钥登录、修改结算账户；每次需再次输入本人密码"},
 
 		PermDef{PermChannelView, "通道", "查看支付方式、支付通道、轮询组、公众号/小程序"},
 		PermDef{PermChannelEdit, "通道", "编辑支付方式、支付通道（含密钥参数）、轮询组、公众号/小程序"},

@@ -202,8 +202,16 @@ func (s *Service) finishLogin(ctx context.Context, m *model.Merchant, acct strin
 			// 凭据正确但缺动态码：不计失败，提示前端弹出二次验证
 			return nil, model.ErrNeedTOTP
 		}
+		if d := s.d.Auth.TOTPLocked(ctx, auth.KindMerchant, m.ID); d > 0 {
+			s.audit(ctx, m.ID, in.IP, auth.ActionLoginFail, acct, map[string]any{"reason": "totp_locked"})
+			return nil, auth.TOTPLockedErr(d)
+		}
 		if !s.d.Auth.TOTPVerifySealed(ctx, auth.KindMerchant, m.ID, m.TOTPSecret, in.TOTPCode) {
-			return nil, s.loginFailed(ctx, m.ID, acct, in.IP, "bad_totp", model.ErrNeedTOTP.WithMsg("动态验证码错误"))
+			err := s.loginFailed(ctx, m.ID, acct, in.IP, "bad_totp", model.ErrNeedTOTP.WithMsg("动态验证码错误"))
+			if d := s.d.Auth.TOTPLocked(ctx, auth.KindMerchant, m.ID); d > 0 {
+				return nil, auth.TOTPLockedErr(d)
+			}
+			return nil, err
 		}
 	}
 	if err := s.d.Auth.LoginSucceededFrom(ctx, auth.KindMerchant, acct, in.IP); err != nil {

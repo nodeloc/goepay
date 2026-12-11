@@ -1,6 +1,6 @@
 import { confirm, errorMessage, formatMoney, toast, useApi } from '@goepay/ui';
 import { showSecret } from '../../components/Bits';
-import { formDialog } from '../../components/FormDialog';
+import { formDialog, type DialogField } from '../../components/FormDialog';
 import { newBizNo } from '../../lib/bizno';
 import { useInvalidate } from '../../lib/query';
 import type { BalanceRecord, Merchant } from '../../lib/types';
@@ -27,6 +27,7 @@ export const OT = {
   resetKey: '重置 API 密钥',
   resetKeyContent: '旧密钥会立即失效，商户的接口请求在更换密钥前都会验签失败。确定重置？',
   newKeyTitle: '新的 API 密钥',
+  revokeFailed: '密钥已更换，但下线商户旧会话失败，请再执行一次「强制下线」',
   apiKey: 'API 密钥（key）',
   publicKey: '商户 RSA 公钥',
   publicKeyDesc: 'PEM 或 Base64 格式，至少 2048 位；留空保存表示清除（签名方式为「仅 RSA」时不能清除）。',
@@ -44,6 +45,7 @@ export const OT = {
   impersonate: '登录商户后台',
   impersonateDesc: '以该商户身份登录商户中心（新窗口打开）。操作会在管理员与商户两侧写入审计日志。',
   myPassword: '你的登录密码',
+  myPasswordHelp: '商户安全设置属于高危操作，需要再次输入你本人的后台登录密码',
   impersonateDone: '已登录商户后台',
   approve: '审核通过',
   approveContent: '审核通过后商户状态变为「正常」，可以登录与收款。',
@@ -62,6 +64,16 @@ export const OT = {
 };
 
 type M = Pick<Merchant, 'id' | 'status' | 'pay_status' | 'public_key' | 'name'>;
+
+/** 商户安全设置（merchant.security）类操作都要再次输入本人的登录密码。 */
+export const adminPasswordField: DialogField = {
+  name: 'admin_password',
+  label: OT.myPassword,
+  type: 'password',
+  required: true,
+  autoComplete: 'current-password',
+  help: OT.myPasswordHelp,
+};
 
 /**
  * 商户敏感操作（列表页与详情页共用）。每个函数返回 true 表示已执行成功。
@@ -123,8 +135,12 @@ export function useMerchantOps() {
         description: OT.resetPwdDesc,
         tone: 'danger',
         submitText: OT.resetPwd,
-        fields: [{ name: 'password', label: OT.newPwd, type: 'password', autoComplete: 'new-password', help: OT.newPwdHelp, maxLength: 128 }],
-        onSubmit: (v) => api.post<{ generated: boolean; password?: string }>(`/merchants/${m.id}/reset-password`, v.password ? { password: v.password } : undefined),
+        fields: [{ name: 'password', label: OT.newPwd, type: 'password', autoComplete: 'new-password', help: OT.newPwdHelp, maxLength: 128 }, adminPasswordField],
+        onSubmit: (v) =>
+          api.post<{ generated: boolean; password?: string }>(`/merchants/${m.id}/reset-password`, {
+            ...(v.password ? { password: v.password } : {}),
+            admin_password: v.admin_password,
+          }),
       });
       if (!r) return false;
       refresh();
@@ -134,15 +150,20 @@ export function useMerchantOps() {
     },
 
     resetKey: async (m: M) => {
-      if (!(await confirm({ title: `${OT.resetKey}（商户 ${m.id}）`, content: OT.resetKeyContent, tone: 'danger', confirmText: OT.resetKey }))) return false;
-      try {
-        const r = await api.post<{ api_key: string }>(`/merchants/${m.id}/reset-key`);
-        refresh();
-        await showSecret({ title: OT.newKeyTitle, items: [{ label: OT.apiKey, value: r.api_key }] });
-        return true;
-      } catch (err) {
-        return fail(err);
-      }
+      const r = await formDialog<{ api_key: string; revoke_failed?: boolean }>({
+        title: `${OT.resetKey}（商户 ${m.id}）`,
+        description: OT.resetKeyContent,
+        tone: 'danger',
+        submitText: OT.resetKey,
+        fields: [adminPasswordField],
+        onSubmit: (v) =>
+          api.post<{ api_key: string; revoke_failed?: boolean }>(`/merchants/${m.id}/reset-key`, { admin_password: v.admin_password }),
+      });
+      if (!r) return false;
+      refresh();
+      if (r.revoke_failed) toast.error(OT.revokeFailed);
+      await showSecret({ title: OT.newKeyTitle, items: [{ label: OT.apiKey, value: r.api_key }] });
+      return true;
     },
 
     setPublicKey: async (m: M) => {
@@ -150,8 +171,8 @@ export function useMerchantOps() {
         title: `${OT.publicKey}（商户 ${m.id}）`,
         description: OT.publicKeyDesc,
         width: 560,
-        fields: [{ name: 'public_key', label: OT.publicKey, type: 'textarea', mono: true, rows: 7, value: m.public_key ?? '' }],
-        onSubmit: (v) => api.put<{ public_key: string }>(`/merchants/${m.id}/public-key`, { public_key: v.public_key }),
+        fields: [{ name: 'public_key', label: OT.publicKey, type: 'textarea', mono: true, rows: 7, value: m.public_key ?? '' }, adminPasswordField],
+        onSubmit: (v) => api.put<{ public_key: string }>(`/merchants/${m.id}/public-key`, { public_key: v.public_key, admin_password: v.admin_password }),
       });
       if (!r) return false;
       toast.success(r.public_key ? OT.publicKeyDone : OT.publicKeyCleared);
@@ -159,9 +180,23 @@ export function useMerchantOps() {
       return true;
     },
 
+    resetTotp: async (m: M) => {
+      const r = await formDialog({
+        title: `${OT.resetTotp}（商户 ${m.id}）`,
+        description: OT.resetTotpContent,
+        tone: 'danger',
+        submitText: OT.resetTotp,
+        fields: [adminPasswordField],
+        onSubmit: (v) => api.post(`/merchants/${m.id}/reset-totp`, { admin_password: v.admin_password }).then(() => true),
+      });
+      if (!r) return false;
+      toast.success(OT.resetTotpDone);
+      refresh();
+      return true;
+    },
+
     unlock: (m: M) => simple(m, { title: OT.unlock, content: OT.unlockContent, path: `/merchants/${m.id}/unlock`, done: OT.unlockDone }),
     kick: (m: M) => simple(m, { title: OT.kick, content: OT.kickContent, danger: true, path: `/merchants/${m.id}/kick`, done: (r) => OT.kickDone((r as { revoked?: number } | null)?.revoked ?? 0) }),
-    resetTotp: (m: M) => simple(m, { title: OT.resetTotp, content: OT.resetTotpContent, danger: true, path: `/merchants/${m.id}/reset-totp`, done: OT.resetTotpDone }),
     approve: (m: M) => simple(m, { title: OT.approve, content: OT.approveContent, method: 'put', path: `/merchants/${m.id}`, body: { status: 1 }, done: OT.approveDone }),
     ban: (m: M) => simple(m, { title: OT.ban, content: OT.banContent, danger: true, method: 'put', path: `/merchants/${m.id}`, body: { status: 0 }, done: OT.banDone }),
     unban: (m: M) => simple(m, { title: OT.unban, content: OT.unbanContent, method: 'put', path: `/merchants/${m.id}`, body: { status: 1 }, done: OT.unbanDone }),

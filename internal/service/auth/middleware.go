@@ -7,6 +7,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/store"
 )
 
 type ctxKey struct{}
@@ -70,8 +71,38 @@ func (s *Service) authenticate(r *http.Request, kind Kind) (*Session, error) {
 	return sess, nil
 }
 
+// errSessionStale 是管理员会话因账号被删除 / 停用、或会话版本号变化而失效时的提示。
+var errSessionStale = model.Unauthorized("登录状态已失效，请重新登录")
+
+// adminLive 用数据库里的当前状态校验管理员会话（每个请求一次主键查询，不缓存：改权限、停用、删除、改密后立即生效）：
+// 账号不存在、已停用、或会话版本号与库里不一致时返回 errSessionStale，并删除这个会话；
+// 通过时用库里的当前超管身份与权限替换会话里登录时的快照。
+// 未配置数据库（只测会话与中间件的单元测试）时不做这项检查。
+func (s *Service) adminLive(r *http.Request, sess *Session) error {
+	if s.d.Pool == nil {
+		return nil
+	}
+	ctx := r.Context()
+	st, err := store.AdminAuthState(ctx, s.d.Pool, sess.SubjectID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.d.Logger.Error("auth: 读取管理员状态失败", "err", err, "request_id", httpx.GetRequestID(ctx))
+		return model.NewBizError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "服务暂时不可用，请稍后再试")
+	}
+	if err != nil || st.Status != model.StatusOn || st.SessionVersion != sess.Ver {
+		if token := TokenFromRequest(r, KindAdmin); token != "" {
+			if derr := s.DestroySession(ctx, KindAdmin, token); derr != nil {
+				s.d.Logger.Warn("auth: 删除已失效的管理员会话失败", "admin_id", sess.SubjectID, "err", derr)
+			}
+		}
+		return errSessionStale
+	}
+	sess.IsSuper, sess.Perms = st.IsSuper, st.Permissions
+	return nil
+}
+
 // RequireAdmin 要求管理员已登录，且拥有 perms 中的全部权限点（超管自动通过）。
 // 非 GET/HEAD/OPTIONS 请求同时校验 X-CSRF-Token。通过后可用 AdminFrom(ctx) 取会话。
+// 权限按数据库里的当前值判断（见 adminLive），不使用登录时的快照。
 //
 //	r.With(a.RequireAdmin(model.PermOrderRefund)).Post("/orders/{trade_no}/refund", h.refund)
 func (s *Service) RequireAdmin(perms ...string) func(http.Handler) http.Handler {
@@ -83,6 +114,9 @@ func (s *Service) RequireAdmin(perms ...string) func(http.Handler) http.Handler 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sess, err := s.authenticate(r, KindAdmin)
+			if err == nil {
+				err = s.adminLive(r, sess)
+			}
 			if err != nil {
 				if be, ok := model.AsBizError(err); ok && be.HTTPStatus == http.StatusUnauthorized {
 					s.ClearCookie(w, KindAdmin)

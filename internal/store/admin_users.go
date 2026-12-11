@@ -62,3 +62,22 @@ func AdminCount(ctx context.Context, q db.Querier, superOnly bool) (int64, error
 	}
 	return scalar[int64](ctx, q, `SELECT count(*) FROM admin_users`)
 }
+
+// AdminAuth 是每次请求校验管理员会话所需的最少字段（见 auth.RequireAdmin）。
+type AdminAuth struct {
+	Status         int16    `db:"status"`
+	IsSuper        bool     `db:"is_super"`
+	Permissions    []string `db:"permissions"`
+	SessionVersion int64    `db:"session_version"`
+}
+
+// AdminAuthState 读取管理员当前的状态、权限与会话版本号；管理员不存在返回 ErrNotFound。
+func AdminAuthState(ctx context.Context, q db.Querier, id int64) (*AdminAuth, error) {
+	return getOne[AdminAuth](ctx, q, `SELECT status, is_super, permissions, session_version FROM admin_users WHERE id = $1`, id)
+}
+
+// AdminBumpSessionVersion 让该管理员已签发的全部会话失效（会话版本号加一）。返回是否命中。
+// 权限 / 超管身份 / 状态的变化由触发器自动加一，这里用于改密、重置二次验证等其它场景。
+func AdminBumpSessionVersion(ctx context.Context, q db.Querier, id int64) (bool, error) {
+	return hit(ctx, q, `UPDATE admin_users SET session_version = session_version + 1, updated_at = now() WHERE id = $1`, id)
+}

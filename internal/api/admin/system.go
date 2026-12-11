@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"runtime"
@@ -692,8 +693,12 @@ func (h *handler) adminDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	// 账号已删除：RequireAdmin 查不到记录，它的会话已经不能再用；这里再清掉 Redis 里的会话。
+	// 清理失败要让操作者知道（写审计并返回错误），而不是静默。
 	if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindAdmin, a.ID); err != nil {
-		h.a.Logger.Error("admin: 删除管理员后吊销会话失败", "admin_id", a.ID, "err", err)
+		h.audit(r, actAdminDelete, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper, "revoke_failed": true})
+		httpx.Fail(w, r, fmt.Errorf("admin: 管理员已删除，但吊销其会话失败：%w", err))
+		return
 	}
 	h.audit(r, actAdminDelete, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper})
 	httpx.OK(w, nil)
@@ -758,7 +763,14 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	if _, err := store.AdminUpdate(r.Context(), h.a.Pool, a.ID, store.Fields{"totp_secret": nil, "totp_enabled": false}); err != nil {
+	err = db.InTx(r.Context(), h.a.Pool, func(tx pgx.Tx) error {
+		if _, err := store.AdminUpdate(r.Context(), tx, a.ID, store.Fields{"totp_secret": nil, "totp_enabled": false}); err != nil {
+			return err
+		}
+		_, err := store.AdminBumpSessionVersion(r.Context(), tx, a.ID)
+		return err
+	})
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}

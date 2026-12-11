@@ -20,7 +20,12 @@ import (
 type v2Func func(r *http.Request, v *verified) (obj, error)
 
 // v2 包装 V2 接口的公共流程：读参数（表单或 JSON）→ 验签 → 处理 → 成功响应附加平台 RSA 签名。
-func (h *handler) v2(fn v2Func) http.HandlerFunc {
+func (h *handler) v2(fn v2Func) http.HandlerFunc { return h.v2With(fn, false) }
+
+// v2Once 与 v2 相同，另加写操作的防重放：同一签名再次到达时原样返回首次的响应（见 onceBegin）。
+func (h *handler) v2Once(fn v2Func) http.HandlerFunc { return h.v2With(fn, true) }
+
+func (h *handler) v2With(fn v2Func, once bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			// 与易支付一致：这些接口只读 POST 参数，其它方法等同于没有传参
@@ -37,17 +42,33 @@ func (h *handler) v2(fn v2Func) http.HandlerFunc {
 			fail(w, aerr.Code, aerr.Msg)
 			return
 		}
-		out, err := fn(r, v)
+		out := w
+		transient := false
+		if once {
+			bw, done := h.onceBegin(w, r, v)
+			if done {
+				return
+			}
+			if bw != nil {
+				out = bw
+				defer func() { h.onceFinish(w, r, v, bw, transient) }()
+			}
+		}
+		res, err := fn(r, v)
 		if err != nil {
 			var ae *apiError
 			if errors.As(err, &ae) {
-				fail(w, ae.Code, ae.Msg)
+				fail(out, ae.Code, ae.Msg)
 				return
 			}
-			h.failErr(w, r, err)
+			// 内部错误（非业务错误）：业务未必执行完，不缓存响应，允许原样重试
+			if be, ok := model.AsBizError(err); !ok || (be.HTTPStatus >= 500 && be.Code != model.CodeNotImplemented) {
+				transient = true
+			}
+			h.failErr(out, r, err)
 			return
 		}
-		h.okV2(w, r, out)
+		h.okV2(out, r, res)
 	}
 }
 
@@ -251,6 +272,10 @@ func (h *handler) v2Refund(r *http.Request, v *verified) (obj, error) {
 	if perr != nil || amt <= 0 {
 		return nil, apiErr(-1, "金额输入错误")
 	}
+	// V2 强制商户退款单号：重试（含网络超时后的重发）才能按单号幂等，不会退两次
+	if trim(v.Params, "out_refund_no") == "" {
+		return nil, apiErr(-1, "商户退款单号(out_refund_no)不能为空")
+	}
 	rf, err := h.a.Trade.Refund(r.Context(), trade.RefundInput{
 		MerchantID: v.PID, TradeNo: tradeNo, OutTradeNo: outTradeNo,
 		OutRefundNo: trim(v.Params, "out_refund_no"), Amount: amt, Source: model.RefundSourceAPI,
@@ -403,7 +428,10 @@ func (h *handler) v2TransferSubmit(r *http.Request, v *verified) (obj, error) {
 		return nil, apiErr(-1, "收款人账号(account)不能为空")
 	case moneyStr == "":
 		return nil, apiErr(-1, "转账金额(money)不能为空")
-	case outBizNo != "" && (!outTradeNoRe.MatchString(outBizNo) || len(outBizNo) > 64):
+	case outBizNo == "":
+		// V2 强制商户代付单号：重试（含网络超时后的重发）才能按单号幂等，不会付两次
+		return nil, apiErr(-1, "商户代付单号(out_biz_no)不能为空")
+	case !outTradeNoRe.MatchString(outBizNo) || len(outBizNo) > 64:
 		return nil, apiErr(-1, "交易号输入不规范")
 	case !payout.ValidTransferType(typ):
 		return nil, apiErr(-1, "type参数错误")

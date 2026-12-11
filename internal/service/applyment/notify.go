@@ -46,6 +46,7 @@ func (s *Service) Notify(ctx context.Context, applyChannelID int64, req *channel
 		}
 		return textAck(http.StatusBadRequest, "fail")
 	}
+	channel.MarkVerified(ctx) // 验签通过：不计入入口的「验签失败」限流
 	for _, r := range res.Risks {
 		if err := s.saveRisk(ctx, ac, r); err != nil {
 			s.d.Logger.Error("applyment: 保存管控记录失败", "apply_channel_id", ac.ID, "err", err.Error())

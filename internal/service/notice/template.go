@@ -23,14 +23,42 @@ const (
 
 // render 用 vars 替换 tpl 中白名单内的占位符；不在白名单或没有取值的占位符替换为空串。
 func render(tpl string, allowed map[string]bool, vars map[string]string) string {
+	return renderWith(tpl, allowed, vars, nil)
+}
+
+// renderMarkdown 与 render 相同，但每个变量的取值先经 mdEscapeVar 转义：变量里可能有商户 / 买家可控的内容
+// （商品名称、投诉标题、接收地址名称等），不能借此在钉钉 / 企业微信的 Markdown 消息里伪造链接、标题或引用。
+// 模板本身（后台编辑的 Markdown）原样保留。
+func renderMarkdown(tpl string, allowed map[string]bool, vars map[string]string) string {
+	return renderWith(tpl, allowed, vars, mdEscapeVar)
+}
+
+func renderWith(tpl string, allowed map[string]bool, vars map[string]string, esc func(string) string) string {
 	return placeholder.ReplaceAllStringFunc(tpl, func(m string) string {
 		name := m[1 : len(m)-1]
 		if !allowed[name] {
 			return m
 		}
+		if esc != nil {
+			return esc(vars[name])
+		}
 		return vars[name]
 	})
 }
+
+// mdEscaper 转义变量取值里的 Markdown 控制字符。
+var mdEscaper = strings.NewReplacer(
+	`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`,
+	"#", `\#`, ">", `\>`, "!", `\!`, "~", `\~`, "|", `\|`, "<", `\<`,
+	"\r\n", " ", "\r", " ", "\n", " ", "\t", " ",
+)
+
+// mdEscapeVar 转义一个变量取值，使其在 Markdown 里只显示为普通文字：反斜杠转义 Markdown 控制字符，
+// 换行与制表符换成空格（变量不能另起一行伪造标题、列表或引用）。
+func mdEscapeVar(v string) string { return mdEscaper.Replace(v) }
+
+// markdownKind 判断渠道是否按 Markdown 发送（钉钉、企业微信机器人）。
+func markdownKind(kind string) bool { return kind == model.NoticeWecom || kind == model.NoticeDingtalk }
 
 func allowedVars(def *EventDef) map[string]bool {
 	m := make(map[string]bool, len(commonVars)+len(def.Vars))

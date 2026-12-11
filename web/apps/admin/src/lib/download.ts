@@ -25,7 +25,10 @@ export async function downloadFile(api: ApiClient, path: string, params?: QueryP
     } catch {
       /* 保留默认文案 */
     }
-    throw new ApiError(res.status, code, msg);
+    const err = new ApiError(res.status, code, msg);
+    // 会话失效：与其它接口一致，走统一的「跳登录」处理
+    if (res.status === 401) api.notifyUnauthorized(err);
+    throw err;
   }
   const blob = await res.blob();
   const name = filenameOf(res.headers.get('Content-Disposition')) ?? fallbackName;

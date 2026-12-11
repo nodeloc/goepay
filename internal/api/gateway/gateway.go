@@ -14,7 +14,7 @@
 //	  POST     /api/transfer/submit|query|balance
 //	  其余 /api/*                               {"code":-4,"msg":"No Route"}
 //	上游异步通知
-//	  ANY      /pay/notify/{trade_no}（结尾可带 /；按 IP 限速，超限 429）
+//	  ANY      /pay/notify/{trade_no}（结尾可带 /；验签失败按来源限速，超限 429）
 //
 // 本层只做：参数解析（表单与 JSON）、验签（sign 包）、限速、调用 service、按协议的形状序列化响应。
 // 不写 SQL，不写业务规则。内部错误一律对外显示「系统繁忙」，细节写日志。
@@ -25,6 +25,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -56,40 +57,54 @@ type handler struct {
 }
 
 // Mount 把商户 API 与上游回调路由挂到 r 上。
+//
+// 入口限流（见 failGuard / limitIP / allowPID）：
+//   - 验签失败按来源计数：商户接口、密钥明文接口、上游通知入口都只统计「没有通过验签」的请求，
+//     超限后该来源本分钟内直接拒绝（不再读库、不再验签）；真实回调与商户的合法请求不计数，不会因为量大被挡；
+//   - 验签通过后按商户限速（allowPID）；
+//   - 验签前按来源的总量限速（limitIP，api_limit_ip_per_minute）默认关闭，需要时可在后台打开。
+//
+// 来源指 IPv4 地址或 IPv6 的 /64 网段（httpx.ClientKey）。
 func Mount(r chi.Router, a *app.App) {
 	h := &handler{a: a}
+	apiGuard := func(limited limitedFunc) []func(http.Handler) http.Handler {
+		return []func(http.Handler) http.Handler{
+			h.limitIP("api", sysconf.KeyAPILimitIPPerMinute, limited),
+			h.failGuard("api", sysconf.KeyAPIFailLimitIPPerMinute, limited),
+		}
+	}
 
 	// V1
 	r.Group(func(r chi.Router) {
-		r.Use(h.limitIP("api", sysconf.KeyAPILimitIPPerMinute, jsonLimited))
+		r.Use(apiGuard(jsonLimited)...)
 		r.HandleFunc("/mapi.php", h.v1MAPI)
 	})
 	r.Group(func(r chi.Router) {
-		r.Use(h.limitIP("api", sysconf.KeyAPILimitIPPerMinute, h.pageLimited))
+		r.Use(apiGuard(h.pageLimited)...)
 		r.Get("/submit.php", h.v1Submit)
 		r.Post("/submit.php", h.v1Submit)
 		r.Get("/api/pay/submit", h.v2Submit)
 		r.Post("/api/pay/submit", h.v2Submit)
 	})
 	r.Group(func(r chi.Router) {
-		// pid + key 明文接口：更严格的按 IP 限速，降低被用来撞密钥的价值
-		r.Use(h.limitIP("apikey", sysconf.KeyAPIKeyLimitIPPerMinute, jsonLimited))
+		// pid + key 明文接口：按来源统计密钥错误，降低被用来撞密钥的价值
+		r.Use(h.failGuard("apikey", sysconf.KeyAPIKeyLimitIPPerMinute, jsonLimited))
 		r.Get("/api.php", h.v1API)
 		r.Post("/api.php", h.v1API)
 	})
 
 	// V2
 	r.Group(func(r chi.Router) {
-		r.Use(h.limitIP("api", sysconf.KeyAPILimitIPPerMinute, jsonLimited))
-		// 写操作（下单、退款、关单、代付提交）：同一签名在时间窗内只能用一次（防重放）
-		r.HandleFunc("/api/pay/create", h.v2(h.once(h.v2Create)))
+		r.Use(apiGuard(jsonLimited)...)
+		// 写操作（下单、退款、关单、代付提交）：同一签名在时间窗内只执行一次，重复到达时返回首次的响应（防重放）
+		r.HandleFunc("/api/pay/create", h.v2Once(h.v2Create))
 		r.HandleFunc("/api/pay/query", h.v2(h.v2Query))
-		r.HandleFunc("/api/pay/refund", h.v2(h.once(h.v2Refund)))
+		r.HandleFunc("/api/pay/refund", h.v2Once(h.v2Refund))
 		r.HandleFunc("/api/pay/refundquery", h.v2(h.v2RefundQuery))
-		r.HandleFunc("/api/pay/close", h.v2(h.once(h.v2Close)))
+		r.HandleFunc("/api/pay/close", h.v2Once(h.v2Close))
 		r.HandleFunc("/api/merchant/info", h.v2(h.v2MerchantInfo))
 		r.HandleFunc("/api/merchant/orders", h.v2(h.v2MerchantOrders))
-		r.HandleFunc("/api/transfer/submit", h.v2(h.once(h.v2TransferSubmit)))
+		r.HandleFunc("/api/transfer/submit", h.v2Once(h.v2TransferSubmit))
 		r.HandleFunc("/api/transfer/query", h.v2(h.v2TransferQuery))
 		r.HandleFunc("/api/transfer/balance", h.v2(h.v2TransferBalance))
 	})
@@ -99,9 +114,11 @@ func Mount(r chi.Router, a *app.App) {
 	r.HandleFunc("/api", noRoute)
 	r.HandleFunc("/api/*", noRoute)
 
-	// 上游异步通知：真实性由插件验签保证；按 IP 宽松限速（默认每分钟 600 次），防止伪造请求放大成数据库读与上游验签调用
+	// 上游异步通知：真实性由插件验签保证。只对验签失败（含订单不存在）的请求按来源计数（默认每分钟 120 次），
+	// 防止伪造请求放大成数据库读与上游验签调用；真实回调不计数。新增的通知入口请挂在这个分组里，
+	// 并在验签通过后调用 channel.MarkVerified。
 	r.Group(func(r chi.Router) {
-		r.Use(h.limitIP("notify", sysconf.KeyNotifyLimitIPPerMinute, notifyLimited))
+		r.Use(h.failGuard("notify", sysconf.KeyNotifyLimitIPPerMinute, notifyLimited))
 		r.HandleFunc("/pay/notify/{trade_no}", h.upstreamNotify)
 		r.HandleFunc("/pay/notify/{trade_no}/", h.upstreamNotify)
 		r.HandleFunc("/applyment/notify/{id}", h.applymentNotify) // 进件回调（见 applyment.go）
@@ -299,16 +316,52 @@ func notifyLimited(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("fail"))
 }
 
-// limitIP 按客户端 IP 限速；上限取自系统设置（可在后台调整，0 = 不限）。Redis 故障时放行。
+// limitIP 按来源（IPv4 地址 / IPv6 的 /64）限速；上限取自系统设置（可在后台调整，0 = 不限）。Redis 故障时放行。
 func (h *handler) limitIP(name, confKey string, limited limitedFunc) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !h.allow(r, "gw:"+name+":ip:"+httpx.ClientIP(r), confKey) {
+			if !h.allow(r, "gw:"+name+":ip:"+httpx.ClientKey(r), confKey) {
 				w.Header().Set("Retry-After", "60")
 				limited(w, r)
 				return
 			}
 			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// failGuard 只对没有通过验签的请求按来源计数（每分钟上限取自系统设置 confKey，0 = 不限）：
+// 进入时该来源本分钟的失败数已达上限则直接拒绝（不再读库、不再验签）；处理结束后如果本次没有任何一层
+// 调用 channel.MarkVerified，计数加一。上游的真实回调与商户的合法请求不计数。Redis 故障时放行。
+func (h *handler) failGuard(name, confKey string, limited limitedFunc) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h.a.Cache == nil || h.a.Conf == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			limit := h.a.Conf.GetInt(r.Context(), confKey)
+			if limit <= 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			key := "gw:" + name + ":fail:" + httpx.ClientKey(r)
+			if n, err := h.a.Cache.Count(r.Context(), key); err == nil && n >= limit {
+				retry := 60
+				if ttl, err := h.a.Cache.TTL(r.Context(), key); err == nil && ttl > 0 {
+					retry = max(1, int(ttl.Round(time.Second)/time.Second))
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(retry))
+				limited(w, r)
+				return
+			}
+			ctx, mark := channel.WithVerifyMark(r.Context())
+			next.ServeHTTP(w, r.WithContext(ctx))
+			if !mark.Verified() {
+				if _, err := h.a.Cache.Incr(context.WithoutCancel(ctx), key, 1, time.Minute); err != nil {
+					h.log().WarnContext(ctx, "gateway: 登记验签失败次数出错", "err", err)
+				}
+			}
 		})
 	}
 }

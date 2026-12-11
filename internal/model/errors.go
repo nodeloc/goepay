@@ -42,6 +42,7 @@ const (
 	CodeNeedTOTP            = 1002 // 需要二次验证码
 	CodeLoginLocked         = 1003 // 登录被临时锁定
 	CodeOrderPaid           = 1004 // 订单已支付
+	CodeCSRF                = 1005 // CSRF 令牌缺失或不匹配（HTTP 403）：前端应重新取会话拿新令牌后重试一次
 	CodeNotImplemented      = 1999 // 功能尚未实现
 )
 
@@ -107,7 +108,7 @@ var (
 	ErrOrderPaid           = &BizError{Code: CodeOrderPaid, Msg: "订单已支付", HTTPStatus: http.StatusConflict}
 	ErrUnauthorized        = Unauthorized("请先登录")
 	ErrForbidden           = Forbidden("没有操作权限")
-	ErrCSRF                = Forbidden("页面已过期，请刷新后重试")
+	ErrCSRF                = &BizError{Code: CodeCSRF, Msg: "页面已过期，请刷新后重试", HTTPStatus: http.StatusForbidden}
 )
 
 // AsBizError 从错误链中取出 *BizError。

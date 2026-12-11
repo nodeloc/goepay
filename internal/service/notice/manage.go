@@ -282,10 +282,15 @@ func (s *Service) TestReceiver(ctx context.Context, merchantID, id int64) (*Test
 	}
 	now := s.now()
 	site := s.siteName(ctx)
+	name := r.Name
+	if markdownKind(r.Kind) {
+		// 站点名称与接收地址名称都是可编辑的文字：按 Markdown 发送时转义
+		site, name = mdEscapeVar(site), mdEscapeVar(name)
+	}
 	msg := Message{
 		Event: "test", EventTitle: "测试消息", MerchantID: merchantID, At: now,
 		Title:   site + " 通知测试",
-		Content: "这是一条测试消息，收到说明「" + r.Name + "」配置正确。\n时间：" + now.In(model.Location).Format("2006-01-02 15:04:05"),
+		Content: "这是一条测试消息，收到说明「" + name + "」配置正确。\n时间：" + now.In(model.Location).Format("2006-01-02 15:04:05"),
 		Data:    map[string]string{"test": "1"},
 	}
 	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)

@@ -20,7 +20,7 @@ info:
     2. 按键名的字节序（ASCII）升序排列。
     3. 以 `k=v` 形式用 `&` 连接，**值保持原样，不做 URL 编码**，得到待签名串。
     4. MD5（V1）：`sign = md5(待签名串 + 商户密钥)`，32 位小写十六进制。网关对请求签名的大小写不敏感，但平台发出的签名始终是小写。
-    5. RSA（V2）：用**商户私钥**对待签名串做 SHA256withRSA（PKCS#1 v1.5），结果为标准 Base64。请求必须带 `timestamp`（Unix 秒），与服务器时间相差不得超过 300 秒。V2 写接口（下单、关单、退款、代付提交）防重放：同一签名在时间窗内只能使用一次，每次请求（含重试）都要重新取 `timestamp` 并重新签名。
+    5. RSA（V2）：用**商户私钥**对待签名串做 SHA256withRSA（PKCS#1 v1.5），结果为标准 Base64。请求必须带 `timestamp`（Unix 秒），与服务器时间相差不得超过 300 秒；V2 接口用 MD5 签名时同样必须带 `timestamp`。V2 写接口（下单、关单、退款、代付提交）防重放：同一签名在时间窗内只执行一次，再次到达时原样返回第一次的响应（响应头 `X-GoePay-Replayed: 1`；第一次仍在处理中时返回 `code=-1`「请求正在处理中，请稍后重试」）。
 
     平台在 V2 成功响应与 V2 通知里用**平台私钥**按同样的规则签名，商户用平台公钥验签。响应验签时只取顶层的字符串与数字字段
     （数字取 JSON 里的原文），`null`、数组、对象、布尔不参与签名。
@@ -45,7 +45,7 @@ info:
     | `0` | V2 成功；`/api.php?act=refund` 成功 |
     | `-1` | 业务失败：参数不合法、订单不存在、余额不足、商户不存在或已封禁、按商户限速等 |
     | `-2` | 上游支付通道返回失败；`/api.php?act=refund` 时商户未开启退款接口 |
-    | `-3` | 签名或凭据错误：签名不对、缺少签名、时间戳不正确、不支持的签名类型、商户公钥未登记、`/api.php` 密钥错误；V2 写接口（`/api/pay/create`、`/api/pay/close`、`/api/pay/refund`、`/api/transfer/submit`）在时间窗内重复使用同一签名（`msg` 为「签名已被使用（重复的请求），请更新 timestamp 后重新签名」） |
+    | `-3` | 签名或凭据错误：签名不对、缺少签名、时间戳不正确、不支持的签名类型、商户公钥未登记、`/api.php` 密钥错误；同一签名被用在另一个 V2 写接口上（`msg` 为「签名已被使用（重复的请求），请更新 timestamp 后重新签名」） |
     | `-4` | 没有传入任何参数（含用 GET 访问只收 POST 的接口）；`/api/*` 下不存在的路径（`msg` 为 `No Route`）；`/api.php` 的 `act=order` 没有订单号 |
     | `-5` | `/api.php` 的 `act` 缺失或不认识（`msg` 为 `No Act!`） |
 
@@ -53,7 +53,8 @@ info:
 
     ## 限速
 
-    * 按客户端 IP 超限：HTTP **429**，响应头 `Retry-After: 60`。JSON 接口返回 `{"code":-1,"msg":"请求过于频繁，请稍后再试"}`；页面跳转接口返回同样提示的 HTML 页。`/api.php` 有单独、更严格的 IP 限额。
+    * 同一来源（IPv4 地址 / IPv6 的 /64）每分钟验签失败的请求超过上限后，该来源本分钟内的请求返回 HTTP **429**，响应头带 `Retry-After`（秒）。JSON 接口返回 `{"code":-1,"msg":"请求过于频繁，请稍后再试"}`；页面跳转接口返回同样提示的 HTML 页。验签通过的请求不计入。`/api.php` 单独统计密钥错误。
+    * 验签前按来源的总量限速默认关闭，平台可在后台打开（超限同样返回 429）。
     * 按商户超限（在验签通过之后计数）：HTTP 200，`code = -1`，`msg` 同上。
     * 上限由平台在后台配置，0 表示不限。
 
@@ -311,7 +312,7 @@ paths:
         同一单号换了金额或订单返回 `code=-1`（「商户退款单号已存在，但退款金额与本次请求不一致」等）。
         用同一单号重试一笔已失败的退款返回 `code=-1`，需要换新的单号。
         上游仍在处理时也返回 `code=0`，`msg` 为「退款已受理，正在处理中……」，结果用 `/api/pay/refundquery` 查询。
-        不传 `out_refund_no` 时每次请求都是一笔新退款。
+        `out_refund_no` 必填（缺少返回 `code=-1`「商户退款单号(out_refund_no)不能为空」）。
       x-goepay-sign: { request: RSA, response: RSA }
       requestBody:
         required: true
@@ -435,7 +436,7 @@ paths:
       operationId: v2TransferSubmit
       summary: 发起代付
       description: |
-        先从商户余额扣除「金额 + 手续费」，失败时退回。`out_biz_no` 是幂等键，建议总是传。
+        先从商户余额扣除「金额 + 手续费」，失败时退回。`out_biz_no` 是幂等键，必填（缺少返回 `code=-1`「商户代付单号(out_biz_no)不能为空」）。
         成功受理时 `code=0`：`status=1` 已到账，`status=0` 处理中（**不是失败**，用 `/api/transfer/query` 跟进）；
         明确失败时返回 `code=-1`，`msg` 为「转账失败：原因」。
         需要平台开启代付并为商户开启代付接口，否则返回 `code=-1`。金额下限、上限与手续费由平台配置。
@@ -732,7 +733,7 @@ components:
         pid: { type: string, pattern: '^[0-9]+$', description: 商户 ID }
         timestamp: { $ref: '#/components/schemas/Timestamp' }
         sign: { type: string, description: 商户私钥的 SHA256withRSA 签名（Base64） }
-        sign_type: { type: string, enum: [RSA, MD5], default: RSA, description: 用 MD5 时 sign 为 MD5 签名、timestamp 可省略 }
+        sign_type: { type: string, enum: [RSA, MD5], default: RSA, description: 用 MD5 时 sign 为 MD5 签名（timestamp 同样必填） }
     V2Signed:
       type: object
       description: V2 成功响应的公共字段。平台私钥签名，覆盖顶层的字符串与数字字段
@@ -845,13 +846,13 @@ components:
       allOf:
         - $ref: '#/components/schemas/V2Auth'
         - type: object
-          required: [money]
+          required: [money, out_refund_no]
           description: trade_no 与 out_trade_no 二选一
           properties:
             trade_no: { type: string }
             out_trade_no: { type: string }
             money: { $ref: '#/components/schemas/MoneyIn' }
-            out_refund_no: { type: string, maxLength: 64, description: 商户退款单号（幂等键），强烈建议传 }
+            out_refund_no: { type: string, maxLength: 64, description: 商户退款单号（幂等键），必填 }
     V2RefundResult:
       allOf:
         - $ref: '#/components/schemas/V2Signed'
@@ -923,13 +924,13 @@ components:
       allOf:
         - $ref: '#/components/schemas/V2Auth'
         - type: object
-          required: [type, account, money]
+          required: [type, account, money, out_biz_no]
           properties:
             type: { $ref: '#/components/schemas/TransferType' }
             account: { type: string, description: 收款账号（支付宝账号、openid、银行卡号等） }
             name: { type: string, description: 收款人姓名（部分方式必填） }
             money: { $ref: '#/components/schemas/MoneyIn' }
-            out_biz_no: { $ref: '#/components/schemas/OutTradeNo', description: 商户转账单号（幂等键） }
+            out_biz_no: { $ref: '#/components/schemas/OutTradeNo', description: 商户转账单号（幂等键），必填 }
             remark: { type: string, maxLength: 32, description: 转账备注，最多 32 个字 }
     V2TransferQueryRequest:
       description: biz_no 与 out_biz_no 二选一
