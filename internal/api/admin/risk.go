@@ -117,7 +117,7 @@ var riskKinds = []enumItem{
 	{Value: model.RiskKeyword, Label: "违禁词"}, {Value: model.RiskBlacklist, Label: "黑名单"},
 	{Value: model.RiskDomain, Label: "域名未授权"}, {Value: model.RiskRateLimit, Label: "频率限制"},
 	{Value: model.RiskNotifyFail, Label: "通知失败"}, {Value: model.RiskAmountMismatch, Label: "金额不符"},
-	{Value: model.RiskClosedPaid, Label: "关闭后到账"},
+	{Value: model.RiskClosedPaid, Label: "关闭后到账"}, {Value: model.RiskRefundManual, Label: "退款待人工"},
 }
 
 var riskKindNames = func() map[string]string {

@@ -97,6 +97,7 @@ func Mount(r chi.Router, a *app.App) {
 			r.Use(perm(model.PermOrderRefund), h.limit("refund", 60, time.Minute))
 			r.Post("/orders/{trade_no}/refund", h.orderRefund)
 			r.Post("/refunds/{refund_no}/sync", h.refundSync)
+			r.Post("/refunds/{refund_no}/resolve", h.refundResolve)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(perm(model.PermOrderOperate), h.limit("order-op", 120, time.Minute))

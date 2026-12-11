@@ -27,6 +27,7 @@ const (
 	actOrderClose    = "order.close"
 	actOrderChannel  = "order.channel"
 	actRefundSync    = "refund.sync"
+	actRefundResolve = "refund.resolve"
 	actNotifyBatch   = "notify.resend_failed"
 )
 
@@ -262,6 +263,9 @@ func (h *handler) writeOrderDetail(w http.ResponseWriter, r *http.Request, o *mo
 				detail += "：" + rd.ErrMsg
 			}
 			tl = append(tl, timelineEvent{At: *rd.FinishedAt, Kind: "refund", Title: model.RefundStatusName(rd.Status), Detail: detail})
+		} else if rd.Status == model.RefundAbnormal {
+			// 异常待人工没有结束时间：挂在发起时间上提示
+			tl = append(tl, timelineEvent{At: rd.CreatedAt, Kind: "refund", Title: model.RefundStatusName(rd.Status), Detail: rd.Amount.String() + " 元：" + rd.ErrMsg})
 		}
 	}
 	if notify != nil && notify.LastAt != nil {
@@ -511,7 +515,8 @@ func (h *handler) writeRefund(w http.ResponseWriter, r *http.Request, rd *model.
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.OK(w, map[string]any{"refund": toRefundItem(rd, rf), "order": order, "can_sync": rd.Status == model.RefundProcessing})
+	httpx.OK(w, map[string]any{"refund": toRefundItem(rd, rf), "order": order,
+		"can_sync": rd.Status == model.RefundProcessing, "can_resolve": rd.Status == model.RefundAbnormal})
 }
 
 // GET /refunds/{refund_no}
@@ -540,6 +545,47 @@ func (h *handler) refundSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.audit(r, actRefundSync, no, map[string]any{"status": rd.Status})
+	h.writeRefund(w, r, rd)
+}
+
+// POST /refunds/{refund_no}/resolve {result: success|fail, note}
+// 人工处理「异常待人工」的退款（到上游核实之后）：success 标记成功；fail 确认失败并补偿（退回商户扣款、回滚已退金额）。
+func (h *handler) refundResolve(w http.ResponseWriter, r *http.Request) {
+	no, err := pathNo(r, "refund_no")
+	if err != nil {
+		httpx.Fail(w, r, notFound(err, "退款单不存在"))
+		return
+	}
+	var in struct {
+		Result string `json:"result"`
+		Note   string `json:"note"`
+	}
+	if err := httpx.BindJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	var v httpx.Validator
+	v.Check(in.Result == "success" || in.Result == "fail", "处理结果只能是 success 或 fail").
+		Required("处理说明", in.Note).MaxLen("处理说明", in.Note, 200)
+	if err := v.Err(); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	before, err := store.RefundGet(r.Context(), h.a.Pool, no)
+	if err != nil {
+		httpx.Fail(w, r, notFound(err, "退款单不存在"))
+		return
+	}
+	rd, err := h.a.Trade.RefundResolve(r.Context(), no, in.Result == "success", in.Note+"（操作人："+me(r).Name+"）")
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	h.audit(r, actRefundResolve, no, map[string]any{
+		"result": in.Result, "note": in.Note, "trade_no": rd.TradeNo, "amount": rd.Amount.String(),
+		"deduct_amount": rd.DeductAmount.String(), "from": before.Status, "status": rd.Status, "reason": before.ErrMsg,
+	})
 	h.writeRefund(w, r, rd)
 }
 

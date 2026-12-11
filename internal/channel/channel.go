@@ -310,6 +310,9 @@ const (
 	StatusProcessing RefundStatus = 0
 	StatusSuccess    RefundStatus = 1
 	StatusFailed     RefundStatus = 2
+	// StatusAbnormal 仅用于退款：上游已从商户号扣款，但没有退到买家（如微信 V3 ABNORMAL、V2 CHANGE，
+	// 通常是买家账户 / 银行卡异常），需要在上游商户平台人工处理。平台不补偿、保留扣款，转人工确认。
+	StatusAbnormal RefundStatus = 3
 )
 
 type RefundRequest struct {
@@ -324,9 +327,14 @@ type RefundResult struct {
 	Status      RefundStatus
 	APIRefundNo string
 	Msg         string
+	// NotFound 仅用于 RefundQuery：上游查不到这笔退款（Status 同时为 StatusFailed）。
+	// 「查不到」可能是请求根本没到上游，也可能是上游还没落库（刚发起的退款常见），与上游明确返回的
+	// 「退款失败 / 已关闭」不同：交易核心对创建不久的退款把它当作处理中，过了保护期才按失败补偿。
+	NotFound bool
 }
 
-// Refunder 可选：原路退款。实现必须以 RefundNo 幂等。
+// Refunder 可选：原路退款。实现应以 RefundNo 幂等；做不到时（上游协议没有退款单号）不要实现
+// RefundIdempotent，交易核心就不会自动重发。
 type Refunder interface {
 	Refund(ctx context.Context, req *RefundRequest) (*RefundResult, error)
 }
@@ -334,6 +342,13 @@ type Refunder interface {
 // RefundQuerier 可选：查询处理中的退款。
 type RefundQuerier interface {
 	RefundQuery(ctx context.Context, req *RefundRequest) (*RefundResult, error)
+}
+
+// RefundIdempotent 可选：插件没有 RefundQuerier 时，声明「用同一 RefundNo 重发 Refund 不会重复退款」。
+// 只有返回 true 的插件，处理中的退款才会被自动用原单号重发以取得结果；否则结果未知的退款转为
+// 「异常待人工」，由管理员到上游核实。重发得到的「失败」也不作为终态（可能是首次请求已经退过），同样转人工。
+type RefundIdempotent interface {
+	RefundIdempotent() bool
 }
 
 type TransferRequest struct {

@@ -28,13 +28,23 @@ const (
 // 单次对账每类问题最多列出的条数。
 const maxProblems = 50
 
+// ReconcileSettle 是增量对账的稳定期：只逐条核对创建早于「现在 − ReconcileSettle」的凭证与流水，
+// 水位也只推进到那里（见 store.LedgerSafeMark）。
+//
+// 凭证 / 流水的 id 在事务里取号、提交时才可见，取号顺序与提交顺序不一致：对账快照里看到 id=101 时，
+// id=100 所在的事务可能还没提交；若水位推进到 101，id=100 就永远不会被逐条核对。
+// 行的 created_at 是在写入它的事务里取的时间，若写账事务不超过 T（假定 5 分钟，语句超时远小于它），
+// 则 created_at 早于「现在 − 2T」的行的取号时间早于「现在 − T」，比它 id 小的行所在的事务都已结束。
+// 因此取 2T = 10 分钟。最近 10 分钟的数据由下一次对账核对；全局借贷与科目余额的核对不受影响。
+const ReconcileSettle = 10 * time.Minute
+
 // Reconcile 执行一次对账并记录结果（ledger_verify 任务与后台「立即对账」共用）：
 //
 //  1. 全部分录借方合计 = 贷方合计；
-//  2. 上次对账之后的每张凭证借贷平衡、至少两行、金额与分录一致，分录引用的科目存在；
+//  2. 上次对账之后（到稳定期 ReconcileSettle 之前）的每张凭证借贷平衡、至少两行、金额与分录一致，分录引用的科目存在；
 //  3. 每个商户 M:{id}:AVAIL = merchants.balance，M:{id}:DEPOSIT = 保证金余额，M:{id}:FROZEN = 冻结订单款；
 //     结算 / 代付在途与业务单据一致；分账待付与分账单预扣不一致时只提示（人工重新分账的款项会造成差额）；
-//  4. 上次对账之后的余额流水首尾衔接，有新流水的商户最后一条的变更后余额 = 当前余额（即 Verify 的增量版）；
+//  4. 上次对账之后（到稳定期之前）的余额流水首尾衔接，有新流水的商户最后一条的变更后余额 = 当前余额（即 Verify 的增量版）；
 //  5. 最近 3 个已日结的业务日，日结发生额 = 分录重算；
 //  6. 待查明款项（SUS:UNMAPPED）余额为 0。
 //
@@ -66,20 +76,25 @@ func (s *Service) Reconcile(ctx context.Context, trigger, operator string) (*mod
 			add(model.LedgerProblem{Kind: ProblemGlobal, Msg: fmt.Sprintf("全部分录借方合计 %s 元，贷方合计 %s 元，不相等", dr, cr)})
 		}
 
-		// 2. 新凭证逐张核对
-		n, maxEntry, err := store.LedgerEntryRange(ctx, tx, afterEntry)
+		// 2. 新凭证逐张核对（只到稳定期之前，见 ReconcileSettle）
+		settled := s.d.Now().Add(-ReconcileSettle)
+		maxEntry, err := store.LedgerSafeMark(ctx, tx, "journal_entries", settled, afterEntry)
+		if err != nil {
+			return err
+		}
+		n, err := store.LedgerEntryRange(ctx, tx, afterEntry, maxEntry)
 		if err != nil {
 			return err
 		}
 		c.Entries, c.LastEntryID = n, maxEntry
-		bad, err := store.LedgerBadEntries(ctx, tx, afterEntry, maxProblems)
+		bad, err := store.LedgerBadEntries(ctx, tx, afterEntry, maxEntry, maxProblems)
 		if err != nil {
 			return err
 		}
 		for _, id := range bad {
 			add(model.LedgerProblem{Kind: ProblemEntry, EntryID: id, Msg: fmt.Sprintf("凭证 %d 借贷不平衡或分录不足两行", id)})
 		}
-		orphans, err := store.LedgerOrphanLines(ctx, tx, afterEntry, maxProblems)
+		orphans, err := store.LedgerOrphanLines(ctx, tx, afterEntry, maxEntry, maxProblems)
 		if err != nil {
 			return err
 		}
@@ -109,7 +124,11 @@ func (s *Service) Reconcile(ctx context.Context, trigger, operator string) (*mod
 		}
 
 		// 4. 余额流水衔接（增量）
-		gaps, maxRecord, err := store.BalanceRecordGaps(ctx, tx, afterRecord, maxProblems)
+		maxRecord, err := store.LedgerSafeMark(ctx, tx, "balance_records", settled, afterRecord)
+		if err != nil {
+			return err
+		}
+		gaps, err := store.BalanceRecordGaps(ctx, tx, afterRecord, maxRecord, maxProblems)
 		if err != nil {
 			return err
 		}

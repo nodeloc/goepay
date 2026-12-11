@@ -141,7 +141,7 @@ func TestRefund(t *testing.T) {
 		{name: "受理→处理中", status: 200, body: ok("PROCESSING"), wantStatus: channel.StatusProcessing},
 		{name: "直接成功", status: 200, body: ok("SUCCESS"), wantStatus: channel.StatusSuccess},
 		{name: "已关闭→失败", status: 200, body: ok("CLOSED"), wantStatus: channel.StatusFailed, wantMsg: "退款已关闭"},
-		{name: "异常→失败", status: 200, body: ok("ABNORMAL"), wantStatus: channel.StatusFailed, wantMsg: "退款异常"},
+		{name: "异常→异常待人工", status: 200, body: ok("ABNORMAL"), wantStatus: channel.StatusAbnormal, wantMsg: "退款异常"},
 		{name: "余额不足→失败", status: 403, body: errBody("NOT_ENOUGH", "余额不足"), wantStatus: channel.StatusFailed, wantMsg: "[NOT_ENOUGH]余额不足"},
 		{name: "参数错误→失败", status: 400, body: errBody("PARAM_ERROR", "参数错误"), wantStatus: channel.StatusFailed, wantMsg: "[PARAM_ERROR]参数错误"},
 		{name: "系统错误→未知", status: 500, body: errBody("SYSTEM_ERROR", "系统超时"), unknown: true},
@@ -234,7 +234,7 @@ func TestRefundQuery(t *testing.T) {
 		{"成功", 200, ok("SUCCESS"), channel.StatusSuccess, false},
 		{"处理中", 200, ok("PROCESSING"), channel.StatusProcessing, false},
 		{"已关闭", 200, ok("CLOSED"), channel.StatusFailed, false},
-		{"异常", 200, ok("ABNORMAL"), channel.StatusFailed, false},
+		{"异常→异常待人工", 200, ok("ABNORMAL"), channel.StatusAbnormal, false},
 		{"退款单不存在", 404, errBody("RESOURCE_NOT_EXISTS", "退款单不存在"), channel.StatusFailed, false},
 		{"未知状态", 200, ok("WHAT"), 0, true},
 		{"返回了别的退款单", 200, map[string]any{"refund_id": "id9", "out_refund_no": "R-other", "status": "SUCCESS"}, 0, true},
@@ -253,6 +253,9 @@ func TestRefundQuery(t *testing.T) {
 			}
 			if err != nil || res.Status != tc.want {
 				t.Fatalf("res = %+v err = %v", res, err)
+			}
+			if res.NotFound != (tc.status == 404) {
+				t.Errorf("NotFound = %v", res.NotFound)
 			}
 			if tc.status == 200 && res.APIRefundNo != "id1" {
 				t.Errorf("APIRefundNo = %s", res.APIRefundNo)

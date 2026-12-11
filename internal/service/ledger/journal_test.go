@@ -299,13 +299,18 @@ func TestJournalRollupAndTrial(t *testing.T) {
 
 // 对账：一致时通过；有人绕过账本改了余额时报出问题并告警。
 func TestJournalReconcile(t *testing.T) {
-	l, pool, ctx := setup(t)
+	pool := testutil.NewDB(t)
+	ctx := testutil.Ctx(t)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	l := ledger.New(ledger.Deps{Pool: pool, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 	var alerts atomic.Int32
 	l.SetAlert(func(context.Context, *model.LedgerCheck) { alerts.Add(1) })
 	m := testutil.NewMerchant(t, pool)
 	if _, err := l.ChangeAuto(ctx, ledger.ChangeInput{MerchantID: m.ID, Direction: model.DirIncome, Amount: 1000, BizType: model.BalAdjust}); err != nil {
 		t.Fatal(err)
 	}
+	clock.Add(int64(ledger.ReconcileSettle + time.Minute)) // 过了稳定期才逐条核对、推进水位
 	c, err := l.Reconcile(ctx, "job", "")
 	if err != nil || !c.OK || c.TotalDebit != c.TotalCredit || c.TotalDebit < 1000 || c.LastEntryID == 0 || c.LastRecordID == 0 {
 		t.Fatalf("对账应通过：%+v %v", c, err)
@@ -336,6 +341,63 @@ func TestJournalReconcile(t *testing.T) {
 	}
 	if list, total, err := l.Checks(ctx, store.Page{Page: 1, Size: 10}); err != nil || total != 2 || len(list) != 2 || list[0].ID != c.ID {
 		t.Fatalf("对账记录：%+v %v", list, err)
+	}
+}
+
+// 增量对账水位：取号早、提交晚的凭证 / 流水（低 id 晚提交）不能被水位越过。
+// 修复前水位推进到快照里的最大 id，晚提交的低 id 永远不会被逐条核对。
+func TestJournalReconcileLateCommit(t *testing.T) {
+	pool := testutil.NewDB(t)
+	ctx := testutil.Ctx(t)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	l := ledger.New(ledger.Deps{Pool: pool, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	m1, m2 := testutil.NewMerchant(t, pool), testutil.NewMerchant(t, pool)
+
+	// 先过一轮对账，让水位落在现有数据之后
+	clock.Add(int64(ledger.ReconcileSettle + time.Minute))
+	c0, err := l.Reconcile(ctx, "job", "")
+	if err != nil || !c0.OK {
+		t.Fatalf("初始对账：%+v %v", c0, err)
+	}
+
+	// 事务 1 先取号（低 id）但迟迟不提交；其间另一笔（高 id）先提交
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	low, err := l.Change(ctx, tx, ledger.ChangeInput{MerchantID: m1.ID, Direction: model.DirIncome, Amount: 100, BizType: model.BalAdjust})
+	if err != nil {
+		t.Fatal(err)
+	}
+	high, err := l.ChangeAuto(ctx, ledger.ChangeInput{MerchantID: m2.ID, Direction: model.DirIncome, Amount: 200, BizType: model.BalAdjust})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *low.EntryID >= *high.EntryID || low.ID >= high.ID {
+		t.Fatalf("取号顺序不符：low=%+v high=%+v", low, high)
+	}
+	// 事务 1 未提交时对账：水位不能越过低 id
+	clock.Add(int64(time.Minute))
+	c1, err := l.Reconcile(ctx, "job", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1.LastEntryID >= *low.EntryID || c1.LastRecordID >= low.ID {
+		t.Fatalf("水位越过了未提交的低 id：entry %d/%d record %d/%d", c1.LastEntryID, *low.EntryID, c1.LastRecordID, low.ID)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// 过了稳定期再对账：两张凭证都被逐条核对
+	clock.Add(int64(ledger.ReconcileSettle + time.Minute))
+	c2, err := l.Reconcile(ctx, "job", "")
+	if err != nil || !c2.OK {
+		t.Fatalf("对账：%+v %v", c2, err)
+	}
+	if c1.Entries+c2.Entries != 2 || c2.LastEntryID != *high.EntryID || c2.LastRecordID != high.ID {
+		t.Fatalf("低 id 凭证应被核对：c1=%d c2=%d last=%d/%d", c1.Entries, c2.Entries, c2.LastEntryID, c2.LastRecordID)
 	}
 }
 

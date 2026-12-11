@@ -47,8 +47,8 @@ func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*chann
 
 // RefundQuery 查询退款（refundquery，按 out_refund_no）。
 //
-// 上游返回「退款单不存在」时判为失败：退款申请是同步受理的，查不到即未受理。
-// 调用方应在发起退款一段时间后再查询，避免与尚在途中的申请竞争。
+// 上游返回「退款单不存在」时判为失败并标记 NotFound：退款申请是同步受理的，查不到通常即未受理，
+// 但刚发起的退款可能还没落库，交易核心在保护期内把它当作处理中（见 channel.RefundResult.NotFound）。
 func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*channel.RefundResult, error) {
 	if req == nil || req.RefundNo == "" {
 		return nil, channel.NewError("", "退款请求不完整")
@@ -63,7 +63,7 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Code == "REFUNDNOTEXIST" {
-			return &channel.RefundResult{Status: channel.StatusFailed, Msg: ae.Error()}, nil
+			return &channel.RefundResult{Status: channel.StatusFailed, Msg: ae.Error(), NotFound: true}, nil
 		}
 		return nil, err
 	}
@@ -90,7 +90,8 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 		case "REFUNDCLOSE":
 			res.Status, res.Msg = channel.StatusFailed, "退款已关闭"
 		case "CHANGE":
-			res.Status, res.Msg = channel.StatusFailed, "退款异常：退款到银行卡失败，需在微信商户平台手动处理"
+			// 资金已从商户号扣出，只是没能退到买家银行卡：不能当作失败补偿，转人工在商户平台处理
+			res.Status, res.Msg = channel.StatusAbnormal, "退款异常：退款到银行卡失败，需在微信商户平台手动处理"
 		default:
 			return nil, &chutil.NetError{Err: errors.New("微信支付返回了未知的退款状态")}
 		}

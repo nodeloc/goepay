@@ -21,7 +21,7 @@ export const STATUS = {
   /** orders.biz_type */
   orderBiz: { 0: s('API 订单', 'neutral'), 2: s('余额充值', 'info'), 3: s('收款码', 'info'), 9: s('测试支付', 'neutral') },
   /** refunds.status */
-  refund: { 0: s('处理中', 'info'), 1: s('退款成功', 'success'), 2: s('退款失败', 'danger') },
+  refund: { 0: s('处理中', 'info'), 1: s('退款成功', 'success'), 2: s('退款失败', 'danger'), 3: s('异常待人工', 'warning') },
   /** refunds.source */
   refundSource: { 0: s('API', 'neutral'), 1: s('商户后台', 'neutral'), 2: s('管理后台', 'neutral'), 3: s('系统', 'neutral') },
   /** notify_tasks.status */

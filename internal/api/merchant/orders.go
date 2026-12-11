@@ -306,6 +306,14 @@ func (h *handler) refundList(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if f.Status != nil {
+		switch *f.Status {
+		case model.RefundProcessing: // 对商户而言「处理中」包含平台内部的异常待人工
+			f.Status, f.Statuses = nil, []int16{model.RefundProcessing, model.RefundAbnormal}
+		case model.RefundAbnormal:
+			f.Statuses = []int16{-1} // 该状态不对商户公开
+		}
+	}
 	tr, err := queryTimeRange(r, "created_from", "created_to")
 	if err != nil {
 		httpx.Fail(w, r, err)

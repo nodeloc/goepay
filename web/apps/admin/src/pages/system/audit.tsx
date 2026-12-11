@@ -20,6 +20,7 @@ export const ACTION_TEXT: Record<string, string> = {
   'order.channel': '更换订单通道',
   'order.export': '导出订单',
   'refund.sync': '查询退款',
+  'refund.resolve': '人工处理退款',
   'notify.resend_failed': '批量重发通知',
   'merchant.create': '新增商户',
   'merchant.update': '编辑商户',

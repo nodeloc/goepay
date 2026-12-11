@@ -55,7 +55,8 @@ func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*chann
 // RefundQuery 查询退款（alipay.trade.fastpay.refund.query）。
 //
 // 官方约定：返回 refund_status=REFUND_SUCCESS 表示退款成功；未返回该字段表示
-// 「退款请求未收到或退款失败」。注意退款发起后 10 秒内查询可能查不到，调用方应延后再查。
+// 「退款请求未收到或退款失败」，两者无法区分，返回失败并标记 NotFound。注意退款发起后 10 秒内查询可能查不到，
+// 交易核心在保护期内把 NotFound 当作处理中（见 channel.RefundResult.NotFound）。
 func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*channel.RefundResult, error) {
 	if req == nil || req.Order == nil || req.RefundNo == "" {
 		return nil, channel.NewError("", "退款请求不完整")
@@ -70,12 +71,12 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.SubCode == "ACQ.TRADE_NOT_EXIST" {
-			return &channel.RefundResult{Status: channel.StatusFailed, Msg: ae.Error()}, nil
+			return &channel.RefundResult{Status: channel.StatusFailed, Msg: ae.Error(), NotFound: true}, nil
 		}
 		return nil, err
 	}
 	if resp.str("refund_status") == "REFUND_SUCCESS" {
 		return &channel.RefundResult{Status: channel.StatusSuccess, APIRefundNo: resp.str("trade_no")}, nil
 	}
-	return &channel.RefundResult{Status: channel.StatusFailed, Msg: "支付宝未查询到该笔退款（退款请求未收到或退款失败）"}, nil
+	return &channel.RefundResult{Status: channel.StatusFailed, Msg: "支付宝未查询到该笔退款（退款请求未收到或退款失败）", NotFound: true}, nil
 }

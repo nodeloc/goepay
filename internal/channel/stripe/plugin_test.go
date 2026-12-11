@@ -1065,6 +1065,9 @@ func TestRefundQuery(t *testing.T) {
 			if err != nil || res.Status != tc.want || res.APIRefundNo != tc.wantNo {
 				t.Fatalf("res = %+v err = %v", res, err)
 			}
+			if res.NotFound != (tc.want == channel.StatusFailed && tc.wantNo == "") {
+				t.Errorf("NotFound = %v", res.NotFound)
+			}
 			if c := f.last(); c.Query.Get("payment_intent") != "pi_test_9" || c.Query.Get("limit") != "100" || c.IdemKey != "" {
 				t.Errorf("call = %+v", c)
 			}

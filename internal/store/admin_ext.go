@@ -161,6 +161,9 @@ func RefundSum(ctx context.Context, q db.Querier, f RefundFilter) (*RefundSums, 
 	if f.Status != nil {
 		w.add("status = ?", *f.Status)
 	}
+	if len(f.Statuses) > 0 {
+		w.add("status = ANY(?)", f.Statuses)
+	}
 	if f.Source != nil {
 		w.add("source = ?", *f.Source)
 	}
@@ -356,7 +359,7 @@ type PendingCounts struct {
 	Merchants   int64 `db:"merchants" json:"merchants"`     // 待审核商户
 	Settlements int64 `db:"settlements" json:"settlements"` // 待结算
 	Transfers   int64 `db:"transfers" json:"transfers"`     // 处理中的代付
-	Refunds     int64 `db:"refunds" json:"refunds"`         // 处理中的退款
+	Refunds     int64 `db:"refunds" json:"refunds"`         // 处理中与异常待人工的退款
 	Domains     int64 `db:"domains" json:"domains"`         // 待审核域名
 }
 
@@ -367,7 +370,7 @@ func PendingCountsGet(ctx context.Context, q db.Querier) (*PendingCounts, error)
 		       (SELECT count(*) FROM merchants WHERE status = 2) AS merchants,
 		       (SELECT count(*) FROM settlements WHERE status = 0) AS settlements,
 		       (SELECT count(*) FROM transfers WHERE status = 0) AS transfers,
-		       (SELECT count(*) FROM refunds WHERE status = 0) AS refunds,
+		       (SELECT count(*) FROM refunds WHERE status IN (0, 3)) AS refunds,
 		       (SELECT count(*) FROM merchant_domains WHERE status = 0) AS domains`)
 }
 

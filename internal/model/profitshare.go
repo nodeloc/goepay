@@ -212,6 +212,8 @@ type PSReturn struct {
 	AlarmedAt   *time.Time   `db:"alarmed_at" json:"alarmed_at"`
 	CreatedAt   time.Time    `db:"created_at" json:"created_at"`
 	FinishedAt  *time.Time   `db:"finished_at" json:"finished_at"`
+	// RefundNo（追加字段，迁移 0010）：退款联动回退所属的退款单号；'' 尚未归属，'-' 退款未生成已补偿。
+	RefundNo string `db:"refund_no" json:"refund_no"`
 }
 
 // ---------------------------------------------------------------- 流水 / 风控 / 权限 / 错误

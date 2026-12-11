@@ -26,6 +26,10 @@ func status(s string) channel.RefundStatus {
 		return channel.StatusFailed
 	case "processing", "pending":
 		return channel.StatusProcessing
+	case "abnormal":
+		return channel.StatusAbnormal
+	case "notfound":
+		return channel.StatusFailed
 	}
 	return channel.StatusSuccess
 }

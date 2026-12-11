@@ -8,7 +8,7 @@ import { P } from '../../lib/perms';
 import { useGet } from '../../lib/query';
 import type { RefundDetail as Detail } from '../../lib/types';
 import { OrderStatus } from '../orders/actions';
-import { useRefundSync } from './sync';
+import { useRefundResolve, useRefundSync } from './sync';
 
 const T = {
   title: '退款详情',
@@ -22,6 +22,11 @@ const T = {
   sDone: '退款成功',
   sFail: '退款失败',
   sPending: '上游处理中',
+  sAbnormal: '异常待人工',
+  markSuccess: '标记成功',
+  markFail: '确认失败',
+  abnormalTitle: '退款异常，需人工处理',
+  abnormalTip: '上游返回退款异常（如买家账户异常、需线下退款），或该通道无法查询退款结果、重发不安全。系统不会自动补偿或重发，商户侧显示为处理中。请到上游商户平台核对后「标记成功」或「确认失败」（确认失败会退回商户余额）。',
   info: '退款信息',
   refundNo: '退款单号',
   outRefundNo: '商户退款单号',
@@ -58,12 +63,13 @@ export default function RefundDetail() {
 function View({ d }: { d: Detail }) {
   const { can } = useSession();
   const sync = useRefundSync();
+  const resolve = useRefundResolve();
   const r = d.refund;
   const o = d.order;
   const steps: StepItem[] = [
     { key: 'created', name: T.sCreated, meta: formatTime(r.created_at), state: 'done' },
-    r.status === 0
-      ? { key: 'result', name: T.sPending, state: 'current' }
+    r.status === 0 || r.status === 3
+      ? { key: 'result', name: r.status === 3 ? T.sAbnormal : T.sPending, state: 'current' }
       : { key: 'result', name: r.status === 1 ? T.sDone : T.sFail, meta: formatTime(r.finished_at), state: r.status === 1 ? 'done' : 'fail' },
   ];
   return (
@@ -85,10 +91,26 @@ function View({ d }: { d: Detail }) {
                 {T.sync}
               </Button>
             )}
+            {d.can_resolve && can(P.orderRefund) && (
+              <>
+                <Button icon="check-circle" onClick={() => void resolve(r.refund_no, 'success')}>
+                  {T.markSuccess}
+                </Button>
+                <Button icon="x-circle" variant="danger" onClick={() => void resolve(r.refund_no, 'fail')}>
+                  {T.markFail}
+                </Button>
+              </>
+            )}
           </>
         }
       />
       {r.status === 0 && <Alert tone="info">{T.pendingTip}</Alert>}
+      {r.status === 3 && (
+        <Alert tone="warning" title={T.abnormalTitle}>
+          {T.abnormalTip}
+          {r.err_msg ? `（上游：${r.err_msg}）` : ''}
+        </Alert>
+      )}
       {r.status === 2 && r.err_msg && (
         <Alert tone="danger" title={T.err}>
           {r.err_msg}
