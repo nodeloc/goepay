@@ -527,23 +527,26 @@ func TestResetPassword(t *testing.T) {
 		t.Fatalf("未注册的邮箱不应收到邮件")
 	}
 	code := e.mail.LastCode(*m.Email)
-	if len(code) != 6 {
-		t.Fatalf("应向已注册邮箱发送验证码")
+	if len(code) != 8 {
+		t.Fatalf("应向已注册邮箱发送 8 位验证码：%q", code)
 	}
 
 	reset := func(email, code, pw string) *resp {
 		return c.post("/auth/reset-password", map[string]any{"email": email, "email_code": code, "password": pw})
 	}
 	// 未注册邮箱与验证码错误返回同样的错误
-	g := reset("ghost@example.com", "123456", newPassword).fail(http.StatusUnprocessableEntity, account.CodeBadCode)
-	wrong := fmt.Sprintf("%06d", (mustAtoi(t, code)+1)%1000000)
+	g := reset("ghost@example.com", "12345678", newPassword).fail(http.StatusUnprocessableEntity, account.CodeBadCode)
+	wrong := fmt.Sprintf("%08d", (mustAtoi(t, code)+1)%100000000)
 	w := reset(*m.Email, wrong, newPassword).fail(http.StatusUnprocessableEntity, account.CodeBadCode)
 	if g.Msg != w.Msg {
 		t.Fatalf("错误提示应一致：%q / %q", g.Msg, w.Msg)
 	}
 	reset(*m.Email, code, "short").fail(http.StatusBadRequest, 0)
 	// 注册场景的验证码不能用于找回密码（场景绑定），这里直接验证正确流程
-	reset(*m.Email, code, newPassword).ok()
+	// 成功的响应列出重设密码后仍然有效的其它登录方式（这里没有）
+	if rr := reset(*m.Email, code, newPassword).ok(); len(rr.list("bindings")) != 0 || rr.boolean("key_login") || rr.boolean("reclaimed") {
+		t.Fatalf("重置密码的响应不正确：%s", rr.Raw)
+	}
 	reset(*m.Email, code, newPassword).fail(http.StatusUnprocessableEntity, account.CodeBadCode)
 
 	// 旧会话全部失效；旧密码不可用，新密码可用

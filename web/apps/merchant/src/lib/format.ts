@@ -8,6 +8,8 @@ export const CODE = {
   badPassword: 1101,
   noPassword: 1102,
   badEmailCode: 1103,
+  /** 登录邮箱尚未验证归属：不能绑定其它登录方式 / 开启密钥登录（到「安全设置」验证邮箱） */
+  emailUnverified: 1104,
   /** 14：快捷登录 state 失效 / 绑定票据失效 / 该方式未开放 */
   oauthState: 1201,
   bindTicket: 1202,

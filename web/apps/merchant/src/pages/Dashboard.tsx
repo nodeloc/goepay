@@ -40,7 +40,7 @@ import type { Announcement, Order, Overview } from '../types';
 
 const T = {
   banned: '账号已被停用，暂时无法收款与结算。如有疑问请联系平台。',
-  review: '账号正在等待平台审核，审核通过后才能收款、退款与发起测试支付。',
+  review: '账号正在等待平台审核。审核期间可以查看概览、完善账户资料与安全设置、提交实名认证；收款、结算、API 接入等其它功能在审核通过后开放。',
   balance: '账户余额',
   settle: '申请结算',
   records: '资金明细',

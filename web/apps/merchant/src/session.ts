@@ -11,6 +11,8 @@ export interface MerchantSession extends SessionData {
     /** 展示名：邮箱 > 手机号 > 商户号 */
     name: string;
     email: string | null;
+    /** 邮箱从未验证过归属（注册时没有邮箱验证码）：验证前不能绑定其它登录方式 / 开启密钥登录 */
+    email_unverified?: boolean;
     phone: string | null;
     /** 0 已封禁 1 正常 2 待审核 */
     status: number;

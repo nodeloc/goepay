@@ -122,13 +122,25 @@ func (h *handler) noticeReceivers(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"items": list})
 }
 
+// noticeReceiverReq 新增 / 修改接收地址的请求体：接收地址决定订单、结算等通知发往哪里（Webhook 可指向任意外部
+// 地址），属于敏感配置，与结算账号一样要二次验证登录密码——被盗用的会话不能悄悄加一个外发地址。
+type noticeReceiverReq struct {
+	notice.ReceiverInput
+	Password string `json:"password"`
+}
+
+// noticeReceiverCreate POST /notice/receivers：新增接收地址（二次验证登录密码）。
 func (h *handler) noticeReceiverCreate(w http.ResponseWriter, r *http.Request) {
-	var in notice.ReceiverInput
+	var in noticeReceiverReq
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	v, err := h.a.Notice.CreateReceiver(r.Context(), auth.MerchantID(r.Context()), in)
+	if err := h.a.Account.Reauth(r.Context(), auth.MerchantID(r.Context()), in.Password, httpx.ClientIP(r)); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	v, err := h.a.Notice.CreateReceiver(r.Context(), auth.MerchantID(r.Context()), in.ReceiverInput)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -137,18 +149,23 @@ func (h *handler) noticeReceiverCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, v)
 }
 
+// noticeReceiverUpdate PUT /notice/receivers/{id}：修改接收地址（二次验证登录密码；改名、启停也要，规则保持简单）。
 func (h *handler) noticeReceiverUpdate(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r, "id")
 	if id == 0 {
 		httpx.Fail(w, r, model.NotFound("接收地址不存在"))
 		return
 	}
-	var in notice.ReceiverInput
+	var in noticeReceiverReq
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	v, err := h.a.Notice.UpdateReceiver(r.Context(), auth.MerchantID(r.Context()), id, in)
+	if err := h.a.Account.Reauth(r.Context(), auth.MerchantID(r.Context()), in.Password, httpx.ClientIP(r)); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	v, err := h.a.Notice.UpdateReceiver(r.Context(), auth.MerchantID(r.Context()), id, in.ReceiverInput)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

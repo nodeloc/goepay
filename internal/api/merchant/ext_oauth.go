@@ -115,7 +115,9 @@ func (h *handler) oauthCallback(w http.ResponseWriter, r *http.Request) {
 			h.oauthPage(w, r, http.StatusBadRequest, "授权未完成", msg, nil)
 			return
 		}
-		v := url.Values{"error": {msg}}
+		// 只把固定的错误代号带给前端（文案由前端按代号查表）：地址栏里的内容任何人都能伪造，
+		// 前端不能把它当作提示原样显示出来
+		v := url.Values{"error": {oauthErrorCode(err)}}
 		if state != "" && len(state) <= 64 {
 			v.Set("state", state)
 		}
@@ -139,6 +141,25 @@ func (h *handler) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, oauthSPAPath+"?"+url.Values{"state": {res.State}}.Encode(), http.StatusFound)
+}
+
+// oauthErrorCode 把回调失败的原因归为几个固定代号（前端 OAuthCallback 页据此显示文案）。
+func oauthErrorCode(err error) string {
+	be, ok := model.AsBizError(err)
+	if !ok {
+		return "failed"
+	}
+	switch {
+	case be.Code == oauthlogin.CodeStateInvalid:
+		return "state"
+	case be.Code == oauthlogin.CodeDisabled:
+		return "closed"
+	case be.HTTPStatus == http.StatusBadGateway:
+		return "upstream"
+	case be.HTTPStatus == http.StatusNotFound:
+		return "provider"
+	}
+	return "failed"
 }
 
 // oauthConfirm POST /auth/oauth/{provider}/confirm：确认页表单提交（state、token、action=confirm|cancel），输出结果页。

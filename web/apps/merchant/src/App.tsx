@@ -3,7 +3,7 @@ import { Suspense, useMemo } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate, useRoutes } from 'react-router';
 import { useFeatureMenu } from './lib/features';
 import { useGet } from './lib/query';
-import { TRANSFER_KEY, menu } from './menu';
+import { PENDING_KEYS, TRANSFER_KEY, menu } from './menu';
 import { routes } from './routes';
 import { displayName, merchantRole, type MerchantSession } from './session';
 
@@ -42,19 +42,30 @@ function RequireAuth() {
   return <Shell />;
 }
 
-/** 按会话过滤菜单：没开通代付的商户不显示「代付转账」；平台未开放的扩展功能不显示（lib/features.ts）。 */
+/** 账号待审核（`merchant.status === 2`）：后端只放行概览、账户资料 / 安全与实名认证，其余接口一律 403。 */
+const isPending = (session: MerchantSession | null) => session?.merchant.status === 2;
+
+/**
+ * 按会话过滤菜单：没开通代付的商户不显示「代付转账」；平台未开放的扩展功能不显示（lib/features.ts）；
+ * 待审核的账号只显示审核期间能用的页面（menu.ts 的 PENDING_KEYS）。
+ */
 function useMenu(session: MerchantSession | null): MenuGroup[] {
   const transfer = session?.merchant.transfer_enabled ?? false;
-  const base = useMemo(() => (transfer ? menu : menu.map((g) => (g.items ? { ...g, items: g.items.filter((l) => l.key !== TRANSFER_KEY) } : g))), [transfer]);
-  return useFeatureMenu(base);
+  const pending = isPending(session);
+  const base = useMemo(() => {
+    const keep = (key: string) => (pending ? PENDING_KEYS.has(key) : transfer || key !== TRANSFER_KEY);
+    return menu.map((g) => (g.items ? { ...g, items: g.items.filter((l) => keep(l.key)) } : g)).filter((g) => (g.items ? g.items.length > 0 : keep(g.key)));
+  }, [transfer, pending]);
+  return useFeatureMenu(base, pending);
 }
 
 function Shell() {
   const { session, logout } = useSession<MerchantSession>();
   const navigate = useNavigate();
   const visibleMenu = useMenu(session);
-  // 侧栏徽标：待处理投诉数（列表接口附带的 pending），每 2 分钟刷新一次
-  const complaints = useGet<Paged<unknown> & { pending?: number }>('/complaints', { page: 1, page_size: 1, status: 0 }, { staleTime: 60_000, refetchInterval: 120_000 });
+  const underReview = isPending(session);
+  // 侧栏徽标：待处理投诉数（列表接口附带的 pending），每 2 分钟刷新一次（待审核的账号不能访问投诉接口，不查）
+  const complaints = useGet<Paged<unknown> & { pending?: number }>('/complaints', { page: 1, page_size: 1, status: 0 }, { staleTime: 60_000, refetchInterval: 120_000, enabled: !underReview });
   const pending = complaints.data?.pending ?? 0;
   const badges = useMemo(() => ({ complaints: pending }), [pending]);
 
@@ -68,7 +79,7 @@ function Shell() {
   };
 
   return (
-    <AppShell menu={visibleMenu} brandSub={T.brandSub} appTitle={T.appTitle} user={{ name: displayName(session), role: merchantRole(session) }} onLogout={onLogout} settingsTo="/account/profile" badges={badges} searchPlaceholder={T.search} onSearch={onSearch}>
+    <AppShell menu={visibleMenu} brandSub={T.brandSub} appTitle={T.appTitle} user={{ name: displayName(session), role: merchantRole(session) }} onLogout={onLogout} settingsTo="/account/profile" badges={badges} searchPlaceholder={underReview ? undefined : T.search} onSearch={underReview ? undefined : onSearch}>
       <Suspense fallback={<Loading page />}>
         <Outlet />
       </Suspense>

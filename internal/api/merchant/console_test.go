@@ -407,7 +407,7 @@ func TestSettleAccountAndApply(t *testing.T) {
 	if cfg.boolean("can_apply") || cfg.boolean("manual_open") {
 		t.Fatalf("结算关闭时 can_apply 应为 false：%s", cfg.Raw)
 	}
-	skipIfStub(t, c.post("/settle/apply", map[string]any{})).fail(http.StatusUnprocessableEntity, 0)
+	skipIfStub(t, c.post("/settle/apply", map[string]any{"password": testPassword})).fail(http.StatusUnprocessableEntity, 0)
 
 	e.conf(map[string]string{sysconf.KeySettleOpen: "2", sysconf.KeySettleMinAmount: "100.00", sysconf.KeySettleRateBP: "1.00"})
 	cfg = c.get("/settle/config?amount=200").ok()
@@ -417,10 +417,18 @@ func TestSettleAccountAndApply(t *testing.T) {
 	}
 	c.get("/settle/config?amount=abc").fail(http.StatusBadRequest, 0)
 
-	c.post("/settle/apply", map[string]any{"amount": "-5"}).fail(http.StatusBadRequest, 0)
-	c.post("/settle/apply", map[string]any{"amount": "50.00"}).fail(http.StatusUnprocessableEntity, 0)  // 低于门槛
-	c.post("/settle/apply", map[string]any{"amount": "999.00"}).fail(http.StatusUnprocessableEntity, 0) // 超过余额
-	ar := c.post("/settle/apply", map[string]any{"amount": "200.00"}).ok().noSecrets()
+	c.post("/settle/apply", map[string]any{"amount": "-5", "password": testPassword}).fail(http.StatusBadRequest, 0)
+	c.post("/settle/apply", map[string]any{"amount": "50.00", "password": testPassword}).fail(http.StatusUnprocessableEntity, 0)  // 低于门槛
+	c.post("/settle/apply", map[string]any{"amount": "999.00", "password": testPassword}).fail(http.StatusUnprocessableEntity, 0) // 超过余额
+	// 申请结算每分钟限 6 次，上面已经用掉一部分
+	e.mr.FastForward(61 * time.Second)
+	// 申请结算要二次验证登录密码：只有会话（没有密码 / 密码错误）不能把余额结算出去
+	c.post("/settle/apply", map[string]any{"amount": "200.00"}).fail(http.StatusBadRequest, 0)
+	c.post("/settle/apply", map[string]any{"amount": "200.00", "password": "wrong-password-1"}).fail(http.StatusUnprocessableEntity, account.CodeBadPassword)
+	if got := e.merchant(m.ID).Balance; got != 300_00 {
+		t.Fatalf("未通过二次验证不应扣减余额，实际 %s", got)
+	}
+	ar := c.post("/settle/apply", map[string]any{"amount": "200.00", "password": testPassword}).ok().noSecrets()
 	if ar.str("amount") != "200.00" || ar.str("fee") != "2.00" || ar.str("real_amount") != "198.00" ||
 		int16(ar.num("status")) != model.SettlePending || ar.str("account") != "6222000011112222" {
 		t.Fatalf("申请结算响应不正确：%s", ar.Raw)
@@ -448,7 +456,7 @@ func TestSettleAccountAndApply(t *testing.T) {
 	if _, err := store.MerchantUpdate(e.ctx, e.a.Pool, m.ID, store.Fields{"settle_status": model.StatusOff}); err != nil {
 		t.Fatal(err)
 	}
-	c.post("/settle/apply", map[string]any{}).fail(http.StatusUnprocessableEntity, 0)
+	c.post("/settle/apply", map[string]any{"password": testPassword}).fail(http.StatusUnprocessableEntity, 0)
 }
 
 // skipIfStub 在对应 service 仍是桩实现（返回 501）时跳过测试。

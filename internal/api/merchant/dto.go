@@ -21,6 +21,7 @@ type sessionMerchant struct {
 	ID              int64        `json:"id"`
 	Name            string       `json:"name"` // 展示名：邮箱 > 手机号 > 商户号
 	Email           *string      `json:"email"`
+	EmailUnverified bool         `json:"email_unverified"` // 邮箱从未验证过归属：验证前不能绑定其它登录方式 / 开启密钥登录
 	Phone           *string      `json:"phone"`
 	Status          int16        `json:"status"`
 	Balance         money.Amount `json:"balance"`
@@ -35,7 +36,8 @@ type sessionMerchant struct {
 func toSessionMerchant(m *model.Merchant) sessionMerchant {
 	return sessionMerchant{
 		ID: m.ID, Name: account.DisplayName(m), Email: m.Email, Phone: m.Phone, Status: m.Status, Balance: m.Balance,
-		GroupID: m.GroupID, TOTPEnabled: m.TOTPEnabled, HasPassword: m.PasswordHash != "", KeyLogin: m.KeyLogin,
+		EmailUnverified: m.EmailUnverified && m.Email != nil && *m.Email != "",
+		GroupID:         m.GroupID, TOTPEnabled: m.TOTPEnabled, HasPassword: m.PasswordHash != "", KeyLogin: m.KeyLogin,
 		RefundEnabled: m.RefundEnabled, TransferEnabled: m.TransferEnabled,
 	}
 }

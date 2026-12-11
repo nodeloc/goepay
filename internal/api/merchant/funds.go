@@ -83,10 +83,12 @@ func (h *handler) settleAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 type settleApplyReq struct {
-	Amount *money.Amount `json:"amount"` // 不传或 0 = 结算全部余额
+	Amount   *money.Amount `json:"amount"` // 不传或 0 = 结算全部余额
+	Password string        `json:"password"`
 }
 
-// settleApply POST /settle/apply：申请结算。规则（开关、门槛、手续费、账号）由 payout.ApplySettle 校验。
+// settleApply POST /settle/apply：申请结算（二次验证登录密码：资金离开平台的操作不能只凭一个被盗用的会话完成）。
+// 规则（开关、门槛、手续费、账号）由 payout.ApplySettle 校验。
 func (h *handler) settleApply(w http.ResponseWriter, r *http.Request) {
 	var in settleApplyReq
 	if err := httpx.BindJSON(r, &in); err != nil {
@@ -102,6 +104,10 @@ func (h *handler) settleApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mid := auth.MerchantID(r.Context())
+	if err := h.a.Account.Reauth(r.Context(), mid, in.Password, httpx.ClientIP(r)); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
 	st, err := h.a.Payout.ApplySettle(r.Context(), mid, amount)
 	if err != nil {
 		httpx.Fail(w, r, err)

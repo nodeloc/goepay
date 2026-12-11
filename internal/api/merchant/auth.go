@@ -208,15 +208,21 @@ func (h *handler) resetPassword(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	if err := h.a.Account.ResetPassword(r.Context(), account.ResetPasswordInput{
+	res, err := h.a.Account.ResetPasswordResult(r.Context(), account.ResetPasswordInput{
 		Email: in.Email, EmailCode: in.EmailCode, Password: in.Password, IP: httpx.ClientIP(r),
 		Phone: in.Phone, SMSCode: in.SMSCode,
-	}); err != nil {
+	})
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	h.a.Auth.ClearCookie(w, auth.KindMerchant)
-	httpx.OK(w, nil)
+	// 重置密码不会解除第三方登录绑定、也不会关闭密钥登录：告诉刚证明了邮箱 / 手机号归属的人还有哪些登录方式仍然有效
+	bindings := res.Bindings
+	if bindings == nil {
+		bindings = []string{}
+	}
+	httpx.OK(w, map[string]any{"bindings": bindings, "key_login": res.KeyLogin, "reclaimed": res.Reclaimed})
 }
 
 var _ json.Unmarshaler = (*flexInt64)(nil)

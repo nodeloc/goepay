@@ -16,7 +16,7 @@ const T = {
   email: '邮箱',
   emailInvalid: '请输入正确的邮箱地址',
   code: '邮箱验证码',
-  codePlaceholder: '6 位验证码',
+  codePlaceholder: (n: number) => `${n} 位验证码`,
   send: '获取验证码',
   resend: (s: number) => `${s} 秒后重发`,
   sent: '验证码已发送，请查收邮件',
@@ -62,6 +62,9 @@ export interface EmailCodeFieldsProps {
   disabled?: boolean;
 }
 
+/** 邮箱验证码的位数：找回密码 8 位（它单独就能换掉登录密码），其余场景 6 位。与后端 account/codes.go 一致。 */
+export const emailCodeLength = (scene: 'register' | 'reset' | 'bind'): number => (scene === 'reset' ? 8 : 6);
+
 /** 「邮箱 + 邮箱验证码（带发送按钮与倒计时）」两个表单项。 */
 export function EmailCodeFields({ scene, email, onEmailChange, code, onCodeChange, errors, onEmailInvalid, withCode = true, disabled }: EmailCodeFieldsProps) {
   const api = useApi();
@@ -105,8 +108,8 @@ export function EmailCodeFields({ scene, email, onEmailChange, code, onCodeChang
             name="email_code"
             inputMode="numeric"
             autoComplete="one-time-code"
-            maxLength={6}
-            placeholder={T.codePlaceholder}
+            maxLength={emailCodeLength(scene)}
+            placeholder={T.codePlaceholder(emailCodeLength(scene))}
             disabled={disabled}
             value={code}
             onValueChange={(v) => onCodeChange(v.replace(/\D/g, ''))}
