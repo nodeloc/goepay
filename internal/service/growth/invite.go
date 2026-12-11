@@ -24,11 +24,16 @@ import (
 //   - 订单返利：被邀请商户的 API / 收款码订单入账时，在入账事务内写一条「待入账」返利（订单号唯一 → 不重不漏）：
 //     返利 = 基数 × 比例，基数可选平台利润 / 平台手续费 / 订单金额；可限制单笔不超过平台利润、
 //     限制有效期（从建立关系起算）与每个被邀请商户的累计上限；
-//   - 入账：后台任务把到期的「待入账」返利记入邀请人余额（延迟天数为 0 时入账后立刻尝试，约即时）；
+//   - 入账：返利先挂账「待入账」，过了入账延迟（invite_settle_days，至少 1 天，默认 7 天）才由后台任务记入邀请人余额；
 //     记账事务的加锁顺序是「邀请人商户行 → 返利行」，入账 / 退款事务里从不锁邀请人，避免跨商户死锁；
 //   - 退款冲回：订单每成功退款一笔，按「累计退款 ÷ 订单实付」的比例计算应冲回金额（全额退款时全部冲回）；
-//     返利尚未入账的直接少记（全部冲回则取消），已入账的由后台任务从邀请人余额扣回（允许扣成负数）；
+//     返利尚未入账的直接少记（全部冲回则取消）；已入账的由后台任务从邀请人余额扣回——只扣到余额为 0 为止，
+//     扣不到的部分留在返利行上作为欠款（见 clawRebate），记风控事件，邀请人余额转正后继续扣；
 //   - 用户组购买返利：被邀请商户用余额购买用户组时，按实付金额 × 比例返利，走同一套待入账流程（不涉及退款）。
+//
+// 为什么必须有入账延迟：返利一旦进了邀请人余额就可以结算提走，而订单之后仍可以退款。延迟为 0 时，邀请人与
+// 被邀请人串通（或是同一个人的两个账号）即可「下单 → 返利即时入账并提走 → 退款」反复套取返利，冲回只能把
+// 一个用完即弃的账号扣成负数。入账延迟把这个时间窗关掉：延迟期内的退款直接冲减待入账的返利，不涉及任何人的余额。
 
 // InviteRules 是当前生效的返利规则（展示给商户与后台）。
 type InviteRules struct {
@@ -38,11 +43,12 @@ type InviteRules struct {
 	CapProfit   bool         `json:"cap_profit"`
 	ValidDays   int          `json:"valid_days"`    // 0 = 长期
 	CapAmount   money.Amount `json:"cap_amount"`    // 0 = 不封顶
-	SettleDays  int          `json:"settle_days"`   // 0 = 即时
+	SettleDays  int          `json:"settle_days"`   // 入账延迟（天），至少 sysconf.InviteSettleMinDays
 	GroupRateBP money.BP     `json:"group_rate_bp"` // 用户组购买返利比例
 }
 
-// InviteRules 读取返利规则。
+// InviteRules 读取返利规则。入账延迟不小于 sysconf.InviteSettleMinDays：升级前保存的 0（即时入账）按最小值处理，
+// 管理员配置的更长的延迟原样生效。
 func (s *Service) InviteRules(ctx context.Context) InviteRules {
 	c := s.d.Conf
 	return InviteRules{
@@ -52,7 +58,7 @@ func (s *Service) InviteRules(ctx context.Context) InviteRules {
 		CapProfit:   c.GetBool(ctx, sysconf.KeyInviteCapProfit),
 		ValidDays:   int(c.GetInt(ctx, sysconf.KeyInviteValidDays)),
 		CapAmount:   c.GetAmount(ctx, sysconf.KeyInviteCapAmount),
-		SettleDays:  int(c.GetInt(ctx, sysconf.KeyInviteSettleDays)),
+		SettleDays:  int(max(c.GetInt(ctx, sysconf.KeyInviteSettleDays), sysconf.InviteSettleMinDays)),
 		GroupRateBP: c.GetBP(ctx, sysconf.KeyInviteGroupRateBP),
 	}
 }
@@ -481,7 +487,8 @@ func (s *Service) inviteOrderRefund(ctx context.Context, tx pgx.Tx, o *model.Ord
 // RebateStats 是一轮返利入账任务的结果。
 type RebateStats struct {
 	Settled int // 入账（或因净额为 0 而取消）的返利数
-	Clawed  int // 从邀请人余额扣回的返利数
+	Clawed  int // 冲回金额已从邀请人余额全部扣回的返利数
+	Owed    int // 邀请人余额不足、冲回金额没能全部扣回（留作欠款）的返利数
 	Failed  int
 }
 
@@ -509,20 +516,25 @@ func (s *Service) SettleRebates(ctx context.Context, limit int) (*RebateStats, e
 		return st, err
 	}
 	for _, id := range claw {
-		done, err := s.clawRebate(ctx, id)
+		res, err := s.clawRebate(ctx, id)
 		if err != nil {
 			st.Failed++
 			s.d.Logger.ErrorContext(ctx, "growth: 返利冲回失败", "rebate_id", id, "err", err)
 			continue
 		}
-		if done {
+		switch res {
+		case clawDone:
 			st.Clawed++
+		case clawOwed:
+			st.Owed++
 		}
 	}
 	return st, nil
 }
 
 // settleRebateOfTrade 尝试立刻入账某个业务单号的返利（到期才会真的记账）。失败只记日志，后台任务会兜底。
+// 入账延迟现在至少 1 天（见 InviteRules），刚登记的返利不会到期，这里实际上不再记账；保留它是为了让
+// 挂接点（PaidAfter、用户组购买）不必改动。
 func (s *Service) settleRebateOfTrade(ctx context.Context, kind int16, tradeNo string) {
 	rules := s.InviteRules(ctx)
 	if !rules.Open || rules.SettleDays > 0 {
@@ -612,45 +624,109 @@ func (s *Service) settleRebate(ctx context.Context, id int64) (bool, error) {
 	return done && err == nil, err
 }
 
-// clawRebate 把一条已入账返利上尚未扣回的冲回金额从邀请人余额扣回（允许扣成负数）。
-func (s *Service) clawRebate(ctx context.Context, id int64) (bool, error) {
+// clawRebate 的处理结果。
+const (
+	clawNone = iota // 没有需要扣回的金额（已被并发的另一轮处理）
+	clawDone        // 冲回金额已全部扣回
+	clawOwed        // 邀请人余额不足，只扣回了一部分（或完全没扣到），其余留作欠款
+)
+
+// clawRebate 把一条已入账返利上尚未扣回的冲回金额从邀请人余额扣回。加锁顺序：邀请人商户行 → 返利行。
+//
+// 只扣邀请人余额够扣的部分，不把余额扣成负数：
+//   - 扣到的部分照常记一条「邀请返利冲回」支出流水，reversed_applied 相应增加；
+//   - 扣不到的部分不记账，留在返利行上（reversed − reversed_applied，model.InviteRebate.Debt），并把 debt_at
+//     记为首次发现的时间、记一条风控事件（rebate_debt）供平台处理（联系邀请人、从保证金抵扣或调账核销）；
+//     之后邀请人余额一旦转正（新的返利入账、订单收入、充值），下一轮任务继续扣，扣清后清空 debt_at。
+//
+// 为什么不直接扣成负数：负余额只是账面上的一个数，对一个不再使用的账号没有任何约束力，却会让「商户余额合计」
+// 把一笔大概率收不回的钱算成平台的应收，也让这笔损失淹没在普通的负余额里没人处理。按实际扣到的金额记账，
+// 余额账与复式账本始终只反映真实发生的资金变动；欠款单独挂在返利行上，有明确的条目、金额和告警。
+// 这笔欠款本身应当很少出现：返利要过了入账延迟才进余额（见本文件开头的说明）。
+func (s *Service) clawRebate(ctx context.Context, id int64) (int, error) {
 	peek, err := store.InviteRebateGet(ctx, s.d.Pool, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
+			return clawNone, nil
 		}
-		return false, err
+		return clawNone, err
 	}
-	done := false
+	var (
+		res      = clawNone
+		taken    money.Amount
+		short    money.Amount
+		newDebt  bool
+		rebateOf *model.InviteRebate
+	)
 	err = db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
-		if _, err := store.MerchantGetForUpdate(ctx, tx, peek.InviterID); err != nil {
+		res, taken, short, newDebt = clawNone, 0, 0, false
+		var balance money.Amount
+		inviter, err := store.MerchantGetForUpdate(ctx, tx, peek.InviterID)
+		switch {
+		case err == nil:
+			balance = inviter.Balance
+		case errors.Is(err, store.ErrNotFound):
+			// 邀请人已不存在：没有余额可扣，全部留作欠款
+		default:
 			return err
 		}
 		rb, err := store.InviteRebateGetForUpdate(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		owed := rb.Reversed - rb.ReversedApplied
-		if rb.Status != model.RebateSettled || owed <= 0 {
+		owed := rb.Debt()
+		if owed <= 0 || rb.InviterID != peek.InviterID {
 			return nil
 		}
-		if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
-			MerchantID: rb.InviterID, Direction: model.DirExpense, Amount: owed, BizType: model.BalInviteReverse,
-			TradeNo: rb.TradeNo, Remark: "邀请返利冲回：商户 " + idStr(rb.InviteeID) + " 的订单退款", AllowNegative: true,
-		}); err != nil {
-			return err
+		taken = min(owed, max(balance, 0))
+		short = owed - taken
+		if taken > 0 {
+			if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
+				MerchantID: rb.InviterID, Direction: model.DirExpense, Amount: taken, BizType: model.BalInviteReverse,
+				TradeNo: rb.TradeNo, Remark: "邀请返利冲回：商户 " + idStr(rb.InviteeID) + " 的订单退款",
+			}); err != nil {
+				return err
+			}
 		}
-		hit, err := store.InviteRebateApplyClaw(ctx, tx, id)
+		hit, err := store.InviteRebateApplyClaw(ctx, tx, id, taken, s.now())
 		if err != nil {
 			return err
 		}
 		if !hit {
 			return errors.New("growth: 返利冲回状态在锁定期间被改动")
 		}
-		done = true
+		rebateOf, newDebt = rb, short > 0 && rb.DebtAt == nil
+		if short > 0 {
+			res = clawOwed
+		} else {
+			res = clawDone
+		}
 		return nil
 	})
-	return done && err == nil, err
+	if err != nil {
+		return clawNone, err
+	}
+	if newDebt {
+		s.rebateDebtAlert(ctx, rebateOf, taken, short)
+	}
+	return res, nil
+}
+
+// rebateDebtAlert 在一条返利首次出现扣不回的冲回欠款时告警：写日志并记风控事件（后台「风控记录」可见）。
+func (s *Service) rebateDebtAlert(ctx context.Context, rb *model.InviteRebate, taken, short money.Amount) {
+	msg := "邀请返利冲回欠款：邀请人 " + idStr(rb.InviterID) + " 的返利（被邀请商户 " + idStr(rb.InviteeID) + "，订单 " + rb.TradeNo +
+		"）在入账后订单发生退款，应冲回的金额中已扣回 " + taken.String() + " 元，仍有 " + short.String() +
+		" 元因邀请人余额不足未能扣回。邀请人余额转正后系统会继续扣回；请核实是否存在串通套取返利，必要时从保证金抵扣或调账处理"
+	s.d.Logger.WarnContext(ctx, "growth: 邀请返利冲回欠款", "rebate_id", rb.ID, "inviter_id", rb.InviterID,
+		"invitee_id", rb.InviteeID, "trade_no", rb.TradeNo, "taken", taken.String(), "short", short.String())
+	if s.d.Risk != nil {
+		s.d.Risk.Record(context.WithoutCancel(ctx), rb.InviterID, model.RiskRebateDebt, msg, "")
+	}
+}
+
+// RebateDebt 返回已入账返利上尚未扣回的冲回欠款合计与条数（inviterID 为 0 表示全站）。
+func (s *Service) RebateDebt(ctx context.Context, inviterID int64) (money.Amount, int64, error) {
+	return store.InviteRebateDebtSum(ctx, s.d.Pool, inviterID)
 }
 
 // CancelRebate 由后台取消一条待入账的返利（已入账的不能取消，应通过调账处理）。原因必填。

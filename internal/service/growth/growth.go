@@ -59,6 +59,12 @@ type Deps struct {
 	Ledger      *ledger.Service
 	Auth        *auth.Service       // 写审计日志；可为 nil
 	Invalidator MerchantInvalidator // 可为 nil（测试）
+	Risk        RiskRecorder        // 记风控事件（返利冲回欠款）；可为 nil，此时只写日志
+}
+
+// RiskRecorder 写入一条风控事件，由 risk.Service 实现；用接口是为了让本包不依赖风控服务。
+type RiskRecorder interface {
+	Record(ctx context.Context, merchantID int64, kind, content, url string)
 }
 
 // Service 是商户增值服务，可并发使用。

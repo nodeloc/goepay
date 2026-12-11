@@ -56,7 +56,7 @@ func newEnv(t testing.TB) *env {
 func (e *env) withClock(c *testutil.Clock) *growth.Service {
 	return growth.New(growth.Deps{
 		Pool: e.a.Pool, Cache: e.a.Cache, Secret: e.a.Secret, Conf: e.a.Conf, Logger: e.a.Logger, Now: c.Now,
-		Cfg: e.a.Cfg, IDGen: e.a.IDGen, Ledger: e.a.Ledger, Auth: e.a.Auth, Invalidator: e.a.Trade,
+		Cfg: e.a.Cfg, IDGen: e.a.IDGen, Ledger: e.a.Ledger, Auth: e.a.Auth, Invalidator: e.a.Trade, Risk: e.a.Risk,
 	})
 }
 
