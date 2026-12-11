@@ -77,6 +77,8 @@ type Service struct {
 	loadMu    sync.Mutex // 串行化路由快照的加载
 	subOnce   sync.Once
 
+	oq orderQueryState // 主动查单的轮转游标与本地兜底标记（见 jobs.go）
+
 	rollSeq   sync.Map // roll_id → *atomic.Int64：Redis 不可用时的顺序轮询游标
 	touchedAt sync.Map // channel_id → time.Time：最近一次写 channels.last_paid_at 的时间（节流）
 }

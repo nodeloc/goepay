@@ -281,16 +281,27 @@ func TestOrdersExpireUnpaidAndCleanup(t *testing.T) {
 	oldPaid := testutil.NewPaidOrder(t, pool, m.ID, ago(3*time.Hour))                                                                 // 已支付 → 不动
 	noChannel := testutil.NewOrder(t, pool, m.ID, func(o *model.Order) { o.CreatedAt = now.Add(-5 * time.Minute) })                   // 收银台未选通道
 
-	// 补单候选：未支付、未关闭、已选通道、在时间窗内
-	cands, err := store.OrdersUnpaidSince(ctx, pool, now.Add(-time.Hour), now, 0)
+	// 补单候选：未支付、未关闭、在给定通道上、在时间窗内（按创建时间升序）
+	otherCh := testutil.NewChannel(t, pool)
+	testutil.NewOrder(t, pool, m.ID, func(o *model.Order) { o.CreatedAt, o.ChannelID = now.Add(-20*time.Minute), otherCh.ID }) // 不支持查单的通道
+	scan := store.OrderQueryScan{ChannelIDs: []int64{ch.ID}, From: now.Add(-time.Hour), To: now}
+	cands, err := store.OrdersToQuery(ctx, pool, scan)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cands) != 3 || cands[0].TradeNo != oldNoExpire.TradeNo || cands[1].TradeNo != freshNoExpire.TradeNo || cands[2].TradeNo != expired.TradeNo {
-		t.Fatalf("补单候选应为窗口内 3 笔已选通道的未支付订单（按创建时间升序）：%d", len(cands))
+		t.Fatalf("补单候选应为窗口内 3 笔指定通道上的未支付订单（按创建时间升序）：%d", len(cands))
 	}
-	if c, _ := store.OrdersUnpaidSince(ctx, pool, now.Add(-time.Hour), now, 1); len(c) != 1 {
-		t.Fatalf("limit：%d", len(c))
+	// 游标：从上一批最后一行之后继续
+	scan.Limit = 1
+	first, _ := store.OrdersToQuery(ctx, pool, scan)
+	scan.AfterAt, scan.AfterNo = first[0].CreatedAt, first[0].TradeNo
+	second, _ := store.OrdersToQuery(ctx, pool, scan)
+	if len(first) != 1 || len(second) != 1 || first[0].TradeNo != oldNoExpire.TradeNo || second[0].TradeNo != freshNoExpire.TradeNo {
+		t.Fatalf("游标翻页不对：%v %v", first, second)
+	}
+	if c, _ := store.OrdersToQuery(ctx, pool, store.OrderQueryScan{From: now.Add(-time.Hour), To: now}); len(c) != 0 {
+		t.Fatal("没有可查单的通道时不应返回订单")
 	}
 
 	// 分批关闭：每批 1 条，循环直到取空
@@ -318,6 +329,14 @@ func TestOrdersExpireUnpaidAndCleanup(t *testing.T) {
 	}
 	if g, _ := store.OrderGet(ctx, pool, expired.TradeNo); g.ClosedAt == nil || !g.ClosedAt.Equal(now) || g.Status != model.OrderUnpaid {
 		t.Fatalf("%+v", g)
+	}
+	// 最近关闭的未支付订单也是补单候选（按关闭时间）
+	closedCands, err := store.OrdersToQuery(ctx, pool, store.OrderQueryScan{ChannelIDs: []int64{ch.ID}, Closed: true, From: now.Add(-30 * time.Minute), To: now.Add(time.Second)})
+	if err != nil || len(closedCands) != 2 {
+		t.Fatalf("最近关闭的 2 笔订单应是候选：%d %v", len(closedCands), err)
+	}
+	if c, _ := store.OrdersToQuery(ctx, pool, store.OrderQueryScan{ChannelIDs: []int64{ch.ID}, Closed: true, From: now.Add(time.Second), To: now.Add(time.Hour)}); len(c) != 0 {
+		t.Fatal("关闭时间不在范围内的不应返回")
 	}
 
 	// 并发关闭不重复：再造 30 笔超时订单，4 个 worker 同时跑
