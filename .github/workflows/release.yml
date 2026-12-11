@@ -1,0 +1,197 @@
+name: Release
+
+# 推送版本标签 vX.Y.Z（或预发布 vX.Y.Z-rc.N）时：
+#   1. 构建前端并交叉编译 linux/amd64、linux/arm64 二进制（前端与迁移脚本内嵌），打包并生成 SHA256 校验和；
+#   2. 构建多平台镜像并推送到 ghcr.io/nodeloc/goepay；
+#   3. 创建 GitHub Release，附上二进制包与 checksums.txt。
+# Go SDK 子模块的标签是 sdk/go/vX.Y.Z（见 CONTRIBUTING.md「发布」），不匹配下面的模式，不会触发本流程。
+#
+# 第三方 Actions 按 commit SHA 固定，注释里是对应的版本号（查法见 ci.yml 顶部）。
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/nodeloc/goepay
+
+jobs:
+  dist:
+    name: 二进制（linux/amd64、linux/arm64）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 构建前端（输出到 internal/webui/dist，由 Go 编译时内嵌）
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+
+      - name: 确认第三方许可证清单是最新的
+        run: scripts/gen-third-party-licenses.sh --check
+
+      - name: 交叉编译并打包
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            name="goepay_${VERSION}_linux_${arch}"
+            mkdir -p "build/${name}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" -o "build/${name}/goepay" ./cmd/goepay
+            cp LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md README.en.md CHANGELOG.md .env.example "build/${name}/"
+            cp -r deploy "build/${name}/deploy"
+            # 固定文件属主与时间戳，便于复现同样的压缩包
+            tar --sort=name --owner=0 --group=0 --numeric-owner \
+              --mtime="@$(git log -1 --format=%ct)" \
+              -C build -czf "dist/${name}.tar.gz" "${name}"
+          done
+          (cd dist && sha256sum -- *.tar.gz > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: 自检（amd64）
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p check
+          tar -xzf "dist/goepay_${VERSION}_linux_amd64.tar.gz" -C check/
+          "check/goepay_${VERSION}_linux_amd64/goepay" version
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    name: 镜像（ghcr.io）
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # 运行镜像阶段（apk add）按目标平台执行，arm64 需要 QEMU；前端与 Go 编译在原生平台上交叉完成
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 标签：X.Y.Z；正式版另打 X.Y 与 latest（预发布 vX.Y.Z-rc.N 只打 X.Y.Z-rc.N）
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: |
+            latest=auto
+
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+
+      - name: 镜像自检
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          docker run --rm "${IMAGE}@${DIGEST}" version
+          test "$(docker run --rm --entrypoint id "${IMAGE}@${DIGEST}" -u)" != "0"
+
+  release:
+    name: GitHub Release
+    needs: [dist, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist/
+
+      - name: 发布说明（取 CHANGELOG.md 中对应版本的段落）
+        env:
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          awk -v v="$ver" '
+            /^## \[/ { if (on) exit; if (index($0, "## [" v "]") == 1) { on = 1; next } }
+            on && !/^\[[^]]+\]: / { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "CHANGELOG.md 中没有 [$ver] 段落，见提交记录。" > notes.md
+          fi
+          {
+            echo
+            echo "## 下载与校验"
+            echo
+            echo '- 二进制：`goepay_'"$TAG"'_linux_{amd64,arm64}.tar.gz`（静态链接，前端与迁移脚本已内嵌），用 `sha256sum -c checksums.txt` 校验。'
+            echo '- 镜像：`'"$IMAGE:$ver"'`（`'"$IMAGE@$DIGEST"'`），linux/amd64 与 linux/arm64。'
+            echo '- 第三方组件许可证见压缩包与镜像内（`/usr/share/doc/goepay/`）的 `THIRD_PARTY_LICENSES.md`。'
+          } >> notes.md
+
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" dist/*.tar.gz dist/checksums.txt \
+            --verify-tag --title "GoePay $TAG" --notes-file notes.md "${flags[@]}"

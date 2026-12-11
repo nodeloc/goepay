@@ -9,8 +9,11 @@
 # 基础镜像按「补丁版本 + digest」固定，构建可重复；Go 版本与 go.mod 的 toolchain 一致。
 # 升级时同时改标签与 digest（docker buildx imagetools inspect <镜像:标签> 查 digest），或交给 Dependabot。
 
+# 多平台构建（docker buildx --platform linux/amd64,linux/arm64）时，前端与 Go 编译都在构建机的原生平台上进行
+# （--platform=$BUILDPLATFORM，Go 按 TARGETOS / TARGETARCH 交叉编译），只有最后的运行镜像按目标平台组装。
+
 # ---------------------------------------------------------------- 1. 前端（管理后台 + 商户中心）
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS web
+FROM --platform=$BUILDPLATFORM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS web
 ARG PNPM_VERSION=11.2.2
 RUN npm install --global --no-audit --no-fund "pnpm@${PNPM_VERSION}"
 WORKDIR /src/web
@@ -25,7 +28,7 @@ COPY web/ ./
 RUN pnpm build
 
 # ---------------------------------------------------------------- 2. 后端（单一静态二进制，内嵌前端与迁移脚本）
-FROM golang:1.26.12-alpine@sha256:e48d0fb2a2d1aa6959b08cc4424ac6ec0f166af3812b6beec13b56dfc401c674 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine@sha256:e48d0fb2a2d1aa6959b08cc4424ac6ec0f166af3812b6beec13b56dfc401c674 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -34,7 +37,8 @@ COPY internal/ internal/
 COPY migrations/ migrations/
 COPY --from=web /src/internal/webui/dist/ internal/webui/dist/
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/goepay ./cmd/goepay
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/goepay ./cmd/goepay
 
 # ---------------------------------------------------------------- 3. 运行镜像
 FROM alpine:3.23.8@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2

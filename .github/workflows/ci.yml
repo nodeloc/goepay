@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# 第三方 Actions 一律按 commit SHA 固定（注释里是对应的版本号），升级时同时改 SHA 与注释；
+# 查 SHA：gh api repos/<owner>/<repo>/git/ref/tags/<tag>，若 object.type 为 tag（附注标签），
+# 再 gh api repos/<owner>/<repo>/git/tags/<sha> 取它指向的 commit。
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -44,9 +48,9 @@ jobs:
       # 测试为每个用例创建独立的 schema；数据库不可达时用例会被跳过，所以下面先显式确认连得上
       GOEPAY_TEST_DATABASE_URL: postgres://goepay:goepay_ci@127.0.0.1:5432/goepay?sslmode=disable
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
@@ -105,21 +109,21 @@ jobs:
           [ "$ok" = 1 ]
 
   web:
-    name: Web（类型检查 / lint / 构建）
+    name: Web（类型检查 / lint / 单元测试 / 构建 / 许可证清单）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # pnpm 版本取自 web/package.json 的 packageManager 字段
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           cache: pnpm
@@ -134,17 +138,30 @@ jobs:
       - name: lint
         run: pnpm lint
 
+      - name: 单元测试（vitest）
+        run: pnpm test
+
       - name: 构建
         run: pnpm build
+
+      # THIRD_PARTY_LICENSES.md 需要和 Go / 前端依赖保持一致：新增或升级依赖后运行 make licenses 并提交
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 第三方许可证清单是最新的
+        working-directory: .
+        run: scripts/gen-third-party-licenses.sh --check
 
   sdk:
     name: SDK（Go / Python / Node / PHP）
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: sdk/go/go.mod
           cache: false
@@ -156,7 +173,7 @@ jobs:
           go vet ./...
           go test ./...
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
 
@@ -166,7 +183,7 @@ jobs:
           pip install cryptography
           python -m unittest discover -s tests -t .
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
 
@@ -174,7 +191,7 @@ jobs:
         working-directory: sdk/node
         run: node --test
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.2'
           extensions: openssl, curl
@@ -188,7 +205,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: 构建镜像（不推送）
         run: docker build --build-arg "VERSION=ci-${GITHUB_SHA::7}" -t goepay:ci .
@@ -209,17 +226,17 @@ jobs:
         run: docker compose -f docker-compose.yml config -q
 
   vuln:
-    name: govulncheck（可选，不阻塞合并）
+    name: govulncheck
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: true
 
+      # 阻塞：调用路径上存在已知漏洞时 CI 失败。修复方式通常是升级 go.mod 的 toolchain 或对应依赖。
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
