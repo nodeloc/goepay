@@ -23,6 +23,11 @@ func (e *env) refund(tradeNo string, amount money.Amount, outRefundNo string, op
 	return e.a.Trade.Refund(e.ctx, in)
 }
 
+// byAdmin 把退款改为管理后台发起（冻结中的订单只有平台可以退款）。
+func byAdmin(in *trade.RefundInput) {
+	in.MerchantID, in.Source, in.Operator = 0, model.RefundSourceAdmin, "admin"
+}
+
 func TestRefundPartialThenFull(t *testing.T) {
 	e := newEnv(t)
 	o := e.paid(1000)

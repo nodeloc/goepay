@@ -38,7 +38,7 @@ func TestFreezeUnfreeze(t *testing.T) {
 	if err := e.a.Trade.Freeze(e.ctx, o.TradeNo); err != nil {
 		t.Fatal(err)
 	}
-	rf, err := e.refund(o.TradeNo, 3000, "")
+	rf, err := e.refund(o.TradeNo, 3000, "", byAdmin)
 	if err != nil || rf.DeductAmount != 0 || e.getOrder(o.TradeNo).Status != model.OrderFrozen || e.balance() != 0 {
 		t.Fatalf("冻结订单退款不扣余额：%v %+v", err, rf)
 	}
@@ -55,7 +55,7 @@ func TestFreezeUnfreeze(t *testing.T) {
 	if err := e.a.Trade.Freeze(e.ctx, o2.TradeNo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.refund(o2.TradeNo, 0, ""); err != nil {
+	if _, err := e.refund(o2.TradeNo, 0, "", byAdmin); err != nil {
 		t.Fatal(err)
 	}
 	if cur := e.getOrder(o2.TradeNo); cur.Status != model.OrderRefunded || e.balance() != bal-9800 {

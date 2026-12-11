@@ -118,7 +118,7 @@ func TestLedgerFreeze(t *testing.T) {
 	}
 	e.wantLines(o.TradeNo, model.BalOrderFreeze, map[string]int64{e.avail(): 9800, e.frozen(): -9800})
 	e.verifyLedger()
-	rf, err := e.refund(o.TradeNo, 3000, "")
+	rf, err := e.refund(o.TradeNo, 3000, "", byAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
