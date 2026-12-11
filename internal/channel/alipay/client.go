@@ -30,6 +30,10 @@ type config struct {
 	appSN     string
 	rootSN    string
 
+	// 证书模式：配置的支付宝公钥证书序列号与支付宝根证书原文，用于识别并校验轮换后的支付宝公钥证书（都是公开信息）。
+	alipayCertSN string
+	rootPEM      string
+
 	// appAuthToken 是第三方应用代商户调用时的商户授权令牌（服务商模式），为空表示自调用。
 	appAuthToken string
 }
@@ -64,6 +68,10 @@ func loadConfig(ch *channel.Channel, needSign bool) (*config, error) {
 		if c.alipayPub, err = chutil.RSAPublicKeyFromCert(alipayCert); err != nil {
 			return nil, channel.NewError("", "支付宝公钥证书格式不正确")
 		}
+		if c.alipayCertSN, err = appCertSN(alipayCert); err != nil {
+			return nil, channel.NewError("", "支付宝公钥证书格式不正确")
+		}
+		c.rootPEM = chutil.Cfg(ch, "root_cert")
 	} else {
 		pub := chutil.Cfg(ch, "appkey")
 		if pub == "" {
@@ -131,15 +139,39 @@ func rsa2Verify(pub *rsa.PublicKey, content []byte, sign string) error {
 }
 
 // verifyParams 校验异步通知 / 同步跳转参数的签名（sign、sign_type 不参与签名）。
+//
+// 空值参数是否参与验签，官方 SDK 并不一致：Java SDK（AlipaySignature.getSignCheckContentV1）剔除空值，
+// PHP SDK（AopClient::rsaCheckV1）与 Node SDK（notifyRSACheck）保留空值（以「k=」参与）。
+// 先按 Java SDK 的规则验签；不通过且确有空值参数时，再按保留空值的规则验一次。两种待验签串都由支付宝签名覆盖，
+// 不会放宽对未签名内容的接受。
 func verifyParams(pub *rsa.PublicKey, params url.Values) error {
 	sign := params.Get("sign")
 	if sign == "" {
 		return errors.New("缺少签名")
 	}
-	if rsa2Verify(pub, []byte(signContent(params, "sign_type")), sign) != nil {
-		return errors.New("签名验证失败")
+	if rsa2Verify(pub, []byte(signContent(params, "sign_type")), sign) == nil {
+		return nil
 	}
-	return nil
+	if keep := signContentKeepEmpty(params, "sign_type"); keep != signContent(params, "sign_type") &&
+		rsa2Verify(pub, []byte(keep), sign) == nil {
+		return nil
+	}
+	return errors.New("签名验证失败")
+}
+
+// signContentKeepEmpty 与 signContent 相同，但保留空值参数（PHP / Node SDK 的通知验签串）。仅用于验签。
+func signContentKeepEmpty(params url.Values, skip ...string) string {
+	return chutil.SignString(chutil.Flatten(params), func(k, _ string) bool {
+		if k == "sign" {
+			return true
+		}
+		for _, s := range skip {
+			if k == s {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // marshalBiz 序列化 biz_content：不转义 HTML 字符与中文，与官方 SDK 输出一致。
@@ -197,6 +229,9 @@ type apiError struct {
 	Msg     string
 	SubCode string
 	SubMsg  string
+
+	// RetryFlag 是 alipay.trade.cancel 等接口失败时给出的 retry_flag（Y 表示可以重试）。
+	RetryFlag string
 }
 
 func (e *apiError) Error() string {
@@ -260,14 +295,31 @@ func (p *Plugin) execute(ctx context.Context, c *config, method string, biz map[
 	if status != http.StatusOK {
 		return nil, &chutil.NetError{Err: errors.New("支付宝网关返回 HTTP " + http.StatusText(status))}
 	}
-	return parseResponse(c.alipayPub, method, body)
+	var rotated func(string) (*rsa.PublicKey, error)
+	if c.certMode {
+		rotated = func(certSN string) (*rsa.PublicKey, error) { return p.rotatedKey(ctx, c, certSN) }
+	}
+	return parseResponseWith(method, body, c.alipayPub, rotated)
 }
 
-// parseResponse 解析并验签同步响应。
+// parseResponse 用固定的公钥解析并验签同步响应。
+func parseResponse(pub *rsa.PublicKey, method string, body []byte) (response, error) {
+	return parseResponseWith(method, body, pub, nil)
+}
+
+// rawResponse 是拆开但尚未验签的同步响应。
+type rawResponse struct {
+	node   response
+	raw    json.RawMessage // 业务节点的原始 JSON 文本，即待验签内容
+	sign   string
+	certSN string // 证书模式下，签名所用支付宝公钥证书的序列号（顶层 alipay_cert_sn）
+}
+
+// splitResponse 拆出业务节点、签名与 alipay_cert_sn。
 //
 // 待验签内容是 xxx_response 节点的**原始 JSON 文本**（不能重新序列化），
 // json.RawMessage 恰好保留原始字节。
-func parseResponse(pub *rsa.PublicKey, method string, body []byte) (response, error) {
+func splitResponse(method string, body []byte) (*rawResponse, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(body, &top); err != nil {
 		return nil, &chutil.NetError{Err: errors.New("支付宝返回数据解析失败")}
@@ -279,35 +331,61 @@ func parseResponse(pub *rsa.PublicKey, method string, body []byte) (response, er
 			return nil, &chutil.NetError{Err: errors.New("支付宝返回数据缺少业务节点")}
 		}
 	}
-	var node response
-	if err := json.Unmarshal(raw, &node); err != nil {
+	r := &rawResponse{raw: raw}
+	if err := json.Unmarshal(raw, &r.node); err != nil {
 		return nil, &chutil.NetError{Err: errors.New("支付宝返回数据解析失败")}
 	}
-	var sign string
 	if s, ok := top["sign"]; ok {
-		_ = json.Unmarshal(s, &sign)
+		_ = json.Unmarshal(s, &r.sign)
+	}
+	if s, ok := top["alipay_cert_sn"]; ok {
+		_ = json.Unmarshal(s, &r.certSN)
+	}
+	return r, nil
+}
+
+// verifiedBy 用 pub 校验响应签名。
+func (r *rawResponse) verifiedBy(pub *rsa.PublicKey) bool {
+	if rsa2Verify(pub, r.raw, r.sign) == nil {
+		return true
+	}
+	// 部分网关会把 / 转义成 \/ 后再返回，签名是对未转义文本做的。
+	return rsa2Verify(pub, bytes.ReplaceAll(r.raw, []byte(`\/`), []byte(`/`)), r.sign) == nil
+}
+
+// parseResponseWith 解析并验签同步响应：先用配置的支付宝公钥 pub 验签；不通过且 rotated 非空、
+// 响应带有 alipay_cert_sn 时，由 rotated 给出该序列号对应的（轮换后的）公钥再验一次。
+func parseResponseWith(method string, body []byte, pub *rsa.PublicKey, rotated func(certSN string) (*rsa.PublicKey, error)) (response, error) {
+	r, err := splitResponse(method, body)
+	if err != nil {
+		return nil, err
 	}
 	// alipay.system.oauth.token 等少数接口成功时没有 code 字段，这里统一按 code 判断业务结果。
-	success := node.str("code") == "10000"
+	success := r.node.str("code") == "10000"
 
-	if sign == "" {
+	if r.sign == "" {
 		// 网关级错误（如应用未上线、签名错误）不带签名：可以作为失败展示，但绝不接受未签名的「成功」。
 		if success {
 			return nil, &chutil.NetError{Err: errors.New("支付宝返回数据缺少签名")}
 		}
-		return nil, nodeError(node)
+		return nil, nodeError(r.node)
 	}
-	if rsa2Verify(pub, raw, sign) != nil {
-		// 部分网关会把 / 转义成 \/ 后再返回，签名是对未转义文本做的。
-		unescaped := bytes.ReplaceAll(raw, []byte(`\/`), []byte(`/`))
-		if rsa2Verify(pub, unescaped, sign) != nil {
+	if !r.verifiedBy(pub) {
+		if rotated == nil || r.certSN == "" {
 			return nil, &chutil.NetError{Err: errors.New("对返回数据使用支付宝公钥验签失败，请检查支付宝公钥配置")}
+		}
+		key, err := rotated(r.certSN)
+		if err != nil {
+			return nil, err
+		}
+		if !r.verifiedBy(key) {
+			return nil, &chutil.NetError{Err: errors.New("对返回数据使用支付宝公钥证书验签失败，请检查支付宝公钥证书配置")}
 		}
 	}
 	if !success {
-		return nil, nodeError(node)
+		return nil, nodeError(r.node)
 	}
-	return node, nil
+	return r.node, nil
 }
 
 func nodeError(node response) *apiError {
@@ -316,5 +394,7 @@ func nodeError(node response) *apiError {
 		Msg:     node.str("msg"),
 		SubCode: node.str("sub_code"),
 		SubMsg:  node.str("sub_msg"),
+
+		RetryFlag: node.str("retry_flag"),
 	}
 }

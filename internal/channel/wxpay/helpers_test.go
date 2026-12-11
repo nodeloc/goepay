@@ -165,7 +165,7 @@ func newPlugin(client *http.Client) *Plugin {
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:    func() time.Time { return fixedNow },
 	}, WithRand(zeroReader{}))
-	p.scanFirstWait, p.scanInterval = time.Millisecond, time.Millisecond
+	p.scanFirstWait, p.scanInterval, p.reverseInterval = time.Millisecond, time.Millisecond, time.Millisecond
 	return p
 }
 
