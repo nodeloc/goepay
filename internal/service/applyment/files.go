@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,6 +19,19 @@ import (
 
 // MaxFileSize 是单个进件材料的大小上限（5 MiB，与微信支付图片上传上限一致）。
 const MaxFileSize = 5 << 20
+
+// 每个商户的进件材料配额。材料加密后存在数据库里（apply_files.data），没有配额时一个商户账号凭上传限速
+// （每分钟 60 个 × 5 MiB）一天就能写入几百 GB。一次进件通常只需要十几张图片，下面的额度对正常使用绰绰有余：
+//   - 24 小时内最多新增 uploadDayFiles 个 / uploadDayBytes 字节；
+//   - 累计最多保存 uploadTotalFiles 个 / uploadTotalBytes 字节（内容相同的文件去重复用，不重复计数）。
+//
+// 并发上传时可能略微超出（先查后写，不加锁）；上限本身留有余量，不追求精确。
+var (
+	uploadDayFiles         = 100
+	uploadDayBytes   int64 = 200 << 20
+	uploadTotalFiles       = 1000
+	uploadTotalBytes int64 = 1 << 30
+)
 
 // SniffMime 按文件内容（魔数）判断类型，只接受 jpg / png / bmp / pdf；不认识时返回空串。
 // 不信任文件名与客户端声明的 Content-Type。
@@ -63,6 +77,7 @@ type UploadInput struct {
 	Kind           string // image / file
 	Name           string
 	Data           []byte
+	SkipQuota      bool // 不检查商户的上传配额（仅供后台管理员代传时使用；不得来自请求参数）
 }
 
 // Upload 校验并加密保存一份进件材料。同一商户、同一渠道下内容相同的文件直接复用。
@@ -95,6 +110,11 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (*model.ApplyFile,
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
+	if !in.SkipQuota {
+		if err := s.checkUploadQuota(ctx, in.MerchantID, int64(len(in.Data))); err != nil {
+			return nil, err
+		}
+	}
 	sealed, err := s.d.Secret.SealBytes(in.Data)
 	if err != nil {
 		return nil, err
@@ -105,6 +125,22 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (*model.ApplyFile,
 		return nil, err
 	}
 	return f, nil
+}
+
+// checkUploadQuota 检查商户再保存 size 字节的材料是否超出配额（见 uploadDayFiles 等）。
+func (s *Service) checkUploadQuota(ctx context.Context, merchantID, size int64) error {
+	files, bytes, dayFiles, dayBytes, err := store.ApplyFileUsage(ctx, s.d.Pool, merchantID, s.d.Now().Add(-24*time.Hour))
+	if err != nil {
+		return err
+	}
+	if dayFiles >= uploadDayFiles || dayBytes+size > uploadDayBytes {
+		return model.TooMany("最近 24 小时上传的进件材料过多，请稍后再试")
+	}
+	if files >= uploadTotalFiles || bytes+size > uploadTotalBytes {
+		s.d.Logger.WarnContext(ctx, "applyment: 商户的进件材料已达到存储上限", "merchant_id", merchantID, "files", files, "bytes", bytes)
+		return model.Rejected("进件材料的存储空间已用完，请联系平台处理后再上传")
+	}
+	return nil
 }
 
 // File 读取并解密一份材料。merchantID 非 0 时必须属于该商户，否则按不存在处理。

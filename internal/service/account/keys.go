@@ -63,7 +63,7 @@ func (s *Service) ResetAPIKey(ctx context.Context, merchantID int64, password, i
 	return key, nil
 }
 
-// SetPublicKey 设置 / 更换商户 RSA 公钥（V2 接口验签用）。接受 PEM 或 base64(DER)，必须是不低于 2048 位的 RSA 公钥；
+// SetPublicKey 设置 / 更换商户 RSA 公钥（V2 接口验签用）。接受 PEM 或 base64(DER)，必须是 2048~4096 位、指数 65537 的 RSA 公钥；
 // 落库为规整后的 base64(PKIX DER)。传空串表示清除——仅当签名方式不是「仅 RSA」时允许。
 func (s *Service) SetPublicKey(ctx context.Context, merchantID int64, publicKey, password, ip string) (*model.Merchant, error) {
 	publicKey = strings.TrimSpace(publicKey)
@@ -74,8 +74,13 @@ func (s *Service) SetPublicKey(ctx context.Context, merchantID int64, publicKey,
 	if publicKey != "" {
 		var err error
 		if norm, err = sign.NormalizePublicKey(publicKey); err != nil {
-			if errors.Is(err, sign.ErrWeakKey) {
+			switch {
+			case errors.Is(err, sign.ErrWeakKey):
 				return nil, model.BadRequest("RSA 公钥长度不足，至少需要 2048 位")
+			case errors.Is(err, sign.ErrKeyTooLarge):
+				return nil, model.BadRequest("RSA 公钥过长，最多支持 4096 位")
+			case errors.Is(err, sign.ErrKeyExponent):
+				return nil, model.BadRequest("RSA 公钥的指数必须是 65537（OpenSSL 等工具的默认值）")
 			}
 			return nil, model.BadRequest("不是合法的 RSA 公钥，请粘贴 PEM 或 Base64 格式的公钥")
 		}
@@ -123,6 +128,11 @@ func (s *Service) SetKeyLogin(ctx context.Context, merchantID int64, enabled boo
 	m, err := s.reauth(ctx, merchantID, password, ip)
 	if err != nil {
 		return nil, err
+	}
+	if enabled && !m.KeyLogin {
+		if err := s.requireVerifiedEmail(ctx, m); err != nil {
+			return nil, err
+		}
 	}
 	if m.KeyLogin != enabled {
 		if _, err := store.MerchantUpdate(ctx, s.d.Pool, merchantID, store.Fields{"key_login": enabled}); err != nil {

@@ -17,6 +17,8 @@ import { createSessions, fail, newToken, ok, paginate, str, type MockHandler, ty
 // ---------- 常量 ----------
 
 const EMAIL_CODE = '246810';
+/** 找回密码的邮箱验证码是 8 位（其余场景 6 位）。 */
+const RESET_CODE = '24681012';
 const TOTP_CODE = '123456';
 const TOTP_SECRET = 'MOCKSECRETMOCKSECRETMOCKSECRET23';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1237,7 +1239,7 @@ export const merchantMock: MockRoutes = {
       if (req.headers['x-csrf-token'] !== s.csrf) return fail(403, 'CSRF 校验失败，请刷新页面后重试');
       if (m.email === email) return fail(400, '新邮箱不能与当前邮箱相同');
     }
-    return ok({ expires_in: 300 }, { msg: `mock：验证码为 ${EMAIL_CODE}` });
+    return ok({ expires_in: 300 }, { msg: `mock：验证码为 ${scene === 'reset' ? RESET_CODE : EMAIL_CODE}` });
   },
 
   'POST /auth/register': (req) => {
@@ -1261,10 +1263,11 @@ export const merchantMock: MockRoutes = {
     if (!EMAIL_RE.test(email)) return fail(400, '邮箱地址格式不正确');
     if (password.length < 8 || password.length > 128) return fail(400, '密码长度应为 8–128 个字符');
     const found = ACCOUNTS.find((m) => m.email === email);
-    if (!found || str(req.body.email_code) !== EMAIL_CODE) return fail(422, '邮箱验证码错误或已过期', undefined, 1103);
+    if (!found || str(req.body.email_code) !== RESET_CODE) return fail(422, '邮箱验证码错误或已过期', undefined, 1103);
     found.password = password;
     revokeOthers(found, '');
-    return ok(null);
+    // 重设密码后仍然有效的其它登录方式（真实后端按账号实际情况返回）
+    return ok({ bindings: [], key_login: found.key_login, reclaimed: false });
   },
 
   // —— 3. 概览与字典 ——
@@ -1403,6 +1406,7 @@ export const merchantMock: MockRoutes = {
   'POST /settle/apply': authed((req, m) => {
     const st = storeOf(m);
     let amount = amountOf(req);
+    checkPassword(req, m);
     const cfg = settleConfig(m, amount);
     if (!cfg.can_apply) reject(422, cfg.reason);
     if (amount === 0) amount = m.balance;

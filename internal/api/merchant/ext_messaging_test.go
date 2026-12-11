@@ -119,7 +119,16 @@ func TestNoticeHTTP(t *testing.T) {
 		t.Fatalf("通知配置不正确：%s", cfg.Raw)
 	}
 	const secret = "merchant-webhook-secret-123"
-	rv := c.post("/notice/receivers", map[string]any{"kind": "webhook", "name": "我的系统", "url": up.URL + "/x", "secret": secret}).ok()
+	// 新增 / 修改接收地址要二次验证登录密码：只有会话不能加外发地址
+	hook := map[string]any{"kind": "webhook", "name": "我的系统", "url": up.URL + "/x", "secret": secret}
+	c.post("/notice/receivers", hook).fail(http.StatusBadRequest, 0)
+	hook["password"] = "wrong-password-1"
+	c.post("/notice/receivers", hook).fail(http.StatusUnprocessableEntity, account.CodeBadPassword)
+	if n := len(c.get("/notice/receivers").ok().list("items")); n != 0 {
+		t.Fatal("未通过二次验证不应创建接收地址")
+	}
+	hook["password"] = testPassword
+	rv := c.post("/notice/receivers", hook).ok()
 	rv.noSecrets(secret)
 	id := int64(rv.num("id"))
 	if rv.str("hint") == "" || rv.str("kind") != "webhook" {
@@ -128,6 +137,12 @@ func TestNoticeHTTP(t *testing.T) {
 	c.get("/notice/receivers").ok().noSecrets(secret)
 	if r := c.post("/notice/receivers/"+itoa(id)+"/test", nil).ok(); !r.boolean("ok") || hits.Load() != 1 {
 		t.Fatalf("测试发送失败：%s", r.Raw)
+	}
+	c.put("/notice/receivers/"+itoa(id), map[string]any{"name": "改名", "url": up.URL + "/y"}).fail(http.StatusBadRequest, 0)
+	c.put("/notice/receivers/"+itoa(id), map[string]any{"name": "改名", "url": up.URL + "/y", "password": "wrong-password-1"}).
+		fail(http.StatusUnprocessableEntity, account.CodeBadPassword)
+	if r := c.put("/notice/receivers/"+itoa(id), map[string]any{"name": "我的系统二", "password": testPassword}).ok(); r.str("name") != "我的系统二" {
+		t.Fatalf("修改接收地址响应不正确：%s", r.Raw)
 	}
 	c.put("/notice/subscriptions/order_paid", map[string]any{"enabled": true, "receiver_ids": []int64{id}, "params": map[string]string{"min_amount": "1"}}).ok()
 	subs := c.get("/notice/subscriptions").ok()
@@ -145,7 +160,7 @@ func TestNoticeHTTP(t *testing.T) {
 	if d := c.get("/notice/deliveries").ok(); int(d.num("total")) != 1 || d.str("items.0.event_title") != "测试消息" {
 		t.Fatalf("投递记录不正确：%s", d.Raw)
 	}
-	if e.audits(m.ID, "merchant.notice.receiver") != 1 || e.audits(m.ID, "merchant.notice.subscription") != 1 {
+	if e.audits(m.ID, "merchant.notice.receiver") != 2 || e.audits(m.ID, "merchant.notice.subscription") != 1 {
 		t.Fatal("修改接收地址与订阅应写审计")
 	}
 

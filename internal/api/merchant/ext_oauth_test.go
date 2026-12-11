@@ -176,3 +176,40 @@ func TestOAuthHTTPUnboundBindAndAccountRoutes(t *testing.T) {
 		t.Fatalf("绑定关系不正确：%+v %v", id, err)
 	}
 }
+
+// 回归（安全审查 D13）：回调失败时带给前端的 error 是固定代号而不是可读文案——地址栏里的内容任何人都能构造，
+// 前端只按代号查表显示，不原样显示参数内容。
+func TestOAuthCallbackErrorIsFixedCode(t *testing.T) {
+	e, _, _ := setupOAuth(t)
+	c := e.client()
+	st := c.post("/auth/oauth/wechat/start", map[string]any{}).ok()
+	state := st.str("state")
+
+	loc := func(r *resp) url.Values {
+		t.Helper()
+		u, err := url.Parse(r.Header.Get("Location"))
+		if r.Status != http.StatusFound || err != nil || u.Path != "/merchant/oauth/callback" {
+			t.Fatalf("回调失败应 302 回前端：%d %s", r.Status, r.Header.Get("Location"))
+		}
+		return u.Query()
+	}
+	// 上游拒绝了这个 code（没有登记过）：upstream
+	if q := loc(c.get("/auth/oauth/wechat/callback?code=no-such-code&state=" + state)); q.Get("error") != "upstream" && q.Get("error") != "failed" {
+		t.Fatalf("上游失败应归为固定代号：%v", q)
+	}
+	// state 不存在：state
+	bogus := strings.Repeat("ab", 32)
+	if q := loc(c.get("/auth/oauth/wechat/callback?code=x&state=" + bogus)); q.Get("error") != "state" {
+		t.Fatalf("state 无效应返回代号 state：%v", q)
+	}
+	// 不管原因是什么，error 都只能是小写字母代号
+	for _, path := range []string{
+		"/auth/oauth/wechat/callback?code=" + url.QueryEscape("<script>alert(1)</script>") + "&state=" + state,
+		"/auth/oauth/wechat/callback?state=" + state,
+	} {
+		code := loc(c.get(path)).Get("error")
+		if code == "" || strings.Trim(code, "abcdefghijklmnopqrstuvwxyz") != "" {
+			t.Fatalf("error 应为固定代号：%q", code)
+		}
+	}
+}

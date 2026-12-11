@@ -2,7 +2,7 @@
 // API 密钥（查看、重置、配置 RSA 公钥）、授权域名、测试支付与余额充值、收款码、概览数据、邮件发送。
 //
 // 约定：
-//   - 登录流程按 auth 包文档里的模板实现（CheckLogin → VerifyPassword → LoginFailed/LoginSucceededFrom → CreateSession）；
+//   - 登录流程按 auth 包文档里的模板实现（Check → VerifyPasswordContext → Failed/Succeeded → CreateSession）；
 //     旧商户口令校验时 legacySalt 传商户 ID 的十进制字符串，校验成功且 needsRehash 时立即用 auth.HashPassword 升级；
 //   - 敏感操作（查看/重置密钥、改结算账号、改邮箱、解绑 TOTP 等）先经 Reauth 二次验证登录密码，失败计入限速，并写审计日志；
 //   - 找回密码后吊销全部会话；自助改密、重置密钥、关闭 TOTP 后吊销「其它」会话（当前会话刚通过二次验证，予以保留）；
@@ -87,6 +87,8 @@ const (
 	CodeBadPassword = 1101 // 二次验证的登录密码不正确
 	CodeNoPassword  = 1102 // 账号尚未设置登录密码
 	CodeBadCode     = 1103 // 邮箱验证码错误或已过期
+
+	CodeEmailUnverified = 1104 // 登录邮箱尚未验证归属，不能绑定其它登录方式 / 开启密钥登录
 )
 
 // 审计动作名（audit_logs.action）。登录相关沿用 auth.ActionLogin / ActionLoginFail / ActionLogout。

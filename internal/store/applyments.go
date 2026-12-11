@@ -224,6 +224,15 @@ func ApplyFileInsert(ctx context.Context, q db.Querier, f *model.ApplyFile) erro
 	).Scan(&f.ID, &f.CreatedAt)
 }
 
+// ApplyFileUsage 返回商户已保存的进件材料个数与总字节数（全部 / since 之后上传的），用于上传配额。
+func ApplyFileUsage(ctx context.Context, q db.Querier, merchantID int64, since time.Time) (files int, bytes int64, recentFiles int, recentBytes int64, err error) {
+	err = q.QueryRow(ctx, `
+		SELECT count(*), COALESCE(sum(size), 0),
+		       count(*) FILTER (WHERE created_at >= $2), COALESCE(sum(size) FILTER (WHERE created_at >= $2), 0)
+		FROM apply_files WHERE merchant_id = $1`, merchantID, since).Scan(&files, &bytes, &recentFiles, &recentBytes)
+	return
+}
+
 // ApplyFileSetUpstream 记录文件在上游的标识（如微信的 media_id）。
 func ApplyFileSetUpstream(ctx context.Context, q db.Querier, id int64, upstreamID string) error {
 	_, err := execN(ctx, q, `UPDATE apply_files SET upstream_id = $2 WHERE id = $1`, id, upstreamID)

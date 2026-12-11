@@ -7,7 +7,6 @@ import {
   FormField,
   IconButton,
   Input,
-  Modal,
   Pagination,
   PasswordInput,
   RowActions,
@@ -30,8 +29,9 @@ import {
   type Column,
   type Tone,
 } from '@goepay/ui';
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
+import { SensitiveDialog } from '../../components/SensitiveDialog';
 import { cleanAmount } from '../../lib/format';
 import { useGet, useInvalidate } from '../../lib/query';
 import type { NoticeConfig, NoticeDelivery, NoticeParamDef, NoticeReceiver, NoticeSubscription } from '../../types';
@@ -275,12 +275,11 @@ function Receivers({ cfg, receivers }: { cfg: NoticeConfig; receivers: NoticeRec
   );
 }
 
-type RErrors = Partial<Record<'name' | 'email' | 'url' | 'secret' | 'token' | 'chat_id' | 'form', string>>;
+type RErrors = Partial<Record<'name' | 'email' | 'url' | 'secret' | 'token' | 'chat_id', string>>;
 
 function ReceiverDialog({ cfg, receiver, onClose }: { cfg: NoticeConfig; receiver: NoticeReceiver | null; onClose: () => void }) {
   const api = useApi();
   const invalidate = useInvalidate();
-  const formId = useId();
   const editing = receiver != null;
   const [kind, setKind] = useState(receiver?.kind ?? cfg.kinds[0]?.kind ?? 'webhook');
   const [name, setName] = useState(receiver?.name ?? '');
@@ -291,13 +290,10 @@ function ReceiverDialog({ cfg, receiver, onClose }: { cfg: NoticeConfig; receive
   const [token, setToken] = useState('');
   const [chatId, setChatId] = useState(receiver?.chat_id ?? '');
   const [errors, setErrors] = useState<RErrors>({});
-  const [busy, setBusy] = useState(false);
   const keep = editing ? T.keepHint(receiver.hint) : undefined;
   const note = cfg.kinds.find((k) => k.kind === kind)?.note;
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (busy) return;
+  const validate = (): boolean => {
     const fe: RErrors = {};
     const n = name.trim();
     if (!n || [...n].length > 32) fe.name = T.nameRequired;
@@ -310,8 +306,12 @@ function ReceiverDialog({ cfg, receiver, onClose }: { cfg: NoticeConfig; receive
       if (!chatId.trim()) fe.chat_id = T.required;
     }
     setErrors(fe);
-    if (Object.keys(fe).length > 0) return;
-    const body: Record<string, unknown> = { name: n, status: enabled ? 1 : 0 };
+    return Object.keys(fe).length === 0;
+  };
+
+  // 接收地址决定通知发往哪里，新增 / 修改都要二次验证登录密码（SensitiveDialog 负责密码框与密码错误提示）
+  const submit = async (password: string) => {
+    const body: Record<string, unknown> = { name: name.trim(), status: enabled ? 1 : 0, password };
     if (!editing) body.kind = kind;
     const put = (k: string, v: string) => {
       if (v.trim()) body[k] = v.trim();
@@ -323,80 +323,53 @@ function ReceiverDialog({ cfg, receiver, onClose }: { cfg: NoticeConfig; receive
       put('token', token);
       body.chat_id = chatId.trim();
     }
-    setBusy(true);
-    try {
-      if (editing) await api.put(`/notice/receivers/${receiver.id}`, body);
-      else await api.post('/notice/receivers', body);
-      toast.success(T.saved);
-      invalidate('/notice/receivers', '/notice/subscriptions');
-      onClose();
-    } catch (err) {
-      setErrors({ form: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
+    if (editing) await api.put(`/notice/receivers/${receiver.id}`, body);
+    else await api.post('/notice/receivers', body);
+    toast.success(T.saved);
+    invalidate('/notice/receivers', '/notice/subscriptions');
+    onClose();
   };
 
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title={editing ? T.editTitle : T.addTitle}
-      width={520}
-      busy={busy}
-      closeOnScrim={false}
-      footer={
+    <SensitiveDialog open onClose={onClose} title={editing ? T.editTitle : T.addTitle} width={520} confirmText={T.save} validate={validate} onSubmit={submit}>
+      <FormField label={T.kind} required help={note}>
+        <Select options={cfg.kinds.map((k) => ({ value: k.kind, label: k.title }))} value={kind} onChange={setKind} disabled={editing} />
+      </FormField>
+      <FormField label={T.name} required error={errors.name}>
+        <Input name="name" autoComplete="off" maxLength={32} placeholder={T.namePh} value={name} onValueChange={setName} data-autofocus />
+      </FormField>
+      {kind === 'email' && (
+        <FormField label={T.email} required={!editing} error={errors.email} help={keep}>
+          <Input name="email" type="email" autoComplete="off" spellCheck={false} value={email} onValueChange={setEmail} />
+        </FormField>
+      )}
+      {(kind === 'wecom' || kind === 'dingtalk' || kind === 'webhook') && (
+        <FormField label={kind === 'wecom' ? T.wecomUrl : kind === 'dingtalk' ? T.dingUrl : T.hookUrl} required={!editing} error={errors.url} help={keep}>
+          <Input name="url" autoComplete="off" spellCheck={false} placeholder="https://" value={url} onValueChange={setUrl} />
+        </FormField>
+      )}
+      {kind === 'dingtalk' && (
+        <FormField label={T.dingSecret} error={errors.secret} help={T.dingSecretHelp}>
+          <PasswordInput name="secret" autoComplete="off" spellCheck={false} value={secret} onValueChange={setSecret} />
+        </FormField>
+      )}
+      {kind === 'webhook' && (
+        <FormField label={T.hookSecret} required={!editing} error={errors.secret} help={editing ? keep : T.hookHelp}>
+          <PasswordInput name="secret" autoComplete="off" spellCheck={false} maxLength={128} value={secret} onValueChange={setSecret} />
+        </FormField>
+      )}
+      {kind === 'telegram' && (
         <>
-          <Button onClick={onClose} disabled={busy}>
-            {T.cancel}
-          </Button>
-          <Button type="submit" form={formId} variant="primary" loading={busy}>
-            {T.save}
-          </Button>
+          <FormField label={T.tgToken} required={!editing} error={errors.token} help={keep}>
+            <PasswordInput name="token" autoComplete="off" spellCheck={false} value={token} onValueChange={setToken} />
+          </FormField>
+          <FormField label={T.tgChat} required error={errors.chat_id} help={T.tgChatHelp}>
+            <Input name="chat_id" autoComplete="off" spellCheck={false} value={chatId} onValueChange={setChatId} />
+          </FormField>
         </>
-      }
-    >
-      <form id={formId} className="mc-form" onSubmit={submit} noValidate>
-        <FormField label={T.kind} required help={note}>
-          <Select options={cfg.kinds.map((k) => ({ value: k.kind, label: k.title }))} value={kind} onChange={setKind} disabled={editing} />
-        </FormField>
-        <FormField label={T.name} required error={errors.name}>
-          <Input name="name" autoComplete="off" maxLength={32} placeholder={T.namePh} value={name} onValueChange={setName} data-autofocus />
-        </FormField>
-        {kind === 'email' && (
-          <FormField label={T.email} required={!editing} error={errors.email} help={keep}>
-            <Input name="email" type="email" autoComplete="off" spellCheck={false} value={email} onValueChange={setEmail} />
-          </FormField>
-        )}
-        {(kind === 'wecom' || kind === 'dingtalk' || kind === 'webhook') && (
-          <FormField label={kind === 'wecom' ? T.wecomUrl : kind === 'dingtalk' ? T.dingUrl : T.hookUrl} required={!editing} error={errors.url} help={keep}>
-            <Input name="url" autoComplete="off" spellCheck={false} placeholder="https://" value={url} onValueChange={setUrl} />
-          </FormField>
-        )}
-        {kind === 'dingtalk' && (
-          <FormField label={T.dingSecret} error={errors.secret} help={T.dingSecretHelp}>
-            <PasswordInput name="secret" autoComplete="off" spellCheck={false} value={secret} onValueChange={setSecret} />
-          </FormField>
-        )}
-        {kind === 'webhook' && (
-          <FormField label={T.hookSecret} required={!editing} error={errors.secret} help={editing ? keep : T.hookHelp}>
-            <PasswordInput name="secret" autoComplete="off" spellCheck={false} maxLength={128} value={secret} onValueChange={setSecret} />
-          </FormField>
-        )}
-        {kind === 'telegram' && (
-          <>
-            <FormField label={T.tgToken} required={!editing} error={errors.token} help={keep}>
-              <PasswordInput name="token" autoComplete="off" spellCheck={false} value={token} onValueChange={setToken} />
-            </FormField>
-            <FormField label={T.tgChat} required error={errors.chat_id} help={T.tgChatHelp}>
-              <Input name="chat_id" autoComplete="off" spellCheck={false} value={chatId} onValueChange={setChatId} />
-            </FormField>
-          </>
-        )}
-        <Switch label={T.status} checked={enabled} onCheckedChange={setEnabled} />
-        {errors.form && <Alert tone="danger">{errors.form}</Alert>}
-      </form>
-    </Modal>
+      )}
+      <Switch label={T.status} checked={enabled} onCheckedChange={setEnabled} />
+    </SensitiveDialog>
   );
 }
 

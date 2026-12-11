@@ -279,12 +279,13 @@ func TestLoginLockoutScopedToSource(t *testing.T) {
 	}
 }
 
-// 回归（安全审查 M-3）：分布式爆破（每个来源只试几次）在修复前永远不会触发任何硬锁定。
-// 账号（不分来源）累计失败 20 次后硬锁定 15 分钟：锁定期间从任何来源、即使口令正确也拒绝，
-// 提示与其它锁定相同；首次锁定发出安全告警。
+// 回归（安全审查 M-3 / D1）：分布式爆破（每个来源只试几次）在修复前永远不会触发任何硬锁定。
+// 账号（不分来源）累计失败 20 次后进入「受攻击」状态 15 分钟：在该账号上失败过的来源一律拒绝，
+// 提示与其它锁定相同；首次进入发出安全告警。从未失败过的来源仍可尝试（否则任何人都能把别人的账号锁死）。
 func TestAccountHardLock(t *testing.T) {
 	e := newEnv(t, false)
-	e.a.SetLoginDelayForTest(func(context.Context, time.Duration) {})
+	var delays []time.Duration
+	e.a.SetLoginDelayForTest(func(_ context.Context, d time.Duration) { delays = append(delays, d) })
 	var alerts []auth.SecurityAlert
 	e.a.SetAlert(func(_ context.Context, a auth.SecurityAlert) { alerts = append(alerts, a) })
 	const acct, user = "Boss@Example.com", "198.51.100.20"
@@ -298,28 +299,46 @@ func TestAccountHardLock(t *testing.T) {
 		}
 	}
 	if res.AccountFail != 20 || res.LockedFor != 15*time.Minute || res.Remaining != 0 {
-		t.Fatalf("第 20 次应锁定账号 15 分钟：%+v", res)
+		t.Fatalf("第 20 次应让失败过的来源锁定 15 分钟：%+v", res)
 	}
 	if len(alerts) != 1 || alerts[0].Event != auth.AlertAccountLocked || alerts[0].Kind != auth.KindMerchant ||
 		alerts[0].Account != "boss@example.com" || alerts[0].Fails != 20 {
 		t.Fatalf("应发出一次账号锁定告警：%+v", alerts)
 	}
-	// 从从未失败过的来源登录（CheckLogin 在验证口令之前，口令正确也到不了验证）
-	err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, user)
+	// 失败过的来源（哪怕只失败过 2 次）：受攻击期间一律拒绝
+	err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, "203.0.113.10")
 	if !errors.Is(err, model.ErrLoginLocked) || !strings.Contains(err.Error(), "登录失败次数过多") {
-		t.Fatalf("账号锁定期间任何来源都应被拒：%v", err)
+		t.Fatalf("受攻击期间失败过的来源应被拒：%v", err)
 	}
-	// 继续失败延长锁定，但不重复告警
+	// 从未失败过的来源仍可尝试，只是有渐进延迟
+	delays = nil
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, user); err != nil {
+		t.Fatalf("从未失败过的来源不应被别人锁住：%v", err)
+	}
+	if len(delays) != 1 || delays[0] != 5*time.Second {
+		t.Fatalf("陌生来源应有渐进延迟：%v", delays)
+	}
+	// 继续失败延长受攻击状态，但不重复告警
 	_, _ = e.a.LoginFailed(e.ctx, auth.KindMerchant, acct, "203.0.113.200")
 	if len(alerts) != 1 {
-		t.Fatalf("锁定期间不应重复告警：%d", len(alerts))
+		t.Fatalf("受攻击期间不应重复告警：%d", len(alerts))
 	}
-	// 管理员解锁
+	// 15 分钟内没有新的失败：状态解除，之前失败过的来源恢复（它们自己的阶梯都没到）
+	e.advance(16 * time.Minute)
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, "203.0.113.10"); err != nil {
+		t.Fatalf("受攻击状态到期后应放行：%v", err)
+	}
+	// 再失败一次（窗口内累计仍 ≥ 20）重新进入；管理员解锁后全部清除
+	_, _ = e.a.LoginFailed(e.ctx, auth.KindMerchant, acct, "203.0.113.201")
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, "203.0.113.10"); !errors.Is(err, model.ErrLoginLocked) {
+		t.Fatalf("重新进入受攻击状态后失败过的来源应被拒：%v", err)
+	}
 	if err := e.a.Unlock(e.ctx, auth.KindMerchant, acct); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, user); err != nil {
-		t.Fatalf("手动解锁后应放行：%v", err)
+	delays = nil
+	if err := e.a.CheckLogin(e.ctx, auth.KindMerchant, acct, "203.0.113.10"); err != nil || len(delays) != 0 {
+		t.Fatalf("手动解锁后应放行且不再延迟：%v %v", err, delays)
 	}
 }
 

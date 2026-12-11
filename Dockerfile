@@ -14,11 +14,13 @@
 
 # ---------------------------------------------------------------- 1. 前端（管理后台 + 商户中心）
 FROM --platform=$BUILDPLATFORM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS web
-ARG PNPM_VERSION=11.2.2
-RUN npm install --global --no-audit --no-fund "pnpm@${PNPM_VERSION}"
 WORKDIR /src/web
 # 先只拷贝依赖清单，充分利用层缓存
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+# pnpm 由 Node 自带的 corepack 安装：版本只在 web/package.json 的 packageManager 字段里维护（与 CI 的
+# pnpm/action-setup 取自同一处），corepack 下载时校验 npm 注册表对该版本的签名；
+# packageManager 带 +sha512.<摘要> 后缀时还会按摘要校验。
+RUN corepack enable pnpm && corepack install
 COPY web/apps/admin/package.json apps/admin/
 COPY web/apps/merchant/package.json apps/merchant/
 COPY web/packages/ui/package.json packages/ui/

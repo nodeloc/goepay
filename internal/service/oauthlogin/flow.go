@@ -415,6 +415,10 @@ func (s *Service) BindAfterLogin(ctx context.Context, merchantID int64, ticket, 
 
 // bind 写入绑定关系并审计。唯一冲突时区分「身份已被占用」与「本商户已绑定同类身份」。
 func (s *Service) bind(ctx context.Context, merchantID int64, ident model.MerchantIdentity, ip string) error {
+	// 登录邮箱从未验证过归属的账号不能绑定第三方登录：否则抢注别人邮箱的人可以给自己留一个登录入口
+	if err := s.d.Account.RequireVerifiedEmail(ctx, merchantID); err != nil {
+		return err
+	}
 	ident.MerchantID = merchantID
 	if err := store.IdentityInsert(ctx, s.d.Pool, &ident); err != nil {
 		if db.IsUniqueViolation(err) {

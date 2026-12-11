@@ -3,7 +3,7 @@
 // 约定：
 //   - 响应一律用 httpx 信封（OK / Paged / Fail）；字段 snake_case，金额为元字符串，费率为百分比字符串，时间 RFC3339；
 //   - 除 /auth/* 的登录、注册、找回密码外，全部路由都经过 a.Auth.RequireMerchant（含 CSRF 校验）与 withMerchant
-//     （每次请求重新读取商户行：被停用的账号立即失效，不依赖会话快照）；
+//     （每次请求重新读取商户行：被停用的账号立即失效，不依赖会话快照；待审核的账号只放行 pendingAllowed 白名单）；
 //   - 数据范围只认会话里的商户 ID（auth.MerchantID），绝不信任请求里传来的商户 ID；按单号 / ID 访问的接口都经
 //     account.XxxOf 做归属校验，越权访问与记录不存在一样返回 404；
 //   - 对外一律输出本包自己组装的 DTO，不直接序列化 model 结构体，避免把内部字段（利润、通道、密文等）带出去；
@@ -16,6 +16,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -191,8 +192,49 @@ func (h *handler) withMerchant(next http.Handler) http.Handler {
 			httpx.Fail(w, r, model.Unauthorized("账号已被停用，如有疑问请联系平台"))
 			return
 		}
+		// 待审核商户只能查看审核状态、维护自己的账号与实名资料：其余接口（密钥、域名、邀请码、进件材料、
+		// 通知地址、资金操作等）一律拒绝，避免未经审核的账号占用平台资源或提前铺设收款 / 触达配置
+		if m.Status == model.MerchantPending && !pendingAllowed(r.Method, routePath(r)) {
+			httpx.Fail(w, r, errPendingReview)
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), merchantCtxKey{}, m)))
 	})
+}
+
+// errPendingReview 待审核商户访问白名单之外的接口（与 account/tools.go 的提示一致）。
+var errPendingReview = model.Forbidden("账号正在审核中，审核通过后才能使用该功能")
+
+// routePath 返回本次请求命中的路由模板（相对 Prefix，如 /orders/{trade_no}）。按路由模板而不是原始路径判断，
+// 不受路径编码 / 归一化差异影响；取不到（不经 chi 调用）时返回空串，即一律不放行。
+func routePath(r *http.Request) string {
+	rc := chi.RouteContext(r.Context())
+	if rc == nil {
+		return ""
+	}
+	return strings.TrimPrefix(rc.RoutePattern(), Prefix)
+}
+
+// pendingAllowed 报告待审核商户能否访问路由 path（相对 Prefix 的路由模板）。白名单按「审核期间确实需要」收到最小：
+// 会话、概览 / 公告 / 字典（控制台首页显示审核状态）、账户资料与安全设置（改密码、二次验证、换绑邮箱手机、
+// 第三方账号、会话管理）、实名认证（审核所需资料）；结算配置只读（资料页展示用）。
+func pendingAllowed(method, path string) bool {
+	switch {
+	case strings.HasPrefix(path, "/auth/"):
+		return true
+	case path == "/account" || strings.HasPrefix(path, "/account/"):
+		return true
+	case path == "/realname" || strings.HasPrefix(path, "/realname/"):
+		return true
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	switch path {
+	case "/overview", "/announcements", "/dict", "/settle/config":
+		return true
+	}
+	return false
 }
 
 // current 返回 withMerchant 放进 context 的商户（本次请求开始时读取的最新值）。
@@ -205,7 +247,7 @@ func merchantKey(r *http.Request) string {
 	if id := auth.MerchantID(r.Context()); id != 0 {
 		return "m" + strconv.FormatInt(id, 10)
 	}
-	return httpx.ClientIP(r)
+	return httpx.ClientKey(r)
 }
 
 // limit 按商户限速（登录后的接口）。

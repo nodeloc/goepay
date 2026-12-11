@@ -50,17 +50,17 @@ func MerchantInsert(ctx context.Context, q db.Querier, m *model.Merchant) error 
 			id, group_id, parent_id, api_key, key_type, public_key, password_hash, email, phone, qq, site_url,
 			settle_type, settle_account, settle_name, status, pay_status, settle_status,
 			refund_enabled, transfer_enabled, key_login, fee_mode, pay_min, pay_max,
-			totp_secret, totp_enabled, settings, remark, last_login_at, created_at, updated_at
+			totp_secret, totp_enabled, settings, remark, last_login_at, created_at, updated_at, email_unverified
 		) VALUES (
 			COALESCE($1, nextval(pg_get_serial_sequence('merchants', 'id'))), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 			$12, $13, $14, $15, $16, $17,
 			$18, $19, $20, $21, $22, $23,
-			$24, $25, $26::jsonb, $27, $28, COALESCE($29, now()), COALESCE($29, now())
+			$24, $25, $26::jsonb, $27, $28, COALESCE($29, now()), COALESCE($29, now()), $30
 		) RETURNING `+cols[model.Merchant](),
 		nullID(m.ID), m.GroupID, m.ParentID, m.APIKey, m.KeyType, m.PublicKey, m.PasswordHash, m.Email, m.Phone, m.QQ, m.SiteURL,
 		m.SettleType, m.SettleAccount, m.SettleName, m.Status, m.PayStatus, m.SettleStatus,
 		m.RefundEnabled, m.TransferEnabled, m.KeyLogin, m.FeeMode, m.PayMin, m.PayMax,
-		m.TOTPSecret, m.TOTPEnabled, jsonOr(m.Settings, "{}"), m.Remark, m.LastLoginAt, nullTime(m.CreatedAt))
+		m.TOTPSecret, m.TOTPEnabled, jsonOr(m.Settings, "{}"), m.Remark, m.LastLoginAt, nullTime(m.CreatedAt), m.EmailUnverified)
 	if err != nil {
 		return err
 	}

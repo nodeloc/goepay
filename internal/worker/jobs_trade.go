@@ -1,16 +1,25 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -517,11 +526,14 @@ func (n *Notifier) send(ctx context.Context, t model.NotifyTask, target string) 
 		if errors.Is(err, httpx.ErrBlockedAddress) {
 			return 0, true, errors.New("通知地址指向内网或保留地址，已拒绝访问")
 		}
+		// 完整的错误只进服务端日志；存进任务、商户能看到的只有归类后的通用描述（见 netErrText）
+		n.Logger.InfoContext(ctx, "worker: 商户回调请求失败", "trade_no", t.TradeNo, "err", netErrDetail(err))
 		return 0, false, errors.New(netErrText(err))
 	}
 	defer resp.Body.Close()
 	body, rerr := httpx.ReadBody(resp, notifyBodyLimit)
 	if rerr != nil && len(body) == 0 {
+		n.Logger.InfoContext(ctx, "worker: 读取商户回调响应失败", "trade_no", t.TradeNo, "code", resp.StatusCode, "err", netErrDetail(rerr))
 		return resp.StatusCode, false, errors.New("读取响应失败：" + netErrText(rerr))
 	}
 	strict := n.Conf != nil && n.Conf.GetString(ctx, sysconf.KeyNotifySuccessMatch) == "1"
@@ -638,7 +650,11 @@ func (n *Notifier) pruneHostsLocked(now time.Time) {
 	}
 }
 
-// netErrText 返回不含请求地址的网络错误描述（*url.Error 的文本带完整 URL，里面有签名）。
+// netErrText 把网络错误归为少数几类通用描述，结果会存入 notify_tasks.last_error、商户在后台能看到。
+//
+// 不能直接用 err.Error()：*url.Error 的文本带完整 URL（里面有签名）；底层错误里有本机使用的 DNS 服务器地址
+// （"lookup x on 10.0.0.2:53"）、解析出来的 IP 与端口、本地端口等内部信息，商户还可以借不同的报错
+// 枚举内网域名、把网关当端口扫描器用。完整的错误只写服务端日志（见 netErrDetail）。
 func netErrText(err error) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
@@ -647,29 +663,84 @@ func netErrText(err error) string {
 		}
 		err = ue.Err
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	var (
+		dnsErr  *net.DNSError
+		certErr *tls.CertificateVerificationError
+		recErr  tls.RecordHeaderError
+		alert   tls.AlertError
+		opErr   *net.OpError
+		netErr  net.Error
+	)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "请求超时"
-	}
-	if errors.Is(err, httpx.ErrTooManyRedirects) {
+	case errors.Is(err, httpx.ErrTooManyRedirects):
 		return "跳转次数过多"
+	case errors.Is(err, httpx.ErrBlockedAddress):
+		return "通知地址指向内网或保留地址，已拒绝访问"
+	case errors.As(err, &dnsErr):
+		return "域名解析失败"
+	case errors.As(err, &certErr), errors.As(err, &recErr), errors.As(err, &alert), isX509Err(err):
+		return "TLS 握手失败（证书无效或协议不兼容）"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "连接被拒绝"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "连接被对方中断"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "请求超时"
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return "无法连接到目标主机"
 	}
-	return "请求失败：" + err.Error()
+	return "请求失败"
 }
 
-// snippet 取响应体的前 100 个字符作为排查线索（去掉控制字符）。
-func snippet(b []byte) string {
-	s := strings.ToValidUTF8(string(b), "?")
-	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, strings.TrimSpace(s))
-	if r := []rune(s); len(r) > 100 {
-		s = string(r[:100]) + "…"
+func isX509Err(err error) bool {
+	var (
+		a x509.UnknownAuthorityError
+		b x509.HostnameError
+		c x509.CertificateInvalidError
+	)
+	return errors.As(err, &a) || errors.As(err, &b) || errors.As(err, &c)
+}
+
+// netErrDetail 返回写服务端日志用的错误详情：去掉 *url.Error 外层（它带着含签名的完整地址），保留底层原因。
+func netErrDetail(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return ue.Op + ": " + ue.Err.Error()
 	}
-	if s == "" {
+	return err.Error()
+}
+
+// snippet 取响应体的前 100 个字节作为排查线索。只回显可打印的文本：
+// 含控制字符或不是合法 UTF-8 的响应（二进制内容）不回显。
+func snippet(b []byte) string {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
 		return "（空响应）"
+	}
+	cut := false
+	if len(b) > 100 {
+		b, cut = b[:100], true
+		// 不在多字节字符中间截断
+		for len(b) > 0 && !utf8.Valid(b) && len(b) > 96 {
+			b = b[:len(b)-1]
+		}
+	}
+	if !utf8.Valid(b) {
+		return "（非文本响应）"
+	}
+	s := string(b)
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+		case unicode.IsControl(r) || !unicode.IsPrint(r) && !unicode.IsSpace(r):
+			return "（非文本响应）"
+		}
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if cut {
+		s += "…"
 	}
 	return s
 }

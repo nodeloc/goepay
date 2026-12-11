@@ -47,6 +47,15 @@ func IdentityDelete(ctx context.Context, q db.Querier, merchantID int64, provide
 	return hit(ctx, q, `DELETE FROM merchant_identities WHERE merchant_id = $1 AND provider = $2`, merchantID, provider)
 }
 
+// IdentityDeleteAll 解除商户的全部身份绑定（第三方账号与手机号验证记录），返回删除的条数。
+func IdentityDeleteAll(ctx context.Context, q db.Querier, merchantID int64) (int64, error) {
+	tag, err := q.Exec(ctx, `DELETE FROM merchant_identities WHERE merchant_id = $1`, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // IdentityPhoneVerified 判断手机号是否为该商户「当前且已验证」的手机号：
 // merchants.phone 等于它，并且存在同号码的 phone 身份记录。
 func IdentityPhoneVerified(ctx context.Context, q db.Querier, merchantID int64, phone string) (bool, error) {

@@ -69,6 +69,12 @@ type Config struct {
 	// MetricsAddr 是 /metrics 与本机健康检查（/livez、/readyz）的独立监听地址，空 = 不开启。
 	// 只应监听本机或内网地址，不要暴露到公网。
 	MetricsAddr string
+	// MetricsAllowRemote 允许 MetricsAddr 监听非本机地址（GOEPAY_METRICS_ALLOW_REMOTE）。
+	// 生产环境下不显式开启就拒绝启动：指标端口没有鉴权。
+	MetricsAllowRemote bool
+
+	// Warnings 是加载配置时发现的、不至于拒绝启动但值得运维留意的问题（启动时由调用方写入日志）。
+	Warnings []string
 }
 
 // IsProd 是否生产环境。
@@ -91,7 +97,9 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		return def
 	}
 	var errs []error
+	var warnings []string
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	warn := func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) }
 
 	c := &Config{
 		Env:         strings.ToLower(get("GOEPAY_ENV", "")),
@@ -134,7 +142,13 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		fail("缺少 GOEPAY_MASTER_KEY：必须是 base64 编码的 32 字节随机数，可用 `goepay keygen` 或 `openssl rand -base64 32` 生成；出于安全考虑没有默认值")
 	} else if key, err := DecodeMasterKey(mk); err != nil {
 		fail("GOEPAY_MASTER_KEY 无效：%v", err)
+	} else if n := distinctBytes(key); c.IsProd() && n < weakKeyReject {
+		// 长度够但明显不是随机数（全 0、重复字节、把一个短词重复填满 32 字节等）：真正随机的 32 字节不可能被这条规则拒绝
+		fail("GOEPAY_MASTER_KEY 不是随机数（32 个字节里只有 %d 种取值）：请用 `goepay keygen` 或 `openssl rand -base64 32` 重新生成", n)
 	} else {
+		if c.IsProd() && n < weakKeyWarn {
+			warn("GOEPAY_MASTER_KEY 看起来不是随机生成的（32 个字节里只有 %d 种取值，像是口令或十六进制文本）：它保护着数据库里的全部密钥，新部署请改用 `goepay keygen` 生成；已有数据的实例不要直接更换（已有密文会解不开，见 docs/deployment.md「主密钥」）", n)
+		}
 		c.MasterKey = key
 	}
 
@@ -209,11 +223,20 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 	c.RedisBreakerCool = time.Duration(parseInt("GOEPAY_REDIS_BREAKER_COOLDOWN_SECONDS", 10, 1, 600)) * time.Second
 	c.RedisRequired = parseBool("GOEPAY_REDIS_REQUIRED", false)
 	c.MetricsAddr = get("GOEPAY_METRICS_ADDR", "")
+	c.MetricsAllowRemote = parseBool("GOEPAY_METRICS_ALLOW_REMOTE", false)
 	if c.MetricsAddr != "" {
-		if _, _, err := net.SplitHostPort(c.MetricsAddr); err != nil {
+		if host, _, err := net.SplitHostPort(c.MetricsAddr); err != nil {
 			fail("GOEPAY_METRICS_ADDR 格式不正确：%v", err)
 		} else if c.MetricsAddr == c.HTTPAddr {
 			fail("GOEPAY_METRICS_ADDR 不能与 GOEPAY_HTTP_ADDR 相同：指标端口应单独监听本机地址")
+		} else if !IsLoopbackHost(host) {
+			// 指标端口没有鉴权：/metrics 里有路由、流量与连接池状态，/readyz 会去探测数据库
+			switch {
+			case c.IsProd() && !c.MetricsAllowRemote:
+				fail("生产环境的 GOEPAY_METRICS_ADDR 必须是本机地址（127.0.0.1 / ::1 / localhost）；确实需要让监控系统跨主机抓取时，请设置 GOEPAY_METRICS_ALLOW_REMOTE=true 并用防火墙只放行监控系统")
+			default:
+				warn("GOEPAY_METRICS_ADDR（%s）不是本机地址：指标端口没有鉴权，请确认防火墙只放行监控系统访问", c.MetricsAddr)
+			}
 		}
 	}
 
@@ -246,12 +269,70 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		if c.DevSMSEndpoint != "" || c.DevWechatOpenURL != "" || c.DevWechatAPIURL != "" {
 			fail("生产环境禁止设置 GOEPAY_DEV_* 开发联调变量")
 		}
+		// 监听在本机地址，说明前面一定有反向代理；不设可信代理就不会采信 X-Forwarded-For，
+		// 所有请求的来源都是反向代理的地址
+		if host, _, err := net.SplitHostPort(c.HTTPAddr); err == nil && IsLoopbackHost(host) && len(c.TrustedProxies) == 0 {
+			warn("GOEPAY_HTTP_ADDR（%s）只监听本机、而 GOEPAY_TRUSTED_PROXIES 为空：所有请求的来源 IP 都会被记成反向代理的地址——全站共用一个限流桶（一个人刷接口，所有人被限流），登录失败锁定与 IP 黑名单失去意义。请把反向代理的地址（同机部署填 127.0.0.1,::1）写进 GOEPAY_TRUSTED_PROXIES", c.HTTPAddr)
+		}
+	}
+	if u, err := url.Parse(c.DatabaseURL); err == nil && c.DatabaseURL != "" {
+		if host := u.Hostname(); !localServiceHost(host) && strings.EqualFold(u.Query().Get("sslmode"), "disable") {
+			warn("GOEPAY_DATABASE_URL 指向非本机地址（%s）却设置了 sslmode=disable：数据库口令与全部业务数据将明文经过网络，请启用 TLS（sslmode=verify-full）", host)
+		}
+	}
+	if u, err := url.Parse(c.RedisURL); err == nil && c.RedisURL != "" {
+		_, hasPass := u.User.Password()
+		if host := u.Hostname(); !localServiceHost(host) && !hasPass {
+			warn("GOEPAY_REDIS_URL 指向非本机地址（%s）却没有设置口令：登录会话、验证码等都保存在 Redis 里，请为 Redis 设置口令（并尽量使用 rediss://）", host)
+		}
 	}
 
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("配置错误：%w", errors.Join(errs...))
 	}
+	c.Warnings = warnings
 	return c, nil
+}
+
+// IsLoopbackHost 判断监听 / 连接地址的主机部分是否为本机回环（127.0.0.0/8、::1、localhost）。
+func IsLoopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// localServiceHost 判断数据库 / Redis 的主机是否算「本机或同一私有网络里的服务名」，这类地址不做明文传输告警：
+// 空（Unix 套接字）、回环地址、localhost，以及不带点的单标签主机名（docker compose / Kubernetes 的服务名，
+// 如 postgres、redis——流量只在容器网络内）。IP 地址（含内网段）与带点的域名都算远程。
+func localServiceHost(h string) bool {
+	if h == "" || strings.HasPrefix(h, "/") || IsLoopbackHost(h) {
+		return true
+	}
+	return net.ParseIP(h) == nil && !strings.Contains(h, ".")
+}
+
+// 主密钥的随机性只能粗略判断：数一数 32 个字节里有多少种不同的取值。均匀随机的 32 字节平均有 30 种以上，
+// 少于 20 种的概率不到 10^-12。生产环境下：
+//   - 少于 weakKeyReject 种：拒绝启动（全 0、重复字节、把一个短词循环填满）；
+//   - 少于 weakKeyWarn 种：只告警（例如把 32 个十六进制字符当成了密钥——约 128 位熵，能用但不符合要求；
+//     不拒绝是为了不让已经这样部署的实例在升级后起不来）。
+const (
+	weakKeyReject = 8
+	weakKeyWarn   = 20
+)
+
+func distinctBytes(key []byte) int {
+	var seen [256]bool
+	distinct := 0
+	for _, b := range key {
+		if !seen[b] {
+			seen[b] = true
+			distinct++
+		}
+	}
+	return distinct
 }
 
 // DecodeMasterKey 解析 base64（标准或 URL 安全、带或不带填充）编码的 32 字节主密钥。

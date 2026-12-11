@@ -14,6 +14,7 @@ import type { MenuGroup } from '@goepay/ui';
  * - 「代付转账」只对开通了代付的商户显示（App.tsx 按会话过滤，键名见 TRANSFER_KEY）。
  * - 扩展功能（站内转账、保证金、分账、子通道、实名认证、会员等级、消息通知、邀请返利）由平台开关控制，
  *   未开放且没有历史数据时不显示入口（lib/features.ts 按菜单 key 过滤）。
+ * - 待审核的账号（session.merchant.status === 2）只显示 PENDING_KEYS 里的页面：其余接口后端一律 403。
  * - 文案集中在本文件，后续做 i18n 时整体替换即可。
  */
 export const menu: MenuGroup[] = [
@@ -100,3 +101,6 @@ export const menu: MenuGroup[] = [
 
 /** 需要商户开通代付（session.merchant.transfer_enabled）才显示的菜单项。 */
 export const TRANSFER_KEY = 'transfers';
+
+/** 账号待审核期间仍然可用的菜单项（与后端 internal/api/merchant 的 pendingAllowed 白名单对应）。 */
+export const PENDING_KEYS: ReadonlySet<string> = new Set(['dashboard', 'profile', 'security', 'certification']);

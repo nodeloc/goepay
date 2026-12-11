@@ -84,6 +84,9 @@ func boot(ctx context.Context) (*app.App, error) {
 		return nil, err
 	}
 	registerPlugins(a)
+	for _, w := range cfg.Warnings {
+		a.Logger.Warn("配置检查：" + w)
+	}
 	if cfg.EnableMockChannel {
 		a.Logger.Warn("mock 测试通道已开启：订单可以在没有真实付款的情况下被标记为已支付，切勿用于生产环境")
 	}
@@ -301,9 +304,10 @@ func newRouter(a *app.App) http.Handler {
 		httpx.Fail(w, r, model.NewBizError(http.StatusMethodNotAllowed, http.StatusMethodNotAllowed, "不支持的请求方法"))
 	})
 
-	r.Get("/healthz", healthz(a))
-	r.Get("/livez", livez(a, nil))
-	r.Get("/readyz", readyz(a))
+	rc := newReadyCache(a) // 健康检查不需要登录：探测结果短暂缓存，防止被人拿来反复敲数据库
+	r.Get("/healthz", healthz(a, rc))
+	r.Get("/livez", livez(a, rc, nil))
+	r.Get("/readyz", readyz(a, rc))
 	// 首页默认跳到商户中心；paypage 如需自己的首页，在 Mount 里重新注册 GET / 即可覆盖
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/merchant/", http.StatusFound)

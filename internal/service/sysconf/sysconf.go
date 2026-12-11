@@ -143,6 +143,12 @@ func (s *Service) GetString(ctx context.Context, key string) string {
 	return ""
 }
 
+// IsSet 判断配置项是否被显式设置过（数据库里有非空值）；没有设置过时各 GetXxx 返回注册表默认值。
+func (s *Service) IsSet(ctx context.Context, key string) bool {
+	_, ok := s.snapshot(ctx)[key]
+	return ok
+}
+
 // GetInt 返回整数配置；值非法时返回默认值（默认值也非法则为 0）。
 // 超出定义范围的值（范围收紧之前存下的旧值）按边界取，见 clampInt。
 func (s *Service) GetInt(ctx context.Context, key string) int64 {

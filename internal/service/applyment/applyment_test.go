@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
@@ -545,5 +546,72 @@ func TestChannelConfigIsSecret(t *testing.T) {
 	e.create(e.m, "示例小店")
 	if _, err := e.s.DeleteChannel(e.ctx, e.ac.ID); err == nil {
 		t.Fatal("已有申请的渠道不能删除")
+	}
+}
+
+// 回归（安全审查 D13）：进件材料加密后存在数据库里，每个商户有上传配额（24 小时新增与累计总量）。
+// 修复前只有接口限速（每分钟 60 个 × 5 MiB），一个商户账号一天能往数据库写入几百 GB。
+func TestUploadQuota(t *testing.T) {
+	e := newEnv(t)
+	file := func(i int) []byte {
+		return append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte(fmt.Sprintf("quota-file-%04d", i))...)
+	}
+	up := func(m *model.Merchant, i int) error {
+		_, err := e.s.Upload(e.ctx, applyment.UploadInput{MerchantID: m.ID, ApplyChannelID: e.ac.ID, Kind: "image", Name: "a.jpg", Data: file(i)})
+		return err
+	}
+	size := int64(len(file(0)))
+
+	// 24 小时内的个数上限
+	applyment.SetUploadQuotaForTest(t, 3, 1<<20, 100, 1<<20)
+	for i := 0; i < 3; i++ {
+		if err := up(e.m, i); err != nil {
+			t.Fatalf("配额内的上传应成功：%v", err)
+		}
+	}
+	if err := up(e.m, 3); err == nil {
+		t.Fatal("超过 24 小时个数上限应拒绝")
+	} else {
+		wantStatus(t, err, http.StatusTooManyRequests)
+	}
+	// 内容相同的文件复用，不占配额；其它商户不受影响
+	if err := up(e.m, 0); err != nil {
+		t.Fatalf("重复内容应复用已有文件：%v", err)
+	}
+	other := testutil.NewMerchant(t, e.a.Pool)
+	if err := up(other, 3); err != nil {
+		t.Fatalf("其它商户不应受影响：%v", err)
+	}
+	// 后台代传可以不计配额
+	if _, err := e.s.Upload(e.ctx, applyment.UploadInput{MerchantID: e.m.ID, ApplyChannelID: e.ac.ID, Kind: "image", Data: file(50), SkipQuota: true}); err != nil {
+		t.Fatalf("SkipQuota 应跳过配额：%v", err)
+	}
+
+	// 24 小时内的字节上限
+	applyment.SetUploadQuotaForTest(t, 100, 4*size, 100, 1<<20)
+	if err := up(e.m, 4); err == nil {
+		t.Fatal("超过 24 小时字节上限应拒绝")
+	} else {
+		wantStatus(t, err, http.StatusTooManyRequests)
+	}
+
+	// 一天之前上传的不计入当日额度，但计入累计总量
+	if _, err := e.a.Pool.Exec(e.ctx, `UPDATE apply_files SET created_at = now() - interval '2 days' WHERE merchant_id = $1`, e.m.ID); err != nil {
+		t.Fatal(err)
+	}
+	applyment.SetUploadQuotaForTest(t, 3, 1<<20, 5, 1<<20)
+	if err := up(e.m, 5); err != nil {
+		t.Fatalf("当日额度应已恢复：%v", err)
+	}
+	if err := up(e.m, 6); err == nil {
+		t.Fatal("超过累计个数上限应拒绝")
+	} else {
+		wantStatus(t, err, http.StatusUnprocessableEntity)
+	}
+	applyment.SetUploadQuotaForTest(t, 3, 1<<20, 100, 5*size)
+	if err := up(e.m, 7); err == nil {
+		t.Fatal("超过累计字节上限应拒绝")
+	} else {
+		wantStatus(t, err, http.StatusUnprocessableEntity)
 	}
 }

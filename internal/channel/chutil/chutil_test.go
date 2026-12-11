@@ -408,3 +408,32 @@ func TestMisc(t *testing.T) {
 		t.Error("FirstNonEmpty")
 	}
 }
+
+// 回归（安全审查 D6）：子通道的密钥由商户自己填写，超过 4096 位的 RSA 密钥一律拒绝
+// （上游的密钥与证书都在 2048~4096 位之间）。
+func TestRSAKeySizeLimit(t *testing.T) {
+	fake := func(bits int) *big.Int {
+		n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), uint(bits-1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.SetBit(n, bits-1, 1)
+		n.SetBit(n, 0, 1)
+		return n
+	}
+	b64 := base64.StdEncoding.EncodeToString
+	ok, _ := x509.MarshalPKIXPublicKey(&rsa.PublicKey{N: fake(4096), E: 65537})
+	if _, err := ParseRSAPublicKey(b64(ok)); err != nil {
+		t.Fatalf("4096 位公钥应接受：%v", err)
+	}
+	for _, bits := range []int{4097, 16384, 48000} {
+		pub := &rsa.PublicKey{N: fake(bits), E: 65537}
+		pkix, _ := x509.MarshalPKIXPublicKey(pub)
+		if _, err := ParseRSAPublicKey(b64(pkix)); err == nil || !strings.Contains(err.Error(), "4096") {
+			t.Errorf("%d 位公钥应被拒绝：%v", bits, err)
+		}
+		if _, err := ParseRSAPublicKey(b64(x509.MarshalPKCS1PublicKey(pub))); err == nil || !strings.Contains(err.Error(), "4096") {
+			t.Errorf("%d 位 PKCS#1 公钥应被拒绝：%v", bits, err)
+		}
+	}
+}

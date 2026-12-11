@@ -3,6 +3,7 @@ package paypage_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -182,4 +183,28 @@ func TestSubmitRateLimit(t *testing.T) {
 	if !limited {
 		t.Fatal("连续 60 次发起支付应触发限速")
 	}
+}
+
+// 回归（安全审查 D7）：限速按来源计——IPv6 按 /64 聚合。修复前按完整地址计数，
+// 同一 /64 里每次换一个地址就永远不会被限速。
+func TestSubmitRateLimitIPv6Prefix(t *testing.T) {
+	e := newEnv(t, paypage.Options{})
+	ft := &fakeTrade{Service: e.a.Trade, res: &channel.PayResult{Type: channel.ResultQRCode, QRCode: "https://qr.example.com/x"}}
+	e.mount(paypage.Options{Trade: ft})
+	o := testutil.NewOrder(t, e.a.Pool, e.m.ID)
+	from := func(addr string) reqOpt { return func(r *http.Request) { r.RemoteAddr = "[" + addr + "]:40000" } }
+	limited := false
+	for i := 0; i < 60; i++ {
+		rec := e.get(e.path(trade.PageSubmit, o.TradeNo), from(fmt.Sprintf("2001:db8:1:2::%x", i+1)))
+		if rec.Code == http.StatusTooManyRequests {
+			limited = true
+			break
+		}
+		wantStatus(t, rec, http.StatusOK)
+	}
+	if !limited {
+		t.Fatal("同一 /64 内轮换地址连续发起支付应触发限速")
+	}
+	// 另一个 /64 不受影响
+	wantStatus(t, e.get(e.path(trade.PageSubmit, o.TradeNo), from("2001:db8:1:3::1")), http.StatusOK)
 }

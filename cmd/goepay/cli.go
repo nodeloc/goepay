@@ -259,8 +259,12 @@ func cmdAdminPasswd(ctx context.Context, std stdio, args []string) error {
 		return err
 	}
 	// 口令重置通常是因为账号被锁或忘记口令：一并解除登录锁定
-	if err := a.Auth.Unlock(ctx, auth.KindAdmin, admin.Username); err != nil {
+	if err := a.Auth.UnlockSubject(ctx, auth.LoginSubject(auth.KindAdmin, admin.Username)); err != nil {
 		a.Logger.Warn("解除登录锁定失败", "err", err)
+	}
+	// 二次验证（敏感操作前再输一次密码）的失败计数是另一套，也一并清除
+	if err := a.Auth.UnlockSubject(ctx, auth.ReauthSubject(auth.KindAdmin, admin.ID)); err != nil {
+		a.Logger.Warn("解除二次验证锁定失败", "err", err)
 	}
 	a.Auth.AuditAs(ctx, model.ActorSystem, 0, "", "admin.passwd", name, map[string]any{"via": "cli", "reset_totp": *resetTOTP})
 

@@ -6,9 +6,18 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"regexp"
 	"strings"
 )
+
+// maxRSABits 是接受的最大 RSA 模长。上游（支付宝、微信等）的密钥与证书都在 2048~4096 位之间；
+// 子通道的密钥由商户自己填写，超大的密钥会让每次签名 / 验签耗掉大量 CPU。
+const maxRSABits = 4096
+
+var errRSATooLarge = errors.New("RSA 密钥长度超过 4096 位")
+
+func rsaSizeOK(n *big.Int) bool { return n != nil && n.BitLen() <= maxRSABits }
 
 var (
 	pemHeaderRe = regexp.MustCompile(`-----[A-Z0-9 ]+-----`)
@@ -41,6 +50,9 @@ func ParseRSAPrivateKey(s string) (*rsa.PrivateKey, error) {
 	}
 	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
 		if rk, ok := k.(*rsa.PrivateKey); ok {
+			if !rsaSizeOK(rk.N) {
+				return nil, errRSATooLarge
+			}
 			return rk, nil
 		}
 		return nil, errors.New("不是 RSA 私钥")
@@ -48,6 +60,9 @@ func ParseRSAPrivateKey(s string) (*rsa.PrivateKey, error) {
 	rk, err := x509.ParsePKCS1PrivateKey(der)
 	if err != nil {
 		return nil, errors.New("私钥格式不正确")
+	}
+	if !rsaSizeOK(rk.N) {
+		return nil, errRSATooLarge
 	}
 	return rk, nil
 }
@@ -63,6 +78,9 @@ func ParseRSAPublicKey(s string) (*rsa.PublicKey, error) {
 	}
 	if k, err := x509.ParsePKIXPublicKey(der); err == nil {
 		if rk, ok := k.(*rsa.PublicKey); ok {
+			if !rsaSizeOK(rk.N) {
+				return nil, errRSATooLarge
+			}
 			return rk, nil
 		}
 		return nil, errors.New("不是 RSA 公钥")
@@ -70,6 +88,9 @@ func ParseRSAPublicKey(s string) (*rsa.PublicKey, error) {
 	rk, err := x509.ParsePKCS1PublicKey(der)
 	if err != nil {
 		return nil, errors.New("公钥格式不正确")
+	}
+	if !rsaSizeOK(rk.N) {
+		return nil, errRSATooLarge
 	}
 	return rk, nil
 }
@@ -103,6 +124,9 @@ func RSAPublicKeyFromCert(s string) (*rsa.PublicKey, error) {
 	rk, ok := c.PublicKey.(*rsa.PublicKey)
 	if !ok {
 		return nil, errors.New("不是 RSA 证书")
+	}
+	if !rsaSizeOK(rk.N) {
+		return nil, errRSATooLarge
 	}
 	return rk, nil
 }

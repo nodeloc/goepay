@@ -18,8 +18,6 @@ import {
   TableTools,
   Tag,
   TwoLine,
-  confirm,
-  errorMessage,
   formatCount,
   formatMoney,
   formatRate,
@@ -37,6 +35,7 @@ import {
 import { useState, type FormEvent } from 'react';
 import { Async } from '../../components/Async';
 import { Masked } from '../../components/Masked';
+import { SensitiveDialog } from '../../components/SensitiveDialog';
 import { cleanAmount, compareAmount, isAmount, isZeroAmount, toRange } from '../../lib/format';
 import { useGet, useInvalidate } from '../../lib/query';
 import { useDebounced } from '../../lib/useDebounced';
@@ -230,8 +229,8 @@ function ApplyForm({ cfg }: { cfg: SettleConfig }) {
   const { refresh } = useSession();
   const [amount, setAmount] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  /** 待确认的申请（确认弹窗里的说明文字）；null 表示没有打开确认弹窗 */
+  const [confirming, setConfirming] = useState<string | null>(null);
 
   // 试算：输入合法金额后向后端取手续费与到账金额；留空则用规则接口里「全部余额」的试算结果
   const debounced = useDebounced(amount);
@@ -253,26 +252,23 @@ function ApplyForm({ cfg }: { cfg: SettleConfig }) {
     return err === null;
   };
 
-  const submit = async (e: FormEvent) => {
+  // 提交前先弹出确认（金额、到账、收款账户）并二次验证登录密码：把余额结算出去的操作不能只凭已登录的会话完成
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (busy || !cfg.can_apply) return;
-    setFormError(null);
+    if (!cfg.can_apply) return;
     if (!validate()) return;
     const want = amount || cfg.balance;
     const real = calc && !calculating ? formatMoney(calc.real_amount) : '-';
-    if (!(await confirm({ title: T.confirmTitle, content: T.confirmContent(formatMoney(want), real, `${statusLabel('settleType', cfg.settle_type)} ${maskAccount(cfg.account)}`), confirmText: T.submit }))) return;
-    setBusy(true);
-    try {
-      await api.post<Settlement>('/settle/apply', amount ? { amount } : {});
-      toast.success(T.done);
-      setAmount('');
-      invalidate('/settle', '/settlements', '/balance-records', '/overview', '/account');
-      void refresh();
-    } catch (err) {
-      setFormError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+    setConfirming(T.confirmContent(formatMoney(want), real, `${statusLabel('settleType', cfg.settle_type)} ${maskAccount(cfg.account)}`));
+  };
+
+  const apply = async (password: string) => {
+    await api.post<Settlement>('/settle/apply', amount ? { amount, password } : { password });
+    toast.success(T.done);
+    setConfirming(null);
+    setAmount('');
+    invalidate('/settle', '/settlements', '/balance-records', '/overview', '/account');
+    void refresh();
   };
 
   const feeRange = [isZeroAmount(cfg.fee_min) ? null : T.feeMin(formatMoney(cfg.fee_min)), isZeroAmount(cfg.fee_max) ? T.feeNoMax : T.feeMax(formatMoney(cfg.fee_max))].filter(Boolean).join('，');
@@ -328,15 +324,17 @@ function ApplyForm({ cfg }: { cfg: SettleConfig }) {
                 <span className="mc-tone-success">{calculating ? T.calc : formatMoney(calc?.real_amount)}</span>
               </div>
             </div>
-            {formError && <Alert tone="danger">{formError}</Alert>}
             <div className="mc-form-actions">
-              <Button type="submit" variant="primary" icon="settle" loading={busy} disabled={!cfg.can_apply}>
+              <Button type="submit" variant="primary" icon="settle" disabled={!cfg.can_apply}>
                 {T.submit}
               </Button>
             </div>
           </>
         )}
       </form>
+      <SensitiveDialog open={confirming !== null} onClose={() => setConfirming(null)} title={T.confirmTitle} confirmText={T.submit} onSubmit={apply}>
+        <p>{confirming}</p>
+      </SensitiveDialog>
 
       <div className="mc-col-side">
         <section aria-label={T.rules} className="mc-form">

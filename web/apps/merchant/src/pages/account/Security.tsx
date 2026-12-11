@@ -47,6 +47,12 @@ const T = {
   emailUnset: '未绑定',
   emailChange: '更换',
   emailBind: '绑定',
+  emailUnverified: '未验证',
+  emailUnverifiedDesc: '邮箱尚未验证归属：验证之前不能绑定手机号或第三方账号，也不能开启密钥登录',
+  emailVerify: '验证邮箱',
+  emailVerifyTitle: '验证登录邮箱',
+  emailVerified: '登录邮箱已验证',
+  currentEmail: '登录邮箱',
   phone: '手机号',
   phoneVerified: '已验证',
   phoneUnverified: '未验证',
@@ -166,7 +172,7 @@ const T = {
   logsEmpty: '暂无登录记录',
 };
 
-type Dialog = null | 'password' | 'email' | 'phone' | 'totp-setup' | 'totp-disable';
+type Dialog = null | 'password' | 'email' | 'email-verify' | 'phone' | 'totp-setup' | 'totp-disable';
 
 /** 安全设置：登录密码、登录邮箱、手机号、二次验证、第三方账号、会话管理、登录日志。 */
 export default function Security() {
@@ -199,10 +205,16 @@ export default function Security() {
               <span className="mc-kv-title">
                 {T.email}
                 {m.email ? <Masked value={m.email} mask={maskEmail} label={T.email} /> : <Tag tone="neutral">{T.emailUnset}</Tag>}
+                {m.email && m.email_unverified && <Tag tone="warning">{T.emailUnverified}</Tag>}
               </span>
-              <span className="mc-kv-desc">{T.emailDesc}</span>
+              <span className="mc-kv-desc">{m.email && m.email_unverified ? T.emailUnverifiedDesc : T.emailDesc}</span>
             </div>
             <div className="mc-kv-actions">
+              {m.email && m.email_unverified && (
+                <Button size="sm" variant="primary" icon="shield" onClick={() => setDialog('email-verify')}>
+                  {T.emailVerify}
+                </Button>
+              )}
               <Button size="sm" icon="mail" onClick={() => setDialog('email')}>
                 {m.email ? T.emailChange : T.emailBind}
               </Button>
@@ -264,7 +276,8 @@ export default function Security() {
       <LoginLogs />
 
       {dialog === 'password' && <PasswordDialog hasPassword={m.has_password} email={m.email} verifiedPhone={phone?.phone_verified ? phone.phone : null} onClose={close} />}
-      {dialog === 'email' && <EmailDialog current={m.email} onClose={close} />}
+      {dialog === 'email' && <EmailDialog current={m.email} unverified={m.email_unverified} onClose={close} />}
+      {dialog === 'email-verify' && <EmailDialog current={m.email} unverified verify onClose={close} />}
       {dialog === 'phone' && phone && <PhoneDialog info={phone} onClose={close} />}
       {dialog === 'totp-setup' && <TotpSetupDialog onClose={close} />}
       {dialog === 'totp-disable' && <TotpDisableDialog onClose={close} />}
@@ -390,11 +403,15 @@ function PasswordDialog({ hasPassword, email, verifiedPhone, onClose }: { hasPas
 
 // ---------- 更换邮箱 ----------
 
-function EmailDialog({ current, onClose }: { current: string | null; onClose: () => void }) {
+/**
+ * 更换登录邮箱；`verify` 时是给当前邮箱补做归属验证（邮箱固定为当前邮箱，流程相同：密码 + 发往该邮箱的验证码）。
+ * 当前邮箱未验证（`unverified`）时，「更换」里填当前邮箱也可以，效果同样是补做验证。
+ */
+function EmailDialog({ current, unverified, verify, onClose }: { current: string | null; unverified?: boolean; verify?: boolean; onClose: () => void }) {
   const api = useApi();
   const invalidate = useInvalidate();
   const { refresh } = useSession();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(verify ? (current ?? '') : '');
   const [code, setCode] = useState('');
   const [errors, setErrors] = useState<Partial<Record<'email' | 'code', string>>>({});
   const [left, setLeft] = useState(0);
@@ -408,7 +425,7 @@ function EmailDialog({ current, onClose }: { current: string | null; onClose: ()
 
   const emailError = (): string | null => {
     if (!isEmail(email)) return T.emailInvalid;
-    if (current && email.trim().toLowerCase() === current.toLowerCase()) return T.emailSame;
+    if (!unverified && current && email.trim().toLowerCase() === current.toLowerCase()) return T.emailSame;
     return null;
   };
 
@@ -447,16 +464,16 @@ function EmailDialog({ current, onClose }: { current: string | null; onClose: ()
       }
       throw e;
     }
-    toast.success(T.emailSaved);
+    toast.success(verify ? T.emailVerified : T.emailSaved);
     await refresh();
     invalidate('/account', '/overview');
     onClose();
   };
 
   return (
-    <SensitiveDialog open onClose={onClose} title={T.emailTitle} confirmText={T.save} validate={validate} onSubmit={submit}>
-      <FormField label={T.newEmail} required error={errors.email}>
-        <Input name="email" type="email" icon="mail" autoComplete="email" autoCapitalize="none" spellCheck={false} value={email} onValueChange={setEmail} data-autofocus />
+    <SensitiveDialog open onClose={onClose} title={verify ? T.emailVerifyTitle : T.emailTitle} confirmText={T.save} validate={validate} onSubmit={submit}>
+      <FormField label={verify ? T.currentEmail : T.newEmail} required error={errors.email}>
+        <Input name="email" type="email" icon="mail" autoComplete="email" autoCapitalize="none" spellCheck={false} disabled={verify} value={email} onValueChange={setEmail} data-autofocus={verify ? undefined : true} />
       </FormField>
       <FormField label={T.code} required error={errors.code}>
         <div className="gp-inline">

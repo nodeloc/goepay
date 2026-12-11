@@ -2,7 +2,7 @@ import { Alert, AuthHead, AuthLayout, Button, ButtonLink, FormField, Icon, Passw
 import { useState, type FormEvent } from 'react';
 import { SMS_TEXT, SmsCodeFields } from '../components/SmsCodeFields';
 import { CODE, isCode, isMobile } from '../lib/format';
-import { BRAND_TEXT, EMAIL_TEXT, EmailCodeFields, PASSWORD_MIN, brandFooter, isEmail, useAuthConfig } from './auth/shared';
+import { BRAND_TEXT, EMAIL_TEXT, EmailCodeFields, PASSWORD_MIN, brandFooter, emailCodeLength, isEmail, useAuthConfig } from './auth/shared';
 
 const T = {
   title: '找回密码',
@@ -17,7 +17,7 @@ const T = {
   passwordHelp: `${PASSWORD_MIN}–128 个字符，建议同时包含字母和数字`,
   mailOff: '平台尚未配置邮件服务，暂时无法通过邮箱找回密码。请联系平台重置登录密码。',
   confirm: '确认新密码',
-  codeRequired: '请输入邮箱验证码',
+  codeRequired: `请输入 ${emailCodeLength('reset')} 位邮箱验证码`,
   passwordShort: `密码至少 ${PASSWORD_MIN} 位`,
   confirmMismatch: '两次输入的密码不一致',
   submit: '重设密码',
@@ -25,7 +25,21 @@ const T = {
   login: '去登录',
   doneTitle: '密码已重设',
   doneSub: '请使用新密码登录。其它设备上的登录状态已失效。',
+  stillTitle: '以下登录方式仍然有效',
+  stillBindings: (names: string) => `已绑定的第三方登录：${names}`,
+  stillKeyLogin: '「商户 ID + 密钥」登录处于开启状态',
+  stillNote: '重设密码不会解除它们。如果不是你本人设置的，请登录后立即到「安全设置」解绑第三方账号，到「API 接入 → 密钥信息」关闭密钥登录并重置密钥。',
+  reclaimedTitle: '已为你收回账号',
+  reclaimed:
+    '这个账号的邮箱此前从未验证过，本次是第一次确认邮箱属于你。为防止他人曾用你的邮箱注册并留下登录方式，系统已解除全部第三方登录绑定与手机号、关闭二次验证与密钥登录，并重置了接口密钥。结算账户、通知接收地址、授权域名没有改动，请登录后逐项核对。',
 };
+
+/** `POST /auth/reset-password` 的返回：重设密码后仍然有效的其它登录方式。 */
+interface ResetResult {
+  bindings?: string[];
+  key_login?: boolean;
+  reclaimed?: boolean;
+}
 
 type Errors = Partial<Record<'email' | 'phone' | 'code' | 'password' | 'confirm', string>>;
 type Mode = 'email' | 'phone';
@@ -52,7 +66,7 @@ export default function Forgot() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Errors>({});
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<ResetResult | null>(null);
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -60,7 +74,7 @@ export default function Forgot() {
     const fe: Errors = {};
     if (mode === 'email') {
       if (!isEmail(email)) fe.email = EMAIL_TEXT.emailInvalid;
-      if (!code) fe.code = T.codeRequired;
+      if (code.length !== emailCodeLength('reset')) fe.code = T.codeRequired;
     } else {
       if (!isMobile(phone)) fe.phone = SMS_TEXT.phoneInvalid;
       if (code.length !== 6) fe.code = T.smsCodeRequired;
@@ -73,8 +87,8 @@ export default function Forgot() {
     setBusy(true);
     try {
       const cred = mode === 'email' ? { email: email.trim(), email_code: code } : { phone: phone.trim(), sms_code: code };
-      await api.post('/auth/reset-password', { ...cred, password }, { skipAuthRedirect: true });
-      setDone(true);
+      const res = await api.post<ResetResult | null>('/auth/reset-password', { ...cred, password }, { skipAuthRedirect: true });
+      setDone(res ?? {});
     } catch (err) {
       if (isCode(err, CODE.badEmailCode)) setErrors({ code: errorMessage(err) });
       else setError(errorMessage(err));
@@ -89,6 +103,20 @@ export default function Forgot() {
         <div className="gp-auth-form" role="status">
           <Icon name="check-circle" size={40} style={{ color: 'var(--success-text)' }} />
           <AuthHead title={T.doneTitle} sub={T.doneSub} />
+          {done.reclaimed && (
+            <Alert tone="warning" title={T.reclaimedTitle}>
+              {T.reclaimed}
+            </Alert>
+          )}
+          {!done.reclaimed && ((done.bindings?.length ?? 0) > 0 || done.key_login) && (
+            <Alert tone="warning" title={T.stillTitle}>
+              <ul className="mc-plain-list">
+                {(done.bindings?.length ?? 0) > 0 && <li>{T.stillBindings((done.bindings ?? []).join('、'))}</li>}
+                {done.key_login && <li>{T.stillKeyLogin}</li>}
+              </ul>
+              {T.stillNote}
+            </Alert>
+          )}
           <ButtonLink to="/login" variant="primary" size="lg" block>
             {T.login}
           </ButtonLink>

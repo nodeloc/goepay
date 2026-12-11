@@ -12,7 +12,6 @@ import (
 
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/model"
-	"github.com/nodeloc/goepay/internal/service/auth"
 	"github.com/nodeloc/goepay/internal/service/smssend"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/sms"
@@ -27,7 +26,8 @@ import (
 //     （手机号注册、绑定 / 更换手机号）才会写入这条记录；管理员在后台填写的、导入的旧手机号都算未验证（资料接口已不能修改手机号）；
 //   - 短信登录、短信找回密码只对已验证的手机号生效，未验证或未注册的号码表现与「验证码错误」一致，不泄露账号是否存在；
 //   - 短信验证码与邮箱验证码共用同一套机制：5 分钟有效、一次性、最多校验 5 次、同场景 60 秒冷却、
-//     每小时上限；另外再受 smssend 的「手机号 / 来源 IP / 全站」日上限约束，防短信轰炸。
+//     每小时上限、同一号码同一场景 24 小时内累计错 10 次暂停 24 小时；另外再受 smssend 的
+//     「手机号 / 来源 / 全站」日上限约束，防短信轰炸。短信验证码固定 6 位（服务商的验证码模板普遍限制 4~6 位）。
 
 // SMSSender 是 account 发送短信验证码所依赖的能力（由 smssend.Service 实现，测试用 MemorySMS）。
 type SMSSender interface {
@@ -92,9 +92,14 @@ func (s *Service) phoneTarget(phone string) string {
 	return "tel:" + s.d.Secret.MAC("phonecode", phone)
 }
 
-// verifySMSCode 校验并核销短信验证码。
+// verifySMSCode 校验并核销短信验证码。失败次数同样跨验证码累计（见 verifyCodeAs）；
+// 找回密码场景首次被暂停时，给该手机号对应账号的邮箱发一封提醒。
 func (s *Service) verifySMSCode(ctx context.Context, scene, phone, code string) error {
-	return s.verifyCodeAs(ctx, scene, s.phoneTarget(phone), strings.TrimSpace(code), errBadSMSCode)
+	var onLock func()
+	if scene == SceneReset {
+		onLock = func() { s.notifyResetBlocked(ctx, "", phone) }
+	}
+	return s.verifyCodeAs(ctx, scene, s.phoneTarget(phone), strings.TrimSpace(code), errBadSMSCode, onLock)
 }
 
 // PhoneVerified 判断商户当前的手机号是否已通过短信验证。
@@ -161,9 +166,14 @@ func (s *Service) sendPhoneCode(ctx context.Context, in SendCodeInput) (int, err
 	}
 
 	target := s.phoneTarget(phone)
-	// 频控：先 IP，再手机号，然后是冷却时间，最后是日上限
+	if d, err := s.codeLocked(ctx, in.Scene, target); err != nil {
+		return 0, err
+	} else if d > 0 {
+		return 0, codeLockedErr(d)
+	}
+	// 频控：先来源，再手机号，然后是冷却时间，最后是日上限
 	if in.IP != "" {
-		if res, err := s.d.Cache.AllowFixed(ctx, "mcode:ip:"+in.IP, codePerIPHour, time.Hour); err != nil {
+		if res, err := s.d.Cache.AllowFixed(ctx, codeIPKey(in.IP), codePerIPHour, time.Hour); err != nil {
 			return 0, fmt.Errorf("account: 验证码频控不可用：%w", err)
 		} else if !res.Allowed {
 			return 0, model.TooMany("验证码发送过于频繁，请稍后再试")
@@ -201,7 +211,7 @@ func (s *Service) sendPhoneCode(ctx context.Context, in SendCodeInput) (int, err
 		merchantID = in.MerchantID
 	}
 
-	code, err := newCode()
+	code, err := newCode(codeLen)
 	if err != nil {
 		return 0, err
 	}
@@ -251,19 +261,20 @@ func (s *Service) loginBySMS(ctx context.Context, in LoginInput) (*LoginResult, 
 	if !sms.ValidPhone(phone) {
 		return nil, model.BadRequest("手机号格式不正确")
 	}
-	if err := s.d.Auth.CheckLogin(ctx, auth.KindMerchant, phone, in.IP); err != nil {
+	sub := loginSubject(phone)
+	if err := s.d.Auth.Check(ctx, sub, in.IP); err != nil {
 		return nil, err
 	}
 	if err := s.verifySMSCode(ctx, SceneLogin, phone, code); err != nil {
 		if be, ok := model.AsBizError(err); ok && be.Code == CodeBadCode {
-			return nil, s.loginFailed(ctx, 0, phone, in.IP, "bad_sms_code", err)
+			return nil, s.loginFailed(ctx, 0, sub, in.IP, "bad_sms_code", err)
 		}
 		return nil, err
 	}
 	id, err := store.IdentityPhoneMerchant(ctx, s.d.Pool, phone)
 	if errors.Is(err, store.ErrNotFound) {
 		// 验证码发出之后手机号被换绑：按验证码无效处理
-		return nil, s.loginFailed(ctx, 0, phone, in.IP, "no_such_user", errBadSMSCode)
+		return nil, s.loginFailed(ctx, 0, sub, in.IP, "no_such_user", errBadSMSCode)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("account: 查询商户失败：%w", err)
@@ -272,7 +283,7 @@ func (s *Service) loginBySMS(ctx context.Context, in LoginInput) (*LoginResult, 
 	if err != nil {
 		return nil, err
 	}
-	return s.finishWithTicket(ctx, m, phone, in, "sms")
+	return s.finishWithTicket(ctx, m, sub, in, "sms")
 }
 
 // ---------------------------------------------------------------- 绑定 / 更换手机号
@@ -294,6 +305,9 @@ func (s *Service) ChangePhone(ctx context.Context, merchantID int64, in ChangePh
 	}
 	m, err := s.reauth(ctx, merchantID, in.Password, in.IP)
 	if err != nil {
+		return err
+	}
+	if err := s.requireVerifiedEmail(ctx, m); err != nil {
 		return err
 	}
 	same := m.Phone != nil && *m.Phone == phone

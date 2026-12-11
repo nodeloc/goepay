@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/subtle"
@@ -64,12 +65,18 @@ func ValidatePassword(pw string) error {
 
 // HashPassword 用 argon2id 生成口令哈希，输出标准 PHC 字符串：
 // $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>（base64 无填充）。
-func HashPassword(pw string) (string, error) {
+func HashPassword(pw string) (string, error) { return HashPasswordContext(context.Background(), pw) }
+
+// HashPasswordContext 与 HashPassword 相同，但在排队等待 argon2id 计算名额时响应 ctx 取消（返回 ctx 的错误）。
+func HashPasswordContext(ctx context.Context, pw string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argonKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key, err := argonKey(ctx, []byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
@@ -85,23 +92,31 @@ func HashPassword(pw string) (string, error) {
 // needsRehash 为 true 时，调用方应在登录成功后用 HashPassword 重新生成并保存。
 // 哈希为空或格式未知时返回 false（空哈希表示该账号未设置口令，任何口令都不匹配）。
 func VerifyPassword(hash, pw, legacySalt string) (ok, needsRehash bool) {
+	ok, needsRehash, _ = VerifyPasswordContext(context.Background(), hash, pw, legacySalt)
+	return ok, needsRehash
+}
+
+// VerifyPasswordContext 与 VerifyPassword 相同，但在排队等待 argon2id 计算名额时响应 ctx 取消：
+// 客户端已断开 / 请求已超时的登录不再占用排队位置。err 非 nil 只表示「没有校验」（ctx 已取消），
+// 此时 ok 恒为 false，调用方应直接返回 err，不要把它登记为一次口令错误。
+func VerifyPasswordContext(ctx context.Context, hash, pw, legacySalt string) (ok, needsRehash bool, err error) {
 	switch {
 	case strings.HasPrefix(hash, "$argon2id$") || strings.HasPrefix(hash, "argon2id$"):
-		return verifyArgon2(hash, pw)
+		return verifyArgon2(ctx, hash, pw)
 	case strings.HasPrefix(hash, "$2y$") || strings.HasPrefix(hash, "$2a$") || strings.HasPrefix(hash, "$2b$"):
-		return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil, true
+		return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil, true, nil
 	case strings.HasPrefix(hash, LegacyWrappedPrefix):
-		ok, _ := verifyArgon2(hash[len(LegacyWrappedPrefix):], LegacyMD5Hash(pw, legacySalt))
-		return ok, ok
+		ok, _, err := verifyArgon2(ctx, hash[len(LegacyWrappedPrefix):], LegacyMD5Hash(pw, legacySalt))
+		return ok, ok, err
 	case strings.HasPrefix(hash, LegacyMD5Prefix):
 		want := strings.ToLower(hash[len(LegacyMD5Prefix):])
 		if len(want) != 32 {
-			return false, false
+			return false, false, nil
 		}
 		got := LegacyMD5Hash(pw, legacySalt)
-		return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1, true
+		return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1, true, nil
 	}
-	return false, false
+	return false, false, nil
 }
 
 // WrapLegacyMD5 把易支付旧商户口令哈希（epaymd5$<32hex> 或不带前缀的 32 位 hex）包装成 epaywrap$ 格式。
@@ -133,11 +148,15 @@ func md5Hex(s string) string {
 // 大量并发的登录请求（多数是伪造的）只会排队，不会把内存打满或拖垮其它请求。上限为 CPU 核数（至少 2）。
 var argonSem = make(chan struct{}, max(2, runtime.NumCPU()))
 
-// argonKey 是受 argonSem 限制并发的 argon2.IDKey。
-func argonKey(pw, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
-	argonSem <- struct{}{}
+// argonKey 是受 argonSem 限制并发的 argon2.IDKey。排队期间 ctx 取消则放弃（不做计算），返回 ctx 的错误。
+func argonKey(ctx context.Context, pw, salt []byte, time, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
+	select {
+	case argonSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("auth: 等待口令计算名额时请求已取消：%w", ctx.Err())
+	}
 	defer func() { <-argonSem }()
-	return argon2.IDKey(pw, salt, time, memory, threads, keyLen)
+	return argon2.IDKey(pw, salt, time, memory, threads, keyLen), nil
 }
 
 type argonParams struct {
@@ -188,18 +207,21 @@ func parseArgon2(hash string) (*argonParams, error) {
 	return p, nil
 }
 
-func verifyArgon2(hash, pw string) (ok, needsRehash bool) {
-	p, err := parseArgon2(hash)
-	if err != nil {
-		return false, false
+func verifyArgon2(ctx context.Context, hash, pw string) (ok, needsRehash bool, err error) {
+	p, perr := parseArgon2(hash)
+	if perr != nil {
+		return false, false, nil
 	}
-	got := argonKey([]byte(pw), p.salt, p.time, p.memory, p.threads, uint32(len(p.key)))
+	got, err := argonKey(ctx, []byte(pw), p.salt, p.time, p.memory, p.threads, uint32(len(p.key)))
+	if err != nil {
+		return false, false, err
+	}
 	if subtle.ConstantTimeCompare(got, p.key) != 1 {
-		return false, false
+		return false, false, nil
 	}
 	outdated := p.memory != argonMemory || p.time != argonTime || p.threads != argonThreads ||
 		len(p.key) != int(argonKeyLen) || !strings.HasPrefix(hash, "$")
-	return true, outdated
+	return true, outdated, nil
 }
 
 // dummyHash 用于账号不存在时做一次等价耗时的校验，避免通过响应时间探测账号是否存在。
@@ -208,4 +230,9 @@ var dummyHash, _ = HashPassword("goepay-dummy-password")
 // DummyVerify 做一次必然失败、耗时与真实校验相当的口令校验。
 func DummyVerify(pw string) {
 	_, _ = VerifyPassword(dummyHash, pw, "")
+}
+
+// DummyVerifyContext 与 DummyVerify 相同，排队时响应 ctx 取消。
+func DummyVerifyContext(ctx context.Context, pw string) {
+	_, _, _ = VerifyPasswordContext(ctx, dummyHash, pw, "")
 }

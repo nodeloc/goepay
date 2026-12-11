@@ -50,7 +50,18 @@ var errLoginTicket = model.Unauthorized("登录已超时，请重新登录")
 type loginTicket struct {
 	MerchantID int64  `json:"m"`
 	Method     string `json:"k"`
-	Acct       string `json:"a"`
+	Acct       string `json:"a"`           // 限速对象的账号
+	Scope      string `json:"s,omitempty"` // 限速对象的用途（auth.Scope）；空为登录
+}
+
+// subject 还原票据签发时的限速对象。票据内容只来自服务端；用途不认识时按登录处理。
+func (t loginTicket) subject() auth.Subject {
+	sub := auth.Subject{Kind: auth.KindMerchant, Scope: auth.ScopeLogin, Account: t.Acct}
+	switch sc := auth.Scope(t.Scope); sc {
+	case auth.ScopeKey, auth.ScopeOAuth:
+		sub.Scope = sc
+	}
+	return sub
 }
 
 func loginTicketKey(ticket string) string {
@@ -66,12 +77,12 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (s *Service) issueLoginTicket(ctx context.Context, merchantID int64, method, acct string) (string, error) {
+func (s *Service) issueLoginTicket(ctx context.Context, merchantID int64, method string, sub auth.Subject) (string, error) {
 	ticket, err := randomHex(32)
 	if err != nil {
 		return "", err
 	}
-	raw, _ := json.Marshal(loginTicket{MerchantID: merchantID, Method: method, Acct: acct})
+	raw, _ := json.Marshal(loginTicket{MerchantID: merchantID, Method: method, Acct: sub.Account, Scope: string(sub.Scope)})
 	if err := s.d.Cache.Set(ctx, loginTicketKey(ticket), string(raw), loginTicketTTL); err != nil {
 		return "", fmt.Errorf("account: 保存登录票据失败：%w", err)
 	}
@@ -79,13 +90,13 @@ func (s *Service) issueLoginTicket(ctx context.Context, merchantID int64, method
 }
 
 // finishWithTicket 与 finishLogin 相同，但在「需要二次验证」时签发登录票据（用于第一因子无法重放的登录方式）。
-func (s *Service) finishWithTicket(ctx context.Context, m *model.Merchant, acct string, in LoginInput, method string) (*LoginResult, error) {
-	res, err := s.finishLogin(ctx, m, acct, in, method)
+func (s *Service) finishWithTicket(ctx context.Context, m *model.Merchant, sub auth.Subject, in LoginInput, method string) (*LoginResult, error) {
+	res, err := s.finishLogin(ctx, m, sub, in, method)
 	if err == nil {
 		return res, nil
 	}
 	if be, ok := model.AsBizError(err); ok && be.Code == model.CodeNeedTOTP {
-		ticket, terr := s.issueLoginTicket(ctx, m.ID, method, acct)
+		ticket, terr := s.issueLoginTicket(ctx, m.ID, method, sub)
 		if terr != nil {
 			return nil, terr
 		}
@@ -115,7 +126,8 @@ func (s *Service) loginByTicket(ctx context.Context, in LoginInput) (*LoginResul
 	if strings.TrimSpace(in.TOTPCode) == "" {
 		return nil, &LoginPending{Err: model.ErrNeedTOTP, Ticket: ticket}
 	}
-	if err := s.d.Auth.CheckLogin(ctx, auth.KindMerchant, t.Acct, in.IP); err != nil {
+	sub := t.subject()
+	if err := s.d.Auth.Check(ctx, sub, in.IP); err != nil {
 		return nil, err
 	}
 	n, err := s.d.Cache.Incr(ctx, key+":try", 1, loginTicketTTL)
@@ -130,7 +142,7 @@ func (s *Service) loginByTicket(ctx context.Context, in LoginInput) (*LoginResul
 	if err != nil {
 		return nil, errLoginTicket
 	}
-	res, err := s.finishLogin(ctx, m, t.Acct, in, t.Method)
+	res, err := s.finishLogin(ctx, m, sub, in, t.Method)
 	if err != nil {
 		if be, ok := model.AsBizError(err); ok && be.Code == model.CodeNeedTOTP {
 			return nil, &LoginPending{Err: be, Ticket: ticket} // 动态码不对：票据在次数用尽前仍可继续使用
@@ -159,11 +171,12 @@ func (s *Service) FinishExternalLogin(ctx context.Context, in ExternalLoginInput
 	if err != nil {
 		return nil, err
 	}
-	acct := in.Method + ":" + midStr(m.ID)
-	if err := s.d.Auth.CheckLogin(ctx, auth.KindMerchant, acct, in.IP); err != nil {
+	// 第三方身份已由调用方确认：限速对象在「第三方登录」用途里，匿名的登录失败碰不到它
+	sub := auth.OAuthSubject(auth.KindMerchant, in.Method, m.ID)
+	if err := s.d.Auth.Check(ctx, sub, in.IP); err != nil {
 		return nil, err
 	}
-	return s.finishWithTicket(ctx, m, acct, LoginInput{TOTPCode: in.TOTPCode, IP: in.IP, UA: in.UA}, in.Method)
+	return s.finishWithTicket(ctx, m, sub, LoginInput{TOTPCode: in.TOTPCode, IP: in.IP, UA: in.UA}, in.Method)
 }
 
 // LoginBinder 在登录成功后把一张「待绑定」票据（第三方登录时账号尚未绑定而签发）兑换为绑定关系，
