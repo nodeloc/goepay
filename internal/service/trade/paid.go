@@ -307,7 +307,7 @@ func (s *Service) HandleChannelNotify(ctx context.Context, channelID int64, in U
 	if channelID <= 0 {
 		return ackNotFound
 	}
-	_, plugin, ch, err := s.channelWithSub(ctx, channelID, 0)
+	_, plugin, ch, err := s.channelWithSub(ctx, channelID, 0, nil)
 	if err != nil {
 		if _, ok := model.AsBizError(err); ok {
 			s.notifyNotFound.Add(1)

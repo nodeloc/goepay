@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"time"
 
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/model"
@@ -20,7 +21,12 @@ import (
 //   - 之后这笔订单每一次调用插件（发起支付、查单、关单、退款、通知验签、分账）都经 channelFor，
 //     由 overlaySub 把子通道里非空的覆盖项叠加到通道参数上；只叠加插件声明为可覆盖（channel.Input.Sub）的键；
 //   - 订单用过的子通道之后被停用 / 删除：已停用的仍能读到参数；已删除的直接报错，绝不退回平台通道自身的参数
-//     （那会把退款、查单发到另一个收款主体上）。
+//     （那会把退款、查单发到另一个收款主体上）；
+//   - 平台代收的订单（支付成功后给商户记余额）只能使用「只覆盖标识类参数」的子通道（channel.Input.SubIdent：
+//     子商户号、商户授权令牌等）。覆盖了商户号、密钥、证书、验签公钥等凭证的子通道只有商户直清才能用：
+//     它在平台代收通道下不参与选路（loadSubChannels），已经用了它的平台代收订单也不再能取到通道参数（overlaySub）。
+//     否则有权编辑子通道的人可以挂上自己的密钥、伪造支付成功通知，凭空给商户记余额。subchannel 服务在保存时
+//     已按同一规则拒绝，这里是针对库里已有数据（以及通道事后从直清改成代收）的第二道检查。
 //
 // 没有任何子通道、通道也没有开启「必须使用子通道」时，本文件的逻辑都是空操作，选路与调用结果与原先完全一致。
 
@@ -42,6 +48,7 @@ type builtSub struct {
 	sub  *model.SubChannel
 	base *channel.Channel
 	ch   *channel.Channel
+	cred []string // 子通道覆盖的凭证类参数名（见 channel.Info.SubCredentialKeys）；非空时只有商户直清才能使用
 }
 
 // loadSubChannels 把已启用的子通道载入路由快照。
@@ -56,8 +63,16 @@ func (s *Service) loadSubChannels(ctx context.Context, rt *routing) error {
 		sc := &subs[i]
 		// 商户自助添加的子通道只在商户直清通道下生效：平台代收通道的款项必须进平台账户。
 		// （通道事后被改成平台代收时，这些子通道不再参与新订单；已下的订单仍能按 ID 读到参数。）
-		if c := rt.channels[sc.ChannelID]; sc.Source == model.SubSourceMerchant && (c == nil || c.Mode != model.ChannelModeDirect) {
+		c := rt.channels[sc.ChannelID]
+		if sc.Source == model.SubSourceMerchant && (c == nil || c.Mode != model.ChannelModeDirect) {
 			continue
+		}
+		// 平台代收通道下覆盖了凭证的子通道（无论谁添加的）不参与选路
+		if c != nil && c.Mode != model.ChannelModeDirect {
+			if cred := s.subCredentialKeys(c, sc); len(cred) > 0 {
+				s.warnCredentialSub(ctx, sc, cred)
+				continue
+			}
 		}
 		rt.subs[sc.ID] = sc
 		k := subKey{sc.MerchantID, sc.ChannelID}
@@ -65,6 +80,34 @@ func (s *Service) loadSubChannels(ctx context.Context, rt *routing) error {
 	}
 	return nil
 }
+
+// subCredentialKeys 返回子通道覆盖的凭证类参数名。插件未注册或参数解不开时返回 nil：
+// 这样的子通道本来就用不了（channelWithSub / overlaySub 会报错），不在这里判断。
+func (s *Service) subCredentialKeys(c *model.Channel, sc *model.SubChannel) []string {
+	p, ok := channel.Get(c.Plugin)
+	if !ok {
+		return nil
+	}
+	over := map[string]string{}
+	if s.d.Secret.OpenJSON(sc.Config, &over) != nil {
+		return nil
+	}
+	return p.Info().SubCredentialKeys(over)
+}
+
+// warnCredentialSub 记一条告警：平台代收通道下的子通道覆盖了凭证类参数，已被停用。
+// 同一个子通道（按最后修改时间）在本进程内只告警一次，避免每次刷新路由快照都刷屏。
+func (s *Service) warnCredentialSub(ctx context.Context, sc *model.SubChannel, cred []string) {
+	if prev, loaded := s.subWarned.Swap(sc.ID, sc.UpdatedAt); loaded && prev.(time.Time).Equal(sc.UpdatedAt) {
+		return
+	}
+	s.d.Logger.WarnContext(ctx, "trade: 平台代收通道下的子通道覆盖了收款凭证，已停止使用；"+
+		"请在后台清除这些参数（子通道只保留子商户号 / 授权令牌等标识），或把通道改为商户直清",
+		"sub_channel_id", sc.ID, "channel_id", sc.ChannelID, "merchant_id", sc.MerchantID, "keys", cred)
+}
+
+// errCredentialSub 是平台代收订单用到了覆盖凭证的子通道时的错误。
+var errCredentialSub = model.ErrNoChannel.WithMsg("订单使用的子通道在平台代收通道下覆盖了收款凭证，已停止使用，请联系平台处理")
 
 // InvalidateSubChannels 使子通道缓存失效（新增、修改、审核、启停、删除子通道之后调用）。
 func (s *Service) InvalidateSubChannels(ctx context.Context) {
@@ -211,7 +254,10 @@ func (s *Service) routeToSub(ctx context.Context, rt *routing, m *model.Merchant
 }
 
 // overlaySub 把子通道的覆盖项叠加到通道参数上，返回新的通道实例（不修改 base）。
-func (s *Service) overlaySub(ctx context.Context, rt *routing, row *model.Channel, p channel.Plugin, base *channel.Channel, subID int64) (*channel.Channel, error) {
+//
+// direct 表示这次调用属于商户直清（订单下单时的通道模式；没有订单时取通道当前的模式）。不是直清时，
+// 覆盖了凭证类参数的子通道一律拒绝（见文件头说明）。
+func (s *Service) overlaySub(ctx context.Context, rt *routing, row *model.Channel, p channel.Plugin, base *channel.Channel, subID int64, direct bool) (*channel.Channel, error) {
 	sc := rt.subs[subID]
 	cached := sc != nil
 	if sc == nil {
@@ -231,6 +277,10 @@ func (s *Service) overlaySub(ctx context.Context, rt *routing, row *model.Channe
 	if cached {
 		if v, ok := rt.built.Load(key); ok {
 			if b := v.(*builtSub); b.sub == sc && b.base == base {
+				if !direct && len(b.cred) > 0 {
+					s.warnCredentialSub(ctx, sc, b.cred)
+					return nil, errCredentialSub
+				}
 				return b.ch, nil
 			}
 		}
@@ -238,6 +288,11 @@ func (s *Service) overlaySub(ctx context.Context, rt *routing, row *model.Channe
 	over := map[string]string{}
 	if err := s.d.Secret.OpenJSON(sc.Config, &over); err != nil {
 		return nil, fmt.Errorf("trade: 解密子通道 %d 的参数失败：%w", sc.ID, err)
+	}
+	cred := p.Info().SubCredentialKeys(over)
+	if !direct && len(cred) > 0 {
+		s.warnCredentialSub(ctx, sc, cred)
+		return nil, errCredentialSub
 	}
 	cp := *base
 	cp.SubID = sc.ID
@@ -255,7 +310,7 @@ func (s *Service) overlaySub(ctx context.Context, rt *routing, row *model.Channe
 		}
 	}
 	if cached {
-		rt.built.Store(key, &builtSub{sub: sc, base: base, ch: &cp})
+		rt.built.Store(key, &builtSub{sub: sc, base: base, ch: &cp, cred: cred})
 	}
 	return &cp, nil
 }
@@ -270,9 +325,9 @@ func (s *Service) ChannelForOrder(ctx context.Context, o *model.Order) (*model.C
 }
 
 // ChannelWithSub 与 ChannelForOrder 相同，但直接按（通道，子通道）取；subChannelID 为 0 表示不使用子通道。
-// 用于没有订单的场景（如向上游登记分账接收方）。
+// 用于没有订单的场景（如向上游登记分账接收方）；子通道能否覆盖凭证按通道当前的模式判断。
 func (s *Service) ChannelWithSub(ctx context.Context, channelID, subChannelID int64) (*model.Channel, channel.Plugin, *channel.Channel, error) {
-	return s.channelWithSub(ctx, channelID, subChannelID)
+	return s.channelWithSub(ctx, channelID, subChannelID, nil)
 }
 
 // OrderChannel 返回订单所用通道的行与解密后的通道参数（已叠加子通道覆盖项），供买家页面做同步跳转验签、
@@ -298,7 +353,7 @@ func (s *Service) OrderChannel(ctx context.Context, o *model.Order) (*model.Chan
 		if !ok {
 			return nil, nil, store.ErrNotFound
 		}
-		if ch, err = s.overlaySub(ctx, rt, row, p, ch, o.SubChannelID); err != nil {
+		if ch, err = s.overlaySub(ctx, rt, row, p, ch, o.SubChannelID, o.ChannelMode == model.ChannelModeDirect); err != nil {
 			if errors.Is(err, model.ErrNoChannel) {
 				return nil, nil, store.ErrNotFound
 			}

@@ -115,10 +115,10 @@ func (p *Plugin) Info() channel.Info {
 				Note: "粘贴 apiclient_cert.pem 的全部内容；仅退款、付款码撤销、企业付款需要"},
 			{Key: "sslkey", Sub: true, Label: "商户证书私钥", Type: channel.InputTextarea, Secret: true,
 				Note: "粘贴 apiclient_key.pem 的全部内容"},
-			{Key: "sub_mch_id", Sub: true, Label: "子商户号", Type: channel.InputText,
+			{Key: "sub_mch_id", Sub: true, SubIdent: true, Label: "子商户号", Type: channel.InputText,
 				Note: "服务商模式：填写后以上 AppID、商户号、密钥与证书均为服务商的，平台以服务商身份替该特约商户（sub_mch_id）收款。" +
 					"普通商户留空；一般在子通道中为每个商户分别填写"},
-			{Key: "sub_appid", Sub: true, Label: "子商户AppID", Type: channel.InputText,
+			{Key: "sub_appid", Sub: true, SubIdent: true, Label: "子商户AppID", Type: channel.InputText,
 				Note: "可选，仅服务商模式：子商户的公众号/小程序/移动应用 AppID（sub_appid），须已与子商户号绑定"},
 			{Key: "api_base", Label: "接口地址", Type: channel.InputText,
 				Note: "可留空，默认 " + defaultAPIBase},

@@ -35,7 +35,7 @@ type flaky struct {
 	returnUnknown atomic.Int32
 	shareCalls    atomic.Int32
 	returnCalls   atomic.Int32
-	lastSecret    atomic.Value // 最近一次分账请求所用通道参数里的 secret（核对子通道叠加）
+	lastSubMch    atomic.Value // 最近一次分账请求所用通道参数里的 sub_mchid（核对子通道叠加）
 	lastSubID     atomic.Int64
 }
 
@@ -50,7 +50,7 @@ func (f *flaky) Info() channel.Info {
 func (f *flaky) ProfitShare(ctx context.Context, req *channel.ProfitShareRequest) (*channel.ProfitShareResult, error) {
 	f.shareCalls.Add(1)
 	if req.Channel != nil {
-		f.lastSecret.Store(req.Channel.Config["secret"])
+		f.lastSubMch.Store(req.Channel.Config["sub_mchid"])
 		f.lastSubID.Store(req.Channel.SubID)
 	}
 	res, err := f.Plugin.ProfitShare(ctx, req)
@@ -850,10 +850,11 @@ func TestAlarm(t *testing.T) {
 
 func TestSubChannelOrderShares(t *testing.T) {
 	e := newEnv(t)
-	const subSecret = "sub-channel-secret-0123456789abcdef"
+	// 平台代收通道下的子通道只能填子商户号这类标识（不能覆盖通知密钥等收款凭证）
+	const subMch = "1900000109"
 	name := "自有参数"
 	sc, err := e.a.SubChannel.Create(e.ctx, subchannel.Input{
-		ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: &name, Config: map[string]string{"secret": subSecret},
+		ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: &name, Config: map[string]string{"sub_mchid": subMch},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -878,8 +879,8 @@ func TestSubChannelOrderShares(t *testing.T) {
 		t.Fatalf("子通道订单只应命中子通道下的接收方：%+v %+v", v.PSOrder, v.Items)
 	}
 	e.runDue()
-	if got := testPlugin.lastSecret.Load(); got != subSecret || testPlugin.lastSubID.Load() != sc.ID {
-		t.Fatalf("分账应使用叠加了子通道参数的通道：secret=%v sub=%d", got, testPlugin.lastSubID.Load())
+	if got := testPlugin.lastSubMch.Load(); got != subMch || testPlugin.lastSubID.Load() != sc.ID {
+		t.Fatalf("分账应使用叠加了子通道参数的通道：sub_mchid=%v sub=%d", got, testPlugin.lastSubID.Load())
 	}
 	if v = e.share(o.TradeNo); v.Status != model.PSSuccess {
 		t.Fatalf("应分账成功：%+v", v.PSOrder)

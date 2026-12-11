@@ -110,9 +110,9 @@ func (p *Plugin) Info() channel.Info {
 				Options: []channel.Option{{Value: "0", Label: "关闭（普通商户）"}, {Value: "1", Label: "开启（服务商）"}},
 				Note: "开启后以上 AppID、商户号与密钥填写服务商自己的，平台以服务商身份通过 partner 接口替子商户下单、退款、分账；" +
 					"子商户号通常在子通道中为每个商户分别填写（进件完成后自动填入）"},
-			{Key: "sub_mchid", Sub: true, Label: "子商户号", Type: channel.InputText, ShowIf: "sp_mode=1",
+			{Key: "sub_mchid", Sub: true, SubIdent: true, Label: "子商户号", Type: channel.InputText, ShowIf: "sp_mode=1",
 				Note: "服务商模式必填：特约商户的商户号（sub_mchid），纯数字。一般留空，在子通道中填写"},
-			{Key: "sub_appid", Sub: true, Label: "子商户AppID", Type: channel.InputText, ShowIf: "sp_mode=1",
+			{Key: "sub_appid", Sub: true, SubIdent: true, Label: "子商户AppID", Type: channel.InputText, ShowIf: "sp_mode=1",
 				Note: "可选：子商户的公众号/小程序/移动应用 AppID（sub_appid），须已与子商户号绑定。" +
 					"用子商户公众号或小程序的 openid 下单、APP 支付使用子商户的应用时需要填写"},
 			{Key: "transfer_scene_id", Label: "转账场景ID", Type: channel.InputText,

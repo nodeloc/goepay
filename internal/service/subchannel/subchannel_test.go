@@ -71,8 +71,11 @@ func wantStatus(t *testing.T, err error, status int) {
 
 const longSecret = "abcdefghijklmnop"
 
+// direct 把测试通道设为商户直清：只有这种通道的子通道才能覆盖通知密钥这类凭证。
+func direct(c *model.Channel) { c.Mode = model.ChannelModeDirect }
+
 func TestCreateValidatesAndMasks(t *testing.T) {
-	e := newEnv(t)
+	e := newEnv(t, direct)
 	ctx := testutil.Ctx(t)
 	base := subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str("自有商户号")}
 
@@ -135,7 +138,7 @@ func TestCreateValidatesAndMasks(t *testing.T) {
 }
 
 func TestUpdateKeepsMaskedSecret(t *testing.T) {
-	e := newEnv(t)
+	e := newEnv(t, direct)
 	ctx := testutil.Ctx(t)
 	sc, err := e.s.Create(ctx, subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str("A"),
 		Config: map[string]string{"secret": longSecret}}, false)
@@ -273,7 +276,7 @@ func TestDeleteRules(t *testing.T) {
 	ctx := testutil.Ctx(t)
 	mk := func(name string) *model.SubChannel {
 		sc, err := e.s.Create(ctx, subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str(name),
-			Config: map[string]string{"secret": longSecret}}, false)
+			Config: map[string]string{"sub_mchid": "1900000001"}}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -320,7 +323,7 @@ func TestSetChannelFeatures(t *testing.T) {
 }
 
 func TestChangeTakesEffectInRouting(t *testing.T) {
-	e := newEnv(t, func(c *model.Channel) { c.Config = `{"secret":"platform-secret-0123456789"}` })
+	e := newEnv(t, direct, func(c *model.Channel) { c.Config = `{"secret":"platform-secret-0123456789"}` })
 	ctx := testutil.Ctx(t)
 	sc, err := e.s.Create(ctx, subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str("A"),
 		Config: map[string]string{"secret": longSecret}}, false)
@@ -337,5 +340,117 @@ func TestChangeTakesEffectInRouting(t *testing.T) {
 	_, _, ch, err = e.a.Trade.ChannelWithSub(ctx, e.ch.ID, sc.ID)
 	if err != nil || ch.Config["secret"] != "updated-secret-value" {
 		t.Fatalf("修改后应立即生效（缓存已失效）：%+v %v", ch, err)
+	}
+}
+
+// ---------------------------------------------------------------- 平台代收通道下的子通道只能覆盖标识
+
+// 回归（安全审查）：只有子通道编辑权限的管理员不能给平台代收通道挂一个带自己凭证的子通道
+// （换上自己的通知密钥 / 验签公钥后就能伪造支付成功通知，给商户凭空记余额）。
+func TestPlatformChannelSubOnlyIdentifiers(t *testing.T) {
+	e := newEnv(t, func(c *model.Channel) { c.Config = `{"secret":"platform-secret-0123456789"}` }) // 平台代收
+	ctx := testutil.Ctx(t)
+
+	// 表单里只有标识类的输入项
+	_, inputs, err := e.s.SubInputs(ctx, e.ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range inputs {
+		if !in.SubIdent {
+			t.Errorf("平台代收通道的子通道表单不应出现凭证类输入项 %s", in.Key)
+		}
+		if in.Key == "secret" {
+			t.Error("通知签名密钥不应可覆盖")
+		}
+	}
+	if len(inputs) == 0 {
+		t.Fatal("标识类输入项应保留")
+	}
+
+	base := subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str("子商户")}
+	// 新增：带凭证的一律拒绝（单独提交，或与标识一起提交）
+	for _, cfg := range []map[string]string{
+		{"secret": longSecret},
+		{"sub_mchid": "1900000001", "secret": longSecret},
+	} {
+		in := base
+		in.Config = cfg
+		_, err := e.s.Create(ctx, in, false)
+		wantStatus(t, err, http.StatusBadRequest)
+	}
+	// 只有标识：可以；表单原样带回的空凭证项不算
+	in := base
+	in.Config = map[string]string{"sub_mchid": "1900000001", "secret": ""}
+	sc, err := e.s.Create(ctx, in, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 修改：不能借修改加上凭证
+	_, _, err = e.s.Update(ctx, sc.ID, subchannel.Input{Config: map[string]string{"secret": longSecret}}, 0)
+	wantStatus(t, err, http.StatusBadRequest)
+	cfg := map[string]string{}
+	if cur, _ := store.SubChannelGet(ctx, e.a.Pool, sc.ID); e.a.Secret.OpenJSON(cur.Config, &cfg) != nil || cfg["secret"] != "" || cfg["sub_mchid"] != "1900000001" {
+		t.Fatalf("被拒绝的修改不应落库：%v", cfg)
+	}
+	// 叠加后验签仍用平台通道自己的密钥
+	_, _, ch, err := e.a.Trade.ChannelWithSub(ctx, e.ch.ID, sc.ID)
+	if err != nil || ch.Config["secret"] != "platform-secret-0123456789" || ch.Config["sub_mchid"] != "1900000001" {
+		t.Fatalf("叠加结果不符：%v", err)
+	}
+
+	// 同一个插件挂在商户直清通道下：凭证可以覆盖（直清订单入账时不给商户记余额）
+	dc := testutil.NewChannel(t, e.a.Pool, direct)
+	in = base
+	in.ChannelID, in.Config = dc.ID, map[string]string{"secret": longSecret}
+	if _, err := e.s.Create(ctx, in, false); err != nil {
+		t.Fatalf("直清通道的子通道应可覆盖凭证：%v", err)
+	}
+}
+
+// 库里已有的带凭证的子通道（规则收紧之前保存的）：详情里给出提示；管理员重新保存即把凭证清掉、恢复可用。
+func TestPlatformChannelExistingCredentialSub(t *testing.T) {
+	e := newEnv(t, func(c *model.Channel) { c.Config = `{"secret":"platform-secret-0123456789"}` })
+	ctx := testutil.Ctx(t)
+	sealed, err := e.a.Secret.SealJSON(map[string]string{"sub_mchid": "1900000001", "secret": longSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := &model.SubChannel{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: "旧数据", Status: model.SubChannelOn, Weight: 1,
+		Config: sealed, Source: model.SubSourceAdmin}
+	if err := store.SubChannelInsert(ctx, e.a.Pool, sc); err != nil {
+		t.Fatal(err)
+	}
+	e.a.Trade.InvalidateSubChannels(ctx)
+
+	v := e.s.View(ctx, sc, nil)
+	if v.ConfigError == "" {
+		t.Fatal("应提示该子通道覆盖了凭证、已停止使用")
+	}
+	if _, ok := v.Config["secret"]; ok || v.ConfigMasked["secret"] != "" {
+		t.Fatalf("凭证项不应出现在展示结果里：%+v", v)
+	}
+	if _, _, _, err := e.a.Trade.ChannelWithSub(ctx, e.ch.ID, sc.ID); err == nil {
+		t.Fatal("交易核心不应使用带凭证的子通道")
+	}
+
+	// 只改名称等不动参数的修改不受影响
+	if _, _, err := e.s.Update(ctx, sc.ID, subchannel.Input{Remark: str("备注")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	// 重新保存参数（哪怕标识没有变化）：凭证被清掉
+	got, _, err := e.s.Update(ctx, sc.ID, subchannel.Input{Config: map[string]string{"sub_mchid": "1900000001"}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := map[string]string{}
+	if err := e.a.Secret.OpenJSON(got.Config, &cfg); err != nil || len(cfg) != 1 || cfg["sub_mchid"] != "1900000001" {
+		t.Fatalf("重新保存后应只剩标识：%v %v", cfg, err)
+	}
+	if v := e.s.View(ctx, got, nil); v.ConfigError != "" {
+		t.Fatalf("清掉凭证后不应再提示：%s", v.ConfigError)
+	}
+	if _, _, ch, err := e.a.Trade.ChannelWithSub(ctx, e.ch.ID, sc.ID); err != nil || ch.Config["secret"] != "platform-secret-0123456789" {
+		t.Fatalf("清掉凭证后应恢复可用并使用平台密钥：%v", err)
 	}
 }

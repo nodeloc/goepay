@@ -117,9 +117,9 @@ func (p *Plugin) Info() channel.Info {
 				Note: "粘贴 alipayCertPublicKey_RSA2.crt 的全部内容"},
 			{Key: "root_cert", Sub: true, Label: "支付宝根证书", Type: channel.InputTextarea, Required: true, ShowIf: "sign_type=1",
 				Note: "粘贴 alipayRootCert.crt 的全部内容"},
-			{Key: "appmchid", Sub: true, Label: "卖家支付宝用户ID", Type: channel.InputText,
+			{Key: "appmchid", Sub: true, SubIdent: true, Label: "卖家支付宝用户ID", Type: channel.InputText,
 				Note: "2088 开头，可留空（默认为商户签约账号）；查询账户余额时必填"},
-			{Key: "app_auth_token", Sub: true, Label: "商户授权令牌", Type: channel.InputText, Secret: true,
+			{Key: "app_auth_token", Sub: true, SubIdent: true, Label: "商户授权令牌", Type: channel.InputText, Secret: true,
 				Note: "服务商（第三方应用）代商户收款时填写：商户授权给本应用后得到的 app_auth_token，" +
 					"填写后所有接口请求都以该商户的身份发起（资金进该商户账户），以上 APPID 与密钥为第三方应用的。普通商户留空；一般在子通道中填写"},
 			{Key: "gateway_url", Label: "网关地址", Type: channel.InputText,

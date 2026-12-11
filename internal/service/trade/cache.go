@@ -465,11 +465,14 @@ func (s *Service) wxAccount(rt *routing, id *int64) (*channel.WxAccount, error) 
 // 返回的通道参数已叠加该子通道的覆盖项（见 sub.go）——发起支付、查单、关单、退款、通知验签都经过这里，
 // 因此同一笔订单自始至终使用同一份参数。
 func (s *Service) channelFor(ctx context.Context, o *model.Order) (*model.Channel, channel.Plugin, *channel.Channel, error) {
-	return s.channelWithSub(ctx, o.ChannelID, o.SubChannelID)
+	direct := o.ChannelMode == model.ChannelModeDirect
+	return s.channelWithSub(ctx, o.ChannelID, o.SubChannelID, &direct)
 }
 
 // channelWithSub 按（通道，子通道）返回通道的行、插件实例与解密后的通道；subChannelID 为 0 表示不使用子通道。
-func (s *Service) channelWithSub(ctx context.Context, channelID, subChannelID int64) (*model.Channel, channel.Plugin, *channel.Channel, error) {
+// direct 是订单下单时的通道模式是否为商户直清（决定子通道能否覆盖凭证类参数，见 sub.go）；
+// 为 nil 表示没有订单，按通道当前的模式判断。
+func (s *Service) channelWithSub(ctx context.Context, channelID, subChannelID int64, direct *bool) (*model.Channel, channel.Plugin, *channel.Channel, error) {
 	if channelID == 0 {
 		return nil, nil, nil, model.ErrNoChannel.WithMsg("订单尚未选择支付通道")
 	}
@@ -486,7 +489,11 @@ func (s *Service) channelWithSub(ctx context.Context, channelID, subChannelID in
 		return nil, nil, nil, err
 	}
 	if subChannelID != 0 {
-		if ch, err = s.overlaySub(ctx, rt, row, p, ch, subChannelID); err != nil {
+		isDirect := row.Mode == model.ChannelModeDirect
+		if direct != nil {
+			isDirect = *direct
+		}
+		if ch, err = s.overlaySub(ctx, rt, row, p, ch, subChannelID, isDirect); err != nil {
 			return nil, nil, nil, err
 		}
 	}
