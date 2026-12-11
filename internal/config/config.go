@@ -45,6 +45,10 @@ type Config struct {
 	DevWechatOpenURL string
 	DevWechatAPIURL  string
 
+	// ip2region 离线库（IP 归属地 → 订单省份）。文件不存在时省份记为未知，不影响下单。
+	IP2RegionV4 string // 默认 ./data/ip2region_v4.xdb
+	IP2RegionV6 string // 默认 ./data/ip2region_v6.xdb
+
 	DBMaxConns      int           // 连接池上限
 	NotifyWorkers   int           // 商户回调并发投递数
 	ShutdownTimeout time.Duration // 优雅退出等待时长
@@ -174,6 +178,8 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 			fail("%s 必须是 http(s) 地址", key)
 		}
 	}
+	c.IP2RegionV4 = get("GOEPAY_IP2REGION_V4", "./data/ip2region_v4.xdb")
+	c.IP2RegionV6 = get("GOEPAY_IP2REGION_V6", "./data/ip2region_v6.xdb")
 	c.DBMaxConns = parseInt("GOEPAY_DB_MAX_CONNS", 20, 1, 1000)
 	c.NotifyWorkers = parseInt("GOEPAY_NOTIFY_WORKERS", 16, 1, 256)
 	c.ShutdownTimeout = time.Duration(parseInt("GOEPAY_SHUTDOWN_TIMEOUT_SECONDS", 20, 1, 600)) * time.Second

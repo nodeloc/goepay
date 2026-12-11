@@ -26,6 +26,7 @@ type complaintItem struct {
 	ComplaintState    string `json:"complaint_state"`
 	PayerPhone        string `json:"payer_phone"` // 用商户证书公钥加密的密文
 	ProblemType       string `json:"problem_type"`
+	ComplaintedMchID  string `json:"complainted_mchid"` // 被诉商户号（服务商模式下是子商户号）
 	ProblemDesc       string `json:"problem_description"`
 	FullRefunded      bool   `json:"complaint_full_refunded"`
 	IncomingUserReply bool   `json:"incoming_user_response"`
@@ -82,6 +83,9 @@ func (p *Plugin) convert(c *config, it *complaintItem) channel.Complaint {
 			out.Amount = amt
 		}
 	}
+	if c.spMode && it.ComplaintedMchID != "" {
+		out.Detail["complainted_mchid"] = it.ComplaintedMchID
+	}
 	if it.ApplyRefundAmount > 0 {
 		if amt, err := parseFen(it.ApplyRefundAmount); err == nil {
 			out.Detail["apply_refund_amount"] = amt
@@ -137,11 +141,14 @@ func (p *Plugin) ListComplaints(ctx context.Context, ch *channel.Channel, since,
 				TotalCount int             `json:"total_count"`
 			}
 			q := url.Values{
-				"limit":             {strconv.Itoa(complaintPageSize)},
-				"offset":            {strconv.Itoa(page * complaintPageSize)},
-				"begin_date":        {begin.In(chutil.Beijing).Format(complaintDate)},
-				"end_date":          {end.In(chutil.Beijing).Format(complaintDate)},
-				"complainted_mchid": {c.mchID},
+				"limit":      {strconv.Itoa(complaintPageSize)},
+				"offset":     {strconv.Itoa(page * complaintPageSize)},
+				"begin_date": {begin.In(chutil.Beijing).Format(complaintDate)},
+				"end_date":   {end.In(chutil.Beijing).Format(complaintDate)},
+			}
+			// 服务商模式：配置了子商户号时只查该子商户；否则不限定，取全部子商户的投诉。
+			if m := c.payeeMchID(); m != "" {
+				q.Set("complainted_mchid", m)
 			}
 			err := p.call(ctx, c, request{method: http.MethodGet, path: "/v3/merchant-service/complaints-v2", query: q}, &resp)
 			if err != nil {
@@ -184,8 +191,12 @@ func (p *Plugin) ReplyComplaint(ctx context.Context, ch *channel.Channel, thirdI
 	if err != nil {
 		return err
 	}
+	mchID, err := p.complaintedMchID(ctx, c, thirdID)
+	if err != nil {
+		return err
+	}
 	body := map[string]any{
-		"complainted_mchid": c.mchID,
+		"complainted_mchid": mchID,
 		"response_content":  truncateRunes(content, 200),
 	}
 	if len(images) > 0 {
@@ -204,7 +215,30 @@ func (p *Plugin) CompleteComplaint(ctx context.Context, ch *channel.Channel, thi
 	if err != nil {
 		return err
 	}
-	body := map[string]any{"complainted_mchid": c.mchID}
+	mchID, err := p.complaintedMchID(ctx, c, thirdID)
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"complainted_mchid": mchID}
 	err = p.call(ctx, c, request{method: http.MethodPost, path: complaintPath(thirdID, "complete"), body: body}, nil)
 	return asChannelError("完结微信投诉失败：", err)
+}
+
+// complaintedMchID 返回回复 / 完结投诉时的被诉商户号：普通模式为通道商户号；服务商模式为子商户号，
+// 通道层面没有子商户号时（投诉按通道同步，不经过子通道）先查投诉单详情取得。
+func (p *Plugin) complaintedMchID(ctx context.Context, c *config, thirdID string) (string, error) {
+	if m := c.payeeMchID(); m != "" {
+		return m, nil
+	}
+	var detail struct {
+		ComplaintedMchID string `json:"complainted_mchid"`
+	}
+	err := p.call(ctx, c, request{method: http.MethodGet, path: "/v3/merchant-service/complaints-v2/" + url.PathEscape(thirdID)}, &detail)
+	if err != nil {
+		return "", notSent("查询微信投诉单的被诉商户号失败：", err) // 回复尚未发出
+	}
+	if detail.ComplaintedMchID == "" {
+		return "", channel.NewError("", "微信投诉单缺少被诉商户号")
+	}
+	return detail.ComplaintedMchID, nil
 }

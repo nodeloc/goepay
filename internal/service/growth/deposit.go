@@ -365,12 +365,19 @@ func (s *Service) DepositOp(ctx context.Context, in DepositOpInput) (rec *model.
 			return err
 		}
 		if in.Op != DepositOpPenalty {
+			// 借 商户保证金 / 贷 商户可用余额（默认对方科目）
 			if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 				MerchantID: in.MerchantID, Direction: model.DirIncome, Amount: amount, BizType: model.BalDepositOut,
 				TradeNo: no, Remark: model.DepositBizName(biz) + "：" + in.Reason,
 			}); err != nil {
 				return err
 			}
+		} else if _, err := s.d.Ledger.Post(ctx, tx, ledger.Entry{
+			// 扣罚归平台：借 商户保证金 / 贷 保证金罚没收入
+			BizType: model.JournalDepositFine, BizNo: no, MerchantID: in.MerchantID, Memo: "保证金扣罚：" + in.Reason,
+			Lines: []ledger.Line{ledger.Dr(ledger.Deposit(in.MerchantID), amount), ledger.Cr(model.AcctIncPenalty, amount)},
+		}); err != nil {
+			return err
 		}
 		if in.Op == DepositOpRefund && !in.KeepRequired {
 			// 退还后把应缴额度下调到剩余的已缴金额，否则后续订单收入又会被划回保证金

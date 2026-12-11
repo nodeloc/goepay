@@ -55,18 +55,18 @@ func OrderInsert(ctx context.Context, q db.Querier, o *model.Order) error {
 			trade_no, out_trade_no, api_trade_no, merchant_id, biz_type, pay_type_id, channel_id, name,
 			amount, pay_amount, merchant_amount, profit, refunded, rate_bp, channel_mode, status,
 			notify_url, return_url, param, sign_version, client_ip, device, domain, buyer, ext,
-			created_at, expire_at, paid_at, closed_at, trade_date, sub_channel_id
+			created_at, expire_at, paid_at, closed_at, trade_date, sub_channel_id, province
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8,
 			$9, $10, $11, $12, $13, $14, $15, $16,
 			$17, $18, $19, $20, $21, $22, $23, $24, $25::jsonb,
 			COALESCE($26, now()), $27, $28, $29,
-			COALESCE($30, (COALESCE($26, now()) AT TIME ZONE 'Asia/Shanghai')::date), $31
+			COALESCE($30, (COALESCE($26, now()) AT TIME ZONE 'Asia/Shanghai')::date), $31, $32
 		) RETURNING `+cols[model.Order](),
 		o.TradeNo, o.OutTradeNo, o.APITradeNo, o.MerchantID, o.BizType, o.PayTypeID, o.ChannelID, o.Name,
 		o.Amount, o.PayAmount, o.MerchantAmount, o.Profit, o.Refunded, o.RateBP, o.ChannelMode, o.Status,
 		o.NotifyURL, o.ReturnURL, o.Param, o.SignVersion, o.ClientIP, o.Device, o.Domain, o.Buyer, jsonOr(o.Ext, "{}"),
-		nullTime(o.CreatedAt), o.ExpireAt, o.PaidAt, o.ClosedAt, o.TradeDate, o.SubChannelID)
+		nullTime(o.CreatedAt), o.ExpireAt, o.PaidAt, o.ClosedAt, o.TradeDate, o.SubChannelID, o.Province)
 	if err != nil {
 		return err
 	}

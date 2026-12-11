@@ -11,6 +11,8 @@ export interface BarSeries {
 }
 
 export interface BarChartProps {
+  /** 纵轴上限至少为该值（如金额图传 0.04，避免数据很小时出现重复刻度） */
+  yMinTop?: number;
   /** 无障碍标题（必填） */
   title: string;
   labels: string[];
@@ -36,7 +38,7 @@ export interface BarChartProps {
 }
 
 /** 柱状图：分组或堆叠。悬停或键盘 ←→ 查看数值。结构以 design/admin/Main、Analytics、MerchantDetail 为准。 */
-export function BarChart({ title, labels, series, stacked = false, width = 640, height = 240, yAxis = true, intervals = 4, yFormat = formatCompact, valueFormat = formatCount, legend = true, labelMax = false, showTotal = stacked, maxXLabels = 12, className }: BarChartProps) {
+export function BarChart({ title, labels, series, stacked = false, width = 640, height = 240, yAxis = true, intervals = 4, yFormat = formatCompact, valueFormat = formatCount, legend = true, labelMax = false, showTotal = stacked, maxXLabels = 12, yMinTop = 0, className }: BarChartProps) {
   const { ref, vw, scale } = useChartBox(width);
   const [active, setActive] = useState<number | null>(null);
   const n = labels.length;
@@ -44,7 +46,7 @@ export function BarChart({ title, labels, series, stacked = false, width = 640, 
 
   const totals = labels.map((_, i) => series.reduce((sum, s) => sum + Math.max(0, s.data[i] ?? 0), 0));
   const all = series.flatMap((s) => s.data);
-  const dataMax = stacked ? Math.max(...totals, 0) : Math.max(...all, 0);
+  const dataMax = Math.max(stacked ? Math.max(...totals, 0) : Math.max(...all, 0), yMinTop);
   const dataMin = stacked ? 0 : Math.min(...all, 0);
   const sc = niceScale(dataMin, dataMax, intervals);
   const tickLabels = sc.ticks.map(yFormat);

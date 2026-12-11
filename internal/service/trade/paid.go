@@ -74,30 +74,35 @@ func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.Pai
 			o.ClosedAt = nil
 		}
 
-		// 记账
+		// 记账（分录见 docs/architecture.md 3.1）
 		switch {
-		case o.BizType == model.BizRecharge:
-			_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
-				MerchantID: o.MerchantID, Direction: model.DirIncome, Amount: o.MerchantAmount,
-				BizType: model.BalRecharge, TradeNo: o.TradeNo, Remark: "余额充值",
-			})
-		case o.ChannelMode == model.ChannelModeDirect:
-			// 商户直清：货款已直接进商户自己的收款账户，这里只从余额扣平台服务费（允许扣成负数）
+		case o.ChannelMode == model.ChannelModeDirect && o.BizType != model.BizRecharge:
+			// 商户直清：货款已直接进商户自己的收款账户，这里只从余额扣平台服务费（允许扣成负数）。
+			// 借 商户可用余额 / 贷 订单手续费收入
 			_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 				MerchantID: o.MerchantID, Direction: model.DirExpense, Amount: o.PayAmount - o.MerchantAmount,
 				BizType: model.BalOrderFee, TradeNo: o.TradeNo, Remark: "订单服务费", AllowNegative: true,
+				Lines: []ledger.Line{ledger.Cr(model.AcctIncOrderFee, o.PayAmount-o.MerchantAmount)},
 			})
 		default:
+			// 平台代收（含余额充值）：借 通道待清算 实付 / 贷 商户可用余额 商户应得 / 贷 订单手续费收入 差额
+			biz, remark := model.BalOrderIncome, "订单收入"
+			if o.BizType == model.BizRecharge {
+				biz, remark = model.BalRecharge, "余额充值"
+			}
 			_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 				MerchantID: o.MerchantID, Direction: model.DirIncome, Amount: o.MerchantAmount,
-				BizType: model.BalOrderIncome, TradeNo: o.TradeNo, Remark: "订单收入",
+				BizType: biz, TradeNo: o.TradeNo, Remark: remark,
+				Lines: []ledger.Line{
+					ledger.Dr(ledger.Clearing(o.ChannelID), o.PayAmount),
+					ledger.Cr(model.AcctIncOrderFee, o.PayAmount-o.MerchantAmount),
+				},
 			})
 		}
 		if err != nil {
 			return err
 		}
-		if err := store.StatsAddPaid(ctx, tx, model.DateOf(paidAt), o.MerchantID, o.ChannelID, o.PayTypeID,
-			o.PayAmount, o.MerchantAmount, o.Profit); err != nil {
+		if err := store.StatsAddPaidOrder(ctx, tx, model.DateOf(paidAt), o); err != nil {
 			return err
 		}
 

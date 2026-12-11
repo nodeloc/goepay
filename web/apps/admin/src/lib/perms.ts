@@ -37,6 +37,11 @@ export const P = {
   // 账户与触达（第 23 节）
   messagingView: 'messaging.view',
   messagingEdit: 'messaging.edit',
+  // 进件
+  applymentView: 'applyment.view',
+  applymentOperate: 'applyment.operate',
+  // 财务总账（第 24 节）
+  ledgerView: 'ledger.view',
 } as const;
 
 /** 只有超级管理员能用的接口（管理员管理、模拟登录、重新生成平台密钥）用这个标记，配合 `useIsSuper()`。 */

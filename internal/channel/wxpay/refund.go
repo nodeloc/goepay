@@ -24,7 +24,7 @@ func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*chann
 	if err != nil {
 		return nil, err
 	}
-	params := c.base("")
+	params := c.trade("")
 	if req.Order.APITradeNo != "" {
 		params["transaction_id"] = req.Order.APITradeNo
 	} else {
@@ -57,7 +57,7 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	params := c.base("")
+	params := c.trade("")
 	params["out_refund_no"] = req.RefundNo
 	data, err := p.call(ctx, c, "/pay/refundquery", params, callOpt{})
 	if err != nil {

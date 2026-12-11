@@ -323,12 +323,18 @@ func (s *Service) CompleteSettle(ctx context.Context, id int64, result string) (
 		return nil, bizNotFound(err, "结算单不存在")
 	}
 	now := s.d.Now()
-	hit, err := store.SettlementMark(ctx, s.d.Pool, id, []int16{model.SettlePending}, model.SettleDone, result, &now)
+	err = db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
+		hit, err := store.SettlementMark(ctx, tx, id, []int16{model.SettlePending}, model.SettleDone, result, &now)
+		if err != nil {
+			return err
+		}
+		if !hit {
+			return model.Conflict("结算单当前状态为「%s」，不能标记完成", model.SettleStatusName(st.Status))
+		}
+		return s.postSettleDone(ctx, tx, st, 0) // 线下打款：借 结算在途 / 贷 平台出款账户、结算手续费收入
+	})
 	if err != nil {
 		return nil, err
-	}
-	if !hit {
-		return nil, model.Conflict("结算单当前状态为「%s」，不能标记完成", model.SettleStatusName(st.Status))
 	}
 	return store.SettlementGet(ctx, s.d.Pool, id)
 }
@@ -479,9 +485,15 @@ func (s *Service) CompleteBatch(ctx context.Context, batchNo string) (int64, err
 		if _, err := store.SettleBatchGet(ctx, tx, batchNo); err != nil {
 			return bizNotFound(err, "结算批次不存在")
 		}
-		var err error
-		if n, err = store.SettlementsMarkDoneByBatch(ctx, tx, batchNo, s.d.Now()); err != nil {
+		done, err := store.SettlementsMarkDoneByBatchReturning(ctx, tx, batchNo, s.d.Now())
+		if err != nil {
 			return err
+		}
+		n = int64(len(done))
+		for i := range done {
+			if err := s.postSettleDone(ctx, tx, &done[i], 0); err != nil {
+				return err
+			}
 		}
 		open, err := store.SettlementsOpenInBatch(ctx, tx, batchNo)
 		if err != nil {

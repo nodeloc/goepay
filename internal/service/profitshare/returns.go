@@ -289,12 +289,22 @@ func (s *Service) settleReturn(ctx context.Context, returnNo string, outcome int
 		if _, err := store.PSOrderUpdate(ctx, tx, ps.ShareNo, psf); err != nil {
 			return err
 		}
-		if !reserves(ps.ChannelMode, it.Bearer) {
-			return nil // 平台承担或直清通道：钱回到分账方的上游账户，商户余额不动
+		if ps.ChannelMode == model.ChannelModeDirect {
+			return nil // 直清通道：钱回到商户自己的上游账户，平台账本不记
 		}
+		if !reserves(ps.ChannelMode, it.Bearer) {
+			// 平台承担：钱回到平台代收通道，冲减平台承担的分账。借 通道待清算 / 贷 平台承担的分账
+			_, err := s.d.Ledger.Post(ctx, tx, ledger.Entry{
+				BizType: model.JournalPSReturned, BizNo: returnNo, MerchantID: ps.MerchantID, Memo: "分账回退（平台承担部分）" + returnNo,
+				Lines: []ledger.Line{ledger.Dr(ledger.Clearing(ps.ChannelID), r.Amount), ledger.Cr(model.AcctExpProfitShare, r.Amount)},
+			})
+			return err
+		}
+		// 商户承担：钱回到平台代收通道，退回商户余额。借 通道待清算 / 贷 商户可用余额
 		_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 			MerchantID: ps.MerchantID, Direction: model.DirIncome, Amount: r.Amount,
 			BizType: model.BalProfitShareReturn, TradeNo: ps.TradeNo, Remark: "分账回退退回 " + returnNo,
+			BizNo: returnNo, Lines: []ledger.Line{ledger.Dr(ledger.Clearing(ps.ChannelID), r.Amount)},
 		})
 		return err
 	})

@@ -55,6 +55,7 @@ GoePay 是一个单一二进制，前端页面和数据库迁移脚本都内嵌�
 | `GOEPAY_TRUSTED_PROXIES` | 反向代理的 IP 或网段。**不设置就不会采信任何代理头**，所有请求的来源 IP 都会是反向代理的地址，按 IP 的限流与黑名单会失效 |
 | `GOEPAY_ALLOW_PRIVATE_NOTIFY`、`GOEPAY_ENABLE_MOCK_CHANNEL` | 保持 `false`（`prod` 下开启会拒绝启动） |
 | `GOEPAY_DEV_SMS_ENDPOINT`、`GOEPAY_DEV_WECHAT_OPEN_BASE`、`GOEPAY_DEV_WECHAT_API_BASE` | 仅开发联调用，生产不要设置（`prod` 下设置会拒绝启动） |
+| `GOEPAY_IP2REGION_V4`、`GOEPAY_IP2REGION_V6` | 可选。IP 归属地离线库路径，默认工作目录下的 `./data/ip2region_v4.xdb`、`./data/ip2region_v6.xdb`，见[第 10 节](#10-日常运维)「IP 归属地库」。systemd 部署请写绝对路径 |
 
 进程启动时会读取工作目录下的 `.env`；已经存在的环境变量优先。配置有误时进程拒绝启动并说明原因。
 
@@ -310,6 +311,19 @@ goepay admin passwd --username <用户名> --reset-totp      # 验证器丢失�
 ```
 
 Compose 部署时把 `goepay` 换成 `docker compose run --rm app`；systemd 部署时在 `/etc/goepay` 目录下执行。
+
+**IP 归属地库**：订单的买家省份与「地区数据统计」依赖 [ip2region](https://github.com/lionsoul2014/ip2region) 的离线 xdb 数据
+（IPv4 约 11 MB、IPv6 约 37 MB；数据与代码以 Apache-2.0 OR MIT 双许可证发布，版权归原作者）。数据文件不随仓库与镜像分发，按需下载：
+
+```sh
+make ipdb                                   # 下载到 ./data/；IPDB_DIR=… 改目录，IPDB_BASE=… 指向镜像或固定版本
+```
+
+- Compose：在 `deploy/` 目录下执行 `make -C .. ipdb IPDB_DIR=$PWD/data`，`deploy/data` 会以只读方式挂进容器的 `/app/data`。
+- systemd：把两个文件放到例如 `/usr/local/share/goepay/`，在 `goepay.env` 里用 `GOEPAY_IP2REGION_V4` / `GOEPAY_IP2REGION_V6` 写绝对路径。
+
+文件在进程启动时整体读入内存（约 50 MB），更新文件后重启 `server` 生效。文件缺失或损坏时只记一条日志，订单省份记为「未知」，
+不影响下单与支付。只有 `server` 需要它（下单时解析）；`worker` 读不到时同样只记日志。
 
 ## 11. 上线前安全检查清单
 

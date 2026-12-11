@@ -50,16 +50,16 @@ func (p *Plugin) AddReceiver(ctx context.Context, ch *channel.Channel, r channel
 	if typ == "MERCHANT_ID" && r.Name == "" {
 		return channel.NewError("", "添加商户类型的分账接收方必须填写商户全称")
 	}
-	c, err := loadConfig(ch)
+	c, err := loadTradeConfig(ch)
 	if err != nil {
 		return err
 	}
-	body := map[string]any{
+	body := c.withSub(map[string]any{
 		"appid":         c.appID,
 		"type":          typ,
 		"account":       r.Account,
 		"relation_type": chutil.FirstNonEmpty(strings.ToUpper(strings.TrimSpace(r.Relation)), "PARTNER"),
-	}
+	})
 	req := request{method: http.MethodPost, path: "/v3/profitsharing/receivers/add", body: body}
 	if r.Name != "" {
 		enc, serial, err := p.encryptField(ctx, c, r.Name)
@@ -77,11 +77,11 @@ func (p *Plugin) DeleteReceiver(ctx context.Context, ch *channel.Channel, r chan
 	if err != nil {
 		return err
 	}
-	c, err := loadConfig(ch)
+	c, err := loadTradeConfig(ch)
 	if err != nil {
 		return err
 	}
-	body := map[string]any{"appid": c.appID, "type": typ, "account": r.Account}
+	body := c.withSub(map[string]any{"appid": c.appID, "type": typ, "account": r.Account})
 	err = p.call(ctx, c, request{method: http.MethodPost, path: "/v3/profitsharing/receivers/delete", body: body}, nil)
 	return asChannelError("删除分账接收方失败：", err)
 }
@@ -99,7 +99,7 @@ type shareOrder struct {
 	} `json:"receivers"`
 }
 
-// result 汇总分账结果。解冻给分账方自己的那一行（账号等于本商户号）不计入。
+// result 汇总分账结果。解冻给分账方自己的那一行（账号等于本商户号；服务商模式下是子商户号）不计入。
 func (o *shareOrder) result(mchID string) *channel.ProfitShareResult {
 	res := &channel.ProfitShareResult{APIShareNo: o.OrderID}
 	pending, failed := 0, 0
@@ -153,7 +153,7 @@ func (p *Plugin) ProfitShare(ctx context.Context, req *channel.ProfitShareReques
 	if n := len(req.Receivers); n == 0 || n > maxShareReceivers {
 		return nil, channel.NewError("", "分账接收方数量应为 1~50 个")
 	}
-	c, err := loadConfig(req.Channel)
+	c, err := loadTradeConfig(req.Channel)
 	if err != nil {
 		return nil, err
 	}
@@ -183,13 +183,13 @@ func (p *Plugin) ProfitShare(ctx context.Context, req *channel.ProfitShareReques
 		}
 		receivers = append(receivers, item)
 	}
-	r.body = map[string]any{
+	r.body = c.withSub(map[string]any{
 		"appid":            c.appID,
 		"transaction_id":   req.Order.APITradeNo,
 		"out_order_no":     req.ShareNo,
 		"receivers":        receivers,
 		"unfreeze_unsplit": req.Finish,
-	}
+	})
 	var out shareOrder
 	if err := p.call(ctx, c, r, &out); err != nil {
 		if ae := definiteFailure(err); ae != nil {
@@ -197,7 +197,7 @@ func (p *Plugin) ProfitShare(ctx context.Context, req *channel.ProfitShareReques
 		}
 		return nil, err
 	}
-	return out.result(c.mchID), nil
+	return out.result(c.payeeMchID()), nil
 }
 
 // ProfitShareQuery 查询分账结果（/v3/profitsharing/orders/{out_order_no}）。
@@ -211,7 +211,7 @@ func (p *Plugin) ProfitShareQuery(ctx context.Context, req *channel.ProfitShareR
 	if req.Order.APITradeNo == "" {
 		return nil, channel.NewError("", "分账需要微信订单号")
 	}
-	c, err := loadConfig(req.Channel)
+	c, err := loadTradeConfig(req.Channel)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (p *Plugin) ProfitShareQuery(ctx context.Context, req *channel.ProfitShareR
 	err = p.call(ctx, c, request{
 		method: http.MethodGet,
 		path:   "/v3/profitsharing/orders/" + url.PathEscape(req.ShareNo),
-		query:  url.Values{"transaction_id": {req.Order.APITradeNo}},
+		query:  c.subQuery(url.Values{"transaction_id": {req.Order.APITradeNo}}),
 	}, &out)
 	if err != nil {
 		var ae *apiError
@@ -229,7 +229,7 @@ func (p *Plugin) ProfitShareQuery(ctx context.Context, req *channel.ProfitShareR
 		}
 		return nil, err
 	}
-	return out.result(c.mchID), nil
+	return out.result(c.payeeMchID()), nil
 }
 
 // ProfitShareReturn 分账回退（/v3/profitsharing/return-orders），以 out_return_no=ReturnNo 幂等。
@@ -245,16 +245,16 @@ func (p *Plugin) ProfitShareReturn(ctx context.Context, req *channel.ProfitShare
 	if req.Amount <= 0 {
 		return nil, channel.NewError("", "回退金额必须大于 0")
 	}
-	c, err := loadConfig(req.Channel)
+	c, err := loadTradeConfig(req.Channel)
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{
+	body := c.withSub(map[string]any{
 		"out_return_no": req.ReturnNo,
 		"return_mchid":  req.Receiver.Account,
 		"amount":        fen(req.Amount),
 		"description":   chutil.FirstNonEmpty(truncateRunes(req.Desc, 80), "分账回退"),
-	}
+	})
 	if req.ShareNo != "" {
 		body["out_order_no"] = req.ShareNo
 	} else {
@@ -293,15 +293,15 @@ func (p *Plugin) ProfitShareFinish(ctx context.Context, ch *channel.Channel, o *
 	if o == nil || o.APITradeNo == "" || shareNo == "" {
 		return channel.NewError("", "完结分账请求不完整")
 	}
-	c, err := loadConfig(ch)
+	c, err := loadTradeConfig(ch)
 	if err != nil {
 		return err
 	}
-	body := map[string]any{
+	body := c.withSub(map[string]any{
 		"transaction_id": o.APITradeNo,
 		"out_order_no":   shareNo,
 		"description":    "解冻全部剩余资金",
-	}
+	})
 	err = p.call(ctx, c, request{method: http.MethodPost, path: "/v3/profitsharing/orders/unfreeze", body: body}, nil)
 	if ae := definiteFailure(err); ae != nil {
 		return channel.NewError(ae.Code, "解冻剩余资金失败："+ae.Msg)

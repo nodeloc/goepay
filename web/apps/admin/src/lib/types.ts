@@ -184,6 +184,8 @@ export interface BalanceRecord {
   created_at: string;
   biz_type_text?: string;
   merchant_name?: string;
+  /** 所属记账凭证（账本启用前的历史流水为 null） */
+  entry_id?: number | null;
 }
 
 export interface TimelineItem {

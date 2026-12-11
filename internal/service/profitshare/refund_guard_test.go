@@ -8,6 +8,7 @@ import (
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/service/ledger"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
+	"github.com/nodeloc/goepay/internal/store"
 )
 
 // 回归（安全审查 H2）：超额退款必须在任何分账联动之前被拒绝——待分账的分账单不能被取消、预扣不能退回。
@@ -136,5 +137,13 @@ func TestRefundAbortCompensatesReturns(t *testing.T) {
 	if cur := e.share(o.TradeNo); cur.Returned != yuan("30.00") {
 		t.Fatalf("上游的回退已经发生，记录应如实保留：%+v", cur.PSOrder)
 	}
-	e.verifyLedger()
+	// 账本：多退的 30 元仍欠接收方（待人工重新分账），留在 PS:PAYABLE，与分账单的预扣不一致（对账只提示）
+	acct, err := store.LedgerAccountByCode(e.ctx, e.a.Pool, model.AcctPSPayable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dr, cr, err := store.LedgerAccountBalance(e.ctx, e.a.Pool, acct.ID); err != nil || cr-dr != yuan("30.00") {
+		t.Fatalf("PS:PAYABLE 应为贷方 30：借 %s 贷 %s %v", dr, cr, err)
+	}
+	e.verifyLedger(model.AcctPSPayable)
 }

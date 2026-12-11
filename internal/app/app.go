@@ -16,10 +16,12 @@ import (
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/config"
 	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/geoip"
 	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/idgen"
 	"github.com/nodeloc/goepay/internal/secret"
 	"github.com/nodeloc/goepay/internal/service/account"
+	"github.com/nodeloc/goepay/internal/service/applyment"
 	"github.com/nodeloc/goepay/internal/service/auth"
 	"github.com/nodeloc/goepay/internal/service/complaint"
 	"github.com/nodeloc/goepay/internal/service/growth"
@@ -49,6 +51,7 @@ type App struct {
 
 	HTTP       *http.Client // 访问上游通道：固定超时，复用连接
 	NotifyHTTP *http.Client // 访问商户 notify_url：防 SSRF（GOEPAY_ALLOW_PRIVATE_NOTIFY 控制是否放行内网）
+	GeoIP      *geoip.DB    // IP 归属地离线库（订单省份）；数据文件缺失时一律返回未知
 
 	Conf      *sysconf.Service
 	Auth      *auth.Service
@@ -63,6 +66,7 @@ type App struct {
 
 	SubChannel  *subchannel.Service  // 子通道（见 ext_profitshare.go）
 	ProfitShare *profitshare.Service // 分账（见 ext_profitshare.go）
+	Applyment   *applyment.Service   // 商户进件（见 ext_applyment.go）
 
 	SMS    *smssend.Service    // 短信发送（见 ext_messaging.go）
 	Notice *notice.Service     // 消息通知（见 ext_messaging.go）
@@ -79,6 +83,7 @@ type Options struct {
 	Cache  *cache.Cache
 	Logger *slog.Logger
 	Now    func() time.Time
+	GeoIP  *geoip.DB // 不给时按配置的数据文件路径载入
 }
 
 // New 按配置连接数据库与 Redis 并装配全部服务。不执行迁移（见 goepay migrate），不启动后台订阅（见 Start）。
@@ -91,7 +96,7 @@ func NewWith(ctx context.Context, cfg *config.Config, o Options) (_ *App, err er
 	if cfg == nil {
 		return nil, errors.New("app: 缺少配置")
 	}
-	a := &App{Cfg: cfg, Logger: o.Logger, Now: o.Now, Pool: o.Pool, Cache: o.Cache}
+	a := &App{Cfg: cfg, Logger: o.Logger, Now: o.Now, Pool: o.Pool, Cache: o.Cache, GeoIP: o.GeoIP}
 	if a.Logger == nil {
 		a.Logger = cfg.NewLogger()
 	}
@@ -153,9 +158,12 @@ func (a *App) build() {
 	)
 	a.Ledger = ledger.New(ledger.Deps{Pool: a.Pool, Cache: a.Cache, Secret: a.Secret, Conf: a.Conf, Logger: a.Logger, Now: a.Now})
 	a.Risk = risk.New(risk.Deps{Pool: a.Pool, Cache: a.Cache, Secret: a.Secret, Conf: a.Conf, Logger: a.Logger, Now: a.Now})
+	if a.GeoIP == nil {
+		a.GeoIP = geoip.Open(a.Cfg.IP2RegionV4, a.Cfg.IP2RegionV6, a.Logger)
+	}
 	a.Trade = trade.New(trade.Deps{
 		Pool: a.Pool, Cache: a.Cache, Secret: a.Secret, Conf: a.Conf, Logger: a.Logger, Now: a.Now,
-		Cfg: a.Cfg, IDGen: a.IDGen, Ledger: a.Ledger, Risk: a.Risk, HTTP: a.HTTP,
+		Cfg: a.Cfg, IDGen: a.IDGen, Ledger: a.Ledger, Risk: a.Risk, HTTP: a.HTTP, GeoIP: a.GeoIP,
 	})
 	a.Payout = payout.New(payout.Deps{
 		Pool: a.Pool, Cache: a.Cache, Secret: a.Secret, Conf: a.Conf, Logger: a.Logger, Now: a.Now,
@@ -169,7 +177,9 @@ func (a *App) build() {
 	})
 	a.buildGrowth()
 	a.buildProfitShare()
+	a.buildApplyment() // 进件（需在子通道之后，见 ext_applyment.go）
 	a.buildMessaging()
+	a.buildLedger() // 账本对账告警（需在消息通知之后，见 ext_ledger.go）
 }
 
 // Start 完成需要数据库已迁移的启动动作：生成平台 RSA 密钥对（如尚未存在）、订阅配置失效广播。

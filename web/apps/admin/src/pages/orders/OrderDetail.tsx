@@ -20,6 +20,7 @@ import {
 import { useParams } from 'react-router';
 import { Masked, MerchantLink, BalanceBiz } from '../../components/Bits';
 import { Async, Columns, DetailHead, Steps, Timeline, type StepItem, type TimelineEntry } from '../../components/Layout';
+import { LedgerLink } from '../ledger/LedgerLink';
 import { merchantText } from '../../lib/options';
 import { P } from '../../lib/perms';
 import { useGet } from '../../lib/query';
@@ -201,6 +202,7 @@ function View({ d }: { d: Detail }) {
                 {T.openPay}
               </ButtonAnchor>
             )}
+            {o.status !== 0 && <LedgerLink bizNo={o.trade_no} />}
             {can(P.orderOperate) && (
               <>
                 {a.renotify && <Button icon="bell" onClick={() => void acts.renotify(o)}>{OT.renotify}</Button>}

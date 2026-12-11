@@ -180,3 +180,14 @@ func SettleBatchUpdateTotals(ctx context.Context, q db.Querier, batchNo string, 
 func SettleBatchMarkDone(ctx context.Context, q db.Querier, batchNo string) (bool, error) {
 	return hit(ctx, q, `UPDATE settle_batches SET status = 1 WHERE batch_no = $1 AND status = 0`, batchNo)
 }
+
+// SettlementsMarkDoneByBatchReturning 与 SettlementsMarkDoneByBatch 相同，并返回被标记完成的结算单（记账用）。
+func SettlementsMarkDoneByBatchReturning(ctx context.Context, q db.Querier, batchNo string, at time.Time) ([]model.Settlement, error) {
+	if batchNo == "" {
+		return nil, nil
+	}
+	return getAll[model.Settlement](ctx, q, `
+		UPDATE settlements SET status = 1, finished_at = $2
+		WHERE batch_no = $1 AND status = 0
+		RETURNING `+cols[model.Settlement](), batchNo, at)
+}

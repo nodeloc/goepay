@@ -109,6 +109,7 @@ func (e *env) verify(ids ...int64) {
 		if err := e.g.VerifyDeposit(e.ctx, e.a.Pool, id); err != nil {
 			e.t.Fatalf("保证金账本不自洽：%v", err)
 		}
+		testutil.AssertLedger(e.t, e.a.Pool)
 	}
 }
 

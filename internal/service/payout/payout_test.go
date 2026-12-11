@@ -102,7 +102,7 @@ func (e *env) conf(kv map[string]string) {
 func (e *env) give(merchantID int64, amount money.Amount) {
 	e.t.Helper()
 	if _, err := e.a.Ledger.ChangeAuto(e.ctx, ledger.ChangeInput{
-		MerchantID: merchantID, Direction: model.DirIncome, Amount: amount, BizType: model.BalRecharge, Remark: "测试入金",
+		MerchantID: merchantID, Direction: model.DirIncome, Amount: amount, BizType: model.BalAdjust, Remark: "测试入金",
 	}); err != nil {
 		e.t.Fatalf("入金失败：%v", err)
 	}
@@ -123,6 +123,7 @@ func (e *env) verify(merchantID int64) {
 	if err := e.a.Ledger.Verify(e.ctx, e.a.Pool, merchantID); err != nil {
 		e.t.Fatalf("账本不自洽：%v", err)
 	}
+	testutil.AssertLedger(e.t, e.a.Pool)
 }
 
 func (e *env) records(merchantID int64, biz string) []model.BalanceRecord {

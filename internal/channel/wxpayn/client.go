@@ -47,6 +47,11 @@ type config struct {
 
 	sceneID     string
 	sceneReport string
+
+	// 服务商模式（见 partner.go）。spMode 为 false 时 subMchID / subAppID 恒为空。
+	spMode   bool
+	subMchID string
+	subAppID string
 }
 
 // loadConfig 解析通道参数。商户私钥在首次签名时才解析：
@@ -91,6 +96,9 @@ func loadConfig(ch *channel.Channel) (*config, error) {
 		c.pub = pub
 	case pubText != "":
 		return nil, channel.NewError("", "填写了微信支付公钥时，必须同时填写微信支付公钥ID")
+	}
+	if err := c.loadPartner(ch); err != nil {
+		return nil, err
 	}
 	base, err := chutil.BaseURL(chutil.Cfg(ch, "api_base"), defaultAPIBase)
 	if err != nil {

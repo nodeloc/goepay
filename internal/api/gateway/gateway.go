@@ -104,6 +104,7 @@ func Mount(r chi.Router, a *app.App) {
 		r.Use(h.limitIP("notify", sysconf.KeyNotifyLimitIPPerMinute, notifyLimited))
 		r.HandleFunc("/pay/notify/{trade_no}", h.upstreamNotify)
 		r.HandleFunc("/pay/notify/{trade_no}/", h.upstreamNotify)
+		r.HandleFunc("/applyment/notify/{id}", h.applymentNotify) // 进件回调（见 applyment.go）
 	})
 }
 

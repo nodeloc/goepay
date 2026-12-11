@@ -208,11 +208,12 @@ func (e *env) balance() money.Amount {
 	return b
 }
 
-func (e *env) verifyLedger() {
+func (e *env) verifyLedger(tolerate ...string) {
 	e.t.Helper()
 	if err := e.a.Ledger.Verify(e.ctx, e.a.Pool, e.m.ID); err != nil {
 		e.t.Fatalf("账本不自洽：%v", err)
 	}
+	testutil.AssertLedger(e.t, e.a.Pool, tolerate...)
 }
 
 func (e *env) runDue() {

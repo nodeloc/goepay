@@ -1,6 +1,7 @@
-import { Card, DateRangePicker, FilterBar, FormField, Input, Pagination, Select, Table, TableTools, TextLink, formatCount, formatMoney, formatTime, useList, type Column } from '@goepay/ui';
+import { Card, DateRangePicker, FilterBar, FormField, Input, Pagination, Select, Table, TableTools, TextLink, formatCount, formatMoney, formatTime, useList, useSession, type Column } from '@goepay/ui';
 import { ExportButton, MerchantLink, RefreshButton, BalanceBiz } from '../../components/Bits';
 import { enumOptions } from '../../lib/options';
+import { P } from '../../lib/perms';
 import { useDict } from '../../lib/query';
 import type { BalanceRecord, PagedExtra } from '../../lib/types';
 
@@ -19,6 +20,7 @@ const T = {
   colRef: '关联单号',
   colRemark: '备注',
   colTime: '时间',
+  colEntry: '凭证',
   total: (n: string) => `共 ${n} 条流水`,
   summary: (i: string, e: string) => (
     <>
@@ -57,6 +59,7 @@ function refLink(r: BalanceRecord) {
 export default function BalanceRecords() {
   const list = useList<BalanceRecord, typeof FILTERS>('/balance-records', { filters: FILTERS });
   const dict = useDict();
+  const { can } = useSession();
   const d = list.draft;
   const extra = (list.query.data ?? {}) as Partial<PagedExtra<BalanceRecord, { summary: { income?: string; expense?: string } }>>;
 
@@ -75,6 +78,12 @@ export default function BalanceRecords() {
     { key: 'ref', title: T.colRef, render: refLink },
     { key: 'remark', title: T.colRemark, wrap: true, render: (r) => r.remark || '-' },
     { key: 'ct', title: T.colTime, render: (r) => <span className="pa-num">{formatTime(r.created_at)}</span> },
+    {
+      key: 'entry',
+      title: T.colEntry,
+      hidden: !can(P.ledgerView),
+      render: (r) => (r.entry_id ? <TextLink to={`/ledger/entries/${r.entry_id}`} mono>{`#${r.entry_id}`}</TextLink> : '-'),
+    },
   ];
 
   const params = { ...list.filters };

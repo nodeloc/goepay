@@ -93,6 +93,33 @@ func (im *importer) rebuildStats(ctx context.Context) error {
 		return err
 	}
 	im.rep.Counters["重建的按日统计行数（stats_daily）"] = tag.RowsAffected()
+
+	// 地区统计（stats_region_daily）：口径同上，维度换成（商户，省份）
+	if _, err := im.tx.Exec(ctx, `DELETE FROM stats_region_daily`); err != nil {
+		return err
+	}
+	tag, err = im.tx.Exec(ctx, `
+		INSERT INTO stats_region_daily (day, merchant_id, province,
+			order_count, paid_count, paid_amount, merchant_amount, profit, refund_count, refund_amount)
+		SELECT day, merchant_id, province,
+			sum(oc)::int, sum(pc)::int, sum(pa)::bigint, sum(ma)::bigint, sum(pf)::bigint, sum(rc)::int, sum(ra)::bigint
+		FROM (
+			SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date AS day, merchant_id, province,
+				count(*) AS oc, 0 AS pc, 0 AS pa, 0 AS ma, 0 AS pf, 0 AS rc, 0 AS ra
+			FROM orders GROUP BY 1, 2, 3
+			UNION ALL
+			SELECT (paid_at AT TIME ZONE 'Asia/Shanghai')::date, merchant_id, province,
+				0, count(*), sum(pay_amount), sum(merchant_amount), sum(profit), 0, 0
+			FROM orders WHERE status IN (1, 2, 3) AND paid_at IS NOT NULL GROUP BY 1, 2, 3
+			UNION ALL
+			SELECT (COALESCE(r.finished_at, r.created_at) AT TIME ZONE 'Asia/Shanghai')::date, o.merchant_id, o.province,
+				0, 0, 0, 0, 0, count(*), sum(r.amount)
+			FROM refunds r JOIN orders o ON o.trade_no = r.trade_no WHERE r.status = 1 GROUP BY 1, 2, 3
+		) t GROUP BY day, merchant_id, province`)
+	if err != nil {
+		return err
+	}
+	im.rep.Counters["重建的地区统计行数（stats_region_daily）"] = tag.RowsAffected()
 	return nil
 }
 

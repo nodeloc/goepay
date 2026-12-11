@@ -12,7 +12,8 @@
 //
 // 导入器直接向目标表批量写入（见 target.go）：历史记录需要保留原主键、原时间与原状态，
 // 而 store 层的写入函数是为在线业务设计的（状态从初始值开始、时间取当前）。余额也因此不经 ledger.Change——
-// 流水按源库原样导入，再用 ledger.Verify 校验每个商户的账本是否自洽，并把结果如实写进报告。
+// 流水按源库原样导入，再用 ledger.Verify 校验每个商户的账本是否自洽，并把结果如实写进报告；
+// 复式账本则在导入完成后按业务表补记期初凭证（store.LedgerSyncOpening）。
 package importer
 
 import (
@@ -37,6 +38,7 @@ import (
 	"github.com/nodeloc/goepay/internal/secret"
 	"github.com/nodeloc/goepay/internal/service/ledger"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
+	"github.com/nodeloc/goepay/internal/store"
 )
 
 // Options 是导入参数。
@@ -168,7 +170,7 @@ var steps = []step{
 	{name: "domains", aliases: []string{"domain", "merchant_domains"}, targets: []targetTable{{"merchant_domains", ""}}, run: (*importer).stepDomains},
 	{name: "invites", aliases: []string{"invitecode", "invite_codes"}, targets: []targetTable{{"invite_codes", ""}}, run: (*importer).stepInvites},
 	{name: "orders", aliases: []string{"order"},
-		targets: []targetTable{{"orders", ""}, {"notify_tasks", ""}, {"stats_daily", ""}}, run: (*importer).stepOrders},
+		targets: []targetTable{{"orders", ""}, {"notify_tasks", ""}, {"stats_daily", ""}, {"stats_region_daily", ""}}, run: (*importer).stepOrders},
 	{name: "refunds", aliases: []string{"refundorder", "refund"}, targets: []targetTable{{"refunds", ""}}, run: (*importer).stepRefunds},
 	{name: "records", aliases: []string{"record", "balance_records"}, targets: []targetTable{{"balance_records", ""}}, run: (*importer).stepRecords},
 	{name: "settles", aliases: []string{"settle", "batch", "settlements"},
@@ -289,6 +291,15 @@ func Import(ctx context.Context, d Deps, src Source, opts Options) (*Report, err
 			if err := im.rebuildStats(ctx); err != nil {
 				return fmt.Errorf("重建统计失败：%w", err)
 			}
+		}
+		// 复式账本：为导入的余额、保证金、冻结订单、在途结算 / 代付生成期初凭证（对方科目「期初余额」），
+		// 使账本与导入后的业务表一致（导入的历史流水不经账本，没有对应凭证）
+		n, err := store.LedgerSyncOpening(ctx, tx, model.JournalOpening, "导入期初：易支付迁移")
+		if err != nil {
+			return fmt.Errorf("生成期初凭证失败：%w", err)
+		}
+		if n > 0 {
+			im.rep.Counters["生成的期初凭证张数"] = int64(n)
 		}
 		if err := im.verify(ctx); err != nil {
 			return fmt.Errorf("校验失败：%w", err)

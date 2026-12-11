@@ -250,6 +250,7 @@ type Order struct {
 	TradeDate      Date            `db:"trade_date" json:"trade_date"`
 
 	SubChannelID int64 `db:"sub_channel_id" json:"sub_channel_id"` // 下单时选中的子通道，0 = 未使用（0003 迁移追加）
+	Province     int16 `db:"province" json:"province"`             // 买家 IP 所在省份（GB/T 2260 两位代码，0 = 未知；0009 迁移追加）
 }
 
 // IsClosed 订单是否已关闭（未支付且 closed_at 非空）。
@@ -303,6 +304,7 @@ type BalanceRecord struct {
 	TradeNo       string       `db:"trade_no" json:"trade_no"`
 	Remark        string       `db:"remark" json:"remark"`
 	CreatedAt     time.Time    `db:"created_at" json:"created_at"`
+	EntryID       *int64       `db:"entry_id" json:"entry_id"` // 关联的记账凭证（0007 之前的历史流水为空）
 }
 
 // SettleBatch 对应 settle_batches。

@@ -302,6 +302,7 @@ GoePay 预置了几种支付方式。与源库 ID 相同的会被源库的定义
 | `version` | `sign_version` | 下单时使用的接口版本，决定回调的签名方式 |
 | `addtime`、`endtime`、`date` | `created_at`、`paid_at`、`trade_date` | 已支付但缺少支付时间的，用创建时间代替并在报告里说明 |
 | `ip`、`domain`、`buyer` | `client_ip`、`domain`、`buyer` | |
+| `province` | `province` | 买家 IP 所在省份，GB/T 2260 两位代码（71 台湾、81 香港、82 澳门），两边口径相同、原样导入；空值或无法识别的代码记为 0（未知） |
 | `notify`、`notifytime` | `notify_tasks` | 见下 |
 
 **商户订单号重复**　GoePay 要求同一商户下的商户订单号唯一，易支付没有这个约束。处理规则：
@@ -356,7 +357,7 @@ GoePay 预置了几种支付方式。与源库 ID 相同的会被源库的定义
 | `log` | `audit_logs` | 登录日志。管理员的登录关联到导入后的管理员账号；每条都带有来源标记，便于区分和重新导入 |
 | `complain` | `complaints` | 投诉单及其处理状态；上游投诉单号为空或重复的跳过 |
 
-最后，导入器根据导入的订单和退款重建按日统计（`stats_daily`），后台首页和报表可以直接看到历史数据。
+最后，导入器根据导入的订单和退款重建按日统计（`stats_daily`）与按省份统计（`stats_region_daily`），后台首页、报表与地区数据统计可以直接看到历史数据。
 
 ## 6. 切换上线
 

@@ -35,20 +35,24 @@ export interface LineChartProps {
   maxXLabels?: number;
   /** 在每条线末端画空心点，默认 true */
   endDots?: boolean;
+  /** 每个数据点画小空心点：'auto'（默认）在点数 ≤ 14 且点距足够时显示，便于读出单日数值 */
+  dots?: boolean | 'auto';
+  /** 纵轴上限至少为该值（如金额图传 0.04，避免数据很小时出现 0.005 级的重复刻度） */
+  yMinTop?: number;
   className?: string;
 }
 
 const PAD = { t: 12, r: 12, b: 26 };
 
 /** 折线 / 面积图（多序列）。悬停或键盘 ←→ 查看各点数值。结构与配色以 design/admin/Main、Analytics 为准。 */
-export function LineChart({ title, labels, series, width = 640, height = 240, yFormat = formatCompact, valueFormat = formatCount, legend = true, maxXLabels = 7, endDots = true, className }: LineChartProps) {
+export function LineChart({ title, labels, series, width = 640, height = 240, yFormat = formatCompact, valueFormat = formatCount, legend = true, maxXLabels = 7, endDots = true, dots = 'auto', yMinTop = 0, className }: LineChartProps) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const { ref, vw, scale } = useChartBox(width);
   const [active, setActive] = useState<number | null>(null);
 
   const n = labels.length;
   const values = series.flatMap((s) => s.data.filter((v): v is number => typeof v === 'number'));
-  const sc = niceScale(Math.min(...values, 0), Math.max(...values, 0));
+  const sc = niceScale(Math.min(...values, 0), Math.max(...values, yMinTop, 0));
   const tickLabels = sc.ticks.map(yFormat);
   const left = Math.max(52, Math.ceil(Math.max(...tickLabels.map(textWidth))) + 16);
   const x0 = left;
@@ -75,6 +79,10 @@ export function LineChart({ title, labels, series, width = 640, height = 240, yF
     const area = s.area && segs.length > 1 ? `${d}L${fx(segs[segs.length - 1][0])},${fx(yAt(Math.max(sc.min, 0)))} L${fx(segs[0][0])},${fx(yAt(Math.max(sc.min, 0)))} Z` : null;
     return { d: d.trim(), area, last: segs[segs.length - 1] };
   });
+
+  const showDots = dots === true || (dots === 'auto' && n > 1 && n <= 14 && (x1 - x0) / (n - 1) >= 24);
+  // 绘制顺序：虚线在前（底层），实线在后
+  const drawOrder = series.map((_, i) => i).sort((a, b) => Number(!!series[b].dashed) - Number(!!series[a].dashed));
 
   // 横轴标签按可用宽度抽稀，窄屏下不重叠
   const labelSlot = labels.reduce((m, l) => Math.max(m, textWidth(l)), 24) + 14;
@@ -153,11 +161,23 @@ export function LineChart({ title, labels, series, width = 640, height = 240, yF
             )}
           </defs>
           {paths.map((p, i) => (p.area ? <path key={`a${i}`} d={p.area} fill={`url(#${uid}-a${i})`} /> : null))}
-          {paths.map((p, i) =>
-            p.d ? (
+          {/* 虚线（总计 / 对比）先画，压在实线下面，不遮挡各序列 */}
+          {drawOrder.map((i) => {
+            const p = paths[i];
+            return p.d ? (
               <path key={`l${i}`} d={p.d} fill="none" style={{ stroke: cssColor(series[i].color, i) }} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" strokeDasharray={series[i].dashed ? '5 4' : undefined} />
-            ) : null,
-          )}
+            ) : null;
+          })}
+          {showDots &&
+            series.map((s, i) =>
+              s.dashed
+                ? null
+                : s.data.map((v, j) =>
+                    typeof v === 'number' && !(endDots && j === n - 1) ? (
+                      <circle key={`d${i}-${j}`} cx={fx(xAt(j))} cy={fx(yAt(v))} r={2.5} style={{ fill: 'var(--bg-card)', stroke: cssColor(s.color, i) }} strokeWidth={1.5} />
+                    ) : null,
+                  ),
+            )}
           {endDots &&
             paths.map((p, i) =>
               p.last && !series[i].dashed ? <circle key={`e${i}`} cx={fx(p.last[0])} cy={fx(p.last[1])} r={3.5} style={{ fill: 'var(--bg-card)', stroke: cssColor(series[i].color, i) }} strokeWidth={2} /> : null,

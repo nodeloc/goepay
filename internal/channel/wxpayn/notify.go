@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/channel/chutil"
 )
 
 // maxNotifySize 是接受的回调报文上限。真实回调只有 1~2KB。
@@ -48,7 +49,7 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 	if req == nil || req.Channel == nil {
 		return fail(http.StatusBadRequest, "通知请求不完整")
 	}
-	c, err := loadConfig(req.Channel)
+	c, err := loadTradeConfig(req.Channel)
 	if err != nil {
 		return &channel.NotifyResult{Ack: jsonAck(http.StatusInternalServerError, "配置错误")}, err
 	}
@@ -79,15 +80,15 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 	if err := json.Unmarshal(plain, &t); err != nil {
 		return fail(http.StatusBadRequest, "通知内容格式错误")
 	}
-	if t.MchID != c.mchID {
+	if !c.owns(&t) {
 		return fail(http.StatusBadRequest, "商户号与通道配置不一致")
 	}
 	if t.OutTradeNo == "" {
 		return fail(http.StatusBadRequest, "缺少商户订单号")
 	}
-	if !knownAppID(c, req.Channel, t.AppID) {
+	if appID := chutil.FirstNonEmpty(t.SubAppID, t.AppID, t.SpAppID); !knownAppID(c, req.Channel, appID) {
 		p.deps.Logger.Info("wxpayn: 通知的 appid 不是通道配置或绑定的 appid，按商户自带 appid 处理",
-			"trade_no", t.OutTradeNo, "appid", t.AppID)
+			"trade_no", t.OutTradeNo, "appid", appID)
 	}
 	res := &channel.NotifyResult{TradeNo: t.OutTradeNo, Ack: ok}
 	if t.TradeState != "SUCCESS" {
@@ -106,7 +107,7 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 }
 
 func knownAppID(c *config, ch *channel.Channel, appID string) bool {
-	if appID == c.appID {
+	if appID == c.appID || (c.subAppID != "" && appID == c.subAppID) {
 		return true
 	}
 	if ch.WxMP != nil && ch.WxMP.AppID == appID {

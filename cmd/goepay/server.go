@@ -18,6 +18,7 @@ import (
 	"github.com/nodeloc/goepay/internal/api/merchant"
 	"github.com/nodeloc/goepay/internal/api/paypage"
 	"github.com/nodeloc/goepay/internal/app"
+	applyplugins "github.com/nodeloc/goepay/internal/applyment/plugins"
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/channel/plugins"
 	"github.com/nodeloc/goepay/internal/config"
@@ -32,12 +33,34 @@ import (
 // maxBodyBytes 是请求体上限（1MB）。
 const maxBodyBytes = 1 << 20
 
+// uploadBodyBytes 是进件材料上传接口的请求体上限（文件本身限 5MB，由接口校验；这里留出 multipart 开销）。
+const uploadBodyBytes = 6 << 20
+
+var uploadPaths = map[string]bool{"/admin/api/applyments/upload": true, "/merchant/api/applyments/upload": true}
+
+// bodyLimit 按路径选择请求体上限：只有进件材料上传放宽，其余一律 maxBodyBytes。
+func bodyLimit() func(http.Handler) http.Handler {
+	small, large := httpx.BodyLimit(maxBodyBytes), httpx.BodyLimit(uploadBodyBytes)
+	return func(next http.Handler) http.Handler {
+		s, l := small(next), large(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && uploadPaths[r.URL.Path] {
+				l.ServeHTTP(w, r)
+				return
+			}
+			s.ServeHTTP(w, r)
+		})
+	}
+}
+
 var pluginsOnce sync.Once
 
 // registerPlugins 注册内置通道插件。通道注册表是进程级的，重复注册会 panic，所以每个进程只做一次。
 func registerPlugins(a *app.App) {
 	pluginsOnce.Do(func() {
-		plugins.RegisterAll(channel.Deps{HTTP: a.HTTP, Logger: a.Logger, Now: a.Now, AllowInsecureHTTP: !a.Cfg.IsProd()}, a.Cfg.EnableMockChannel)
+		deps := channel.Deps{HTTP: a.HTTP, Logger: a.Logger, Now: a.Now, AllowInsecureHTTP: !a.Cfg.IsProd()}
+		plugins.RegisterAll(deps, a.Cfg.EnableMockChannel)
+		applyplugins.RegisterAll(deps, a.Cfg.EnableMockChannel) // 进件插件（mock 进件随 mock 通道开关）
 	})
 }
 
@@ -252,7 +275,7 @@ func newRouter(a *app.App) http.Handler {
 		httpx.AccessLog(a.Logger),
 		httpx.Recover(a.Logger),
 		httpx.SecurityHeaders(httpx.SecurityOptions{HSTS: a.Cfg.IsProd()}),
-		httpx.BodyLimit(maxBodyBytes),
+		bodyLimit(),
 	)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, model.NotFound("页面或接口不存在"))

@@ -70,7 +70,7 @@ func (p *Plugin) receiverCall(ctx context.Context, ch *channel.Channel, path, pr
 	if err != nil {
 		return err
 	}
-	params := c.base("")
+	params := c.trade("")
 	params["receiver"] = js
 	_, err = p.call(ctx, c, path, params, callOpt{hmac: true})
 	return asChannelError(prefix, err)
@@ -147,7 +147,7 @@ func (p *Plugin) ProfitShare(ctx context.Context, req *channel.ProfitShareReques
 	if err != nil {
 		return nil, err
 	}
-	params := c.base("")
+	params := c.trade("")
 	params["transaction_id"] = req.Order.APITradeNo
 	params["out_order_no"] = req.ShareNo
 	params["receivers"] = js
@@ -187,6 +187,9 @@ func (p *Plugin) ProfitShareQuery(ctx context.Context, req *channel.ProfitShareR
 		"transaction_id": req.Order.APITradeNo,
 		"out_order_no":   req.ShareNo,
 	}
+	if c.sp() {
+		params["sub_mch_id"] = c.subMchID
+	}
 	data, err := p.call(ctx, c, "/pay/profitsharingquery", params, callOpt{hmac: true})
 	if err != nil {
 		var ae *apiError
@@ -199,7 +202,7 @@ func (p *Plugin) ProfitShareQuery(ctx context.Context, req *channel.ProfitShareR
 		}
 		return nil, err
 	}
-	return shareResult(c.mchID, data)
+	return shareResult(c.payeeMchID(), data)
 }
 
 // shareResult 汇总分账查询结果。
@@ -288,7 +291,7 @@ func (p *Plugin) ProfitShareReturn(ctx context.Context, req *channel.ProfitShare
 	if err != nil {
 		return nil, err
 	}
-	params := c.base("")
+	params := c.trade("")
 	if req.ShareNo != "" {
 		params["out_order_no"] = req.ShareNo
 	} else {
@@ -332,7 +335,7 @@ func (p *Plugin) ProfitShareFinish(ctx context.Context, ch *channel.Channel, o *
 	if err != nil {
 		return err
 	}
-	params := c.base("")
+	params := c.trade("")
 	params["transaction_id"] = o.APITradeNo
 	params["out_order_no"] = shareNo
 	params["description"] = "分账已完成"

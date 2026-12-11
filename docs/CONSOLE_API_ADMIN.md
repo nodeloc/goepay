@@ -28,6 +28,8 @@
 - [21. 商户增值（扩展）](#21-商户增值扩展)
 - [22. 分账与子通道（扩展）](#22-分账与子通道扩展)
 - [23. 账户与触达（扩展）](#23-账户与触达扩展)
+- [24. 财务总账（扩展）](#24-财务总账扩展)
+- [25. 商户进件（扩展）](#25-商户进件扩展)
 
 ## 1. 通用约定
 
@@ -143,6 +145,7 @@
 | `system.config` | 系统 | 系统设置、公告、定时任务、系统信息 |
 | `system.admin` | 系统 | 管理员与权限（仅超管可授予；管理员管理接口本身要求超管） |
 | `system.log` | 系统 | 操作日志 |
+| `ledger.view` | 财务 | 查看科目余额表、记账凭证、对账记录（扩展，见第 24 节） |
 
 ### 1.6 限速
 
@@ -162,6 +165,7 @@
 | 结算操作 | 120 次 / 分钟 |
 | 代付操作 | 60 次 / 分钟 |
 | `/platform-key/regenerate` | 5 次 / 小时 |
+| `POST /ledger/checks`、`POST /ledger/rollup` | 6 次 / 分钟 |
 
 ### 1.7 CSV 导出
 
@@ -314,6 +318,13 @@
 | GET | `/stats/trend` | `dashboard.view` | 任意区间趋势 |
 | GET | `/stats/report/export` | `dashboard.view` | 报表导出 CSV |
 | POST | `/stats/recalc` | `system.config` | 重算某天的统计 |
+| GET | `/stats/region` | `dashboard.view` | 地区数据统计（见下文「统计补充」） |
+| GET | `/stats/region/export` | `dashboard.view` | 地区数据统计导出 CSV |
+| GET | `/stats/buyers` | `dashboard.view` + `order.view` | 支付用户统计（分页） |
+| GET | `/stats/buyers/export` | `dashboard.view` + `order.view` | 支付用户统计导出 CSV |
+| GET | `/stats/transfers` | `dashboard.view` + `transfer.view` | 代付统计：付款账号 / 通道 / 商户（分页） |
+| GET | `/stats/transfers/export` | `dashboard.view` + `transfer.view` | 代付统计导出 CSV |
+| GET | `/stats/complaints` | `dashboard.view` | 投诉统计 |
 
 统计指标对象（下文称 **Metrics**）：
 
@@ -389,6 +400,79 @@
 - `GET /stats/report/export`：按 `/stats/report` 的参数导出 CSV，末行为合计。
 - `POST /stats/recalc`：`{"day": "2026-01-02"}`，用订单 / 退款事实重算该日的统计聚合（聚合出现偏差时的修复手段），
   返回 `{"day": "2026-01-02", "rows": 3}`，`rows` 是被修正的聚合行数（已一致时为 0）。
+  同一事务里也会重算地区聚合 `stats_region_daily`，`rows` 是两张表被修正的行数之和。
+
+### 统计补充：地区、支付用户、代付、投诉
+
+四类统计都只读聚合表或带索引的明细，**必须带时间范围**；`from` / `to` 都不给时取默认区间，只给一端时另一端按默认天数补齐，
+超过跨度上限返回 400。导出接口与对应列表参数相同（不分页），写审计 `stats.export`，与其它导出共用每管理员每分钟 10 次的限速。
+
+| 接口 | 时间口径 | 默认区间 | 跨度上限 | 数据来源 |
+| --- | --- | --- | --- | --- |
+| `/stats/region` | 业务日（同 `/stats/report`） | 最近 7 天 | 366 天 | 聚合表 `stats_region_daily` |
+| `/stats/buyers` | 支付时间 | 最近 7 天 | 31 天 | 订单明细（部分索引 `orders_buyer_paid_idx`） |
+| `/stats/transfers` | 申请时间 | 最近 30 天 | 366 天 | 代付单明细（索引 `transfers_created_idx`） |
+| `/stats/complaints` | 投诉创建时间 | 最近 30 天 | 366 天 | 投诉单明细（索引 `complaints_created_idx`） |
+
+**`GET /stats/region?from=&to=&merchant_id=`**：按买家下单 IP 的归属省份汇总（省份在下单时用离线 ip2region 库解析，
+存为订单的 `province`，GB/T 2260 两位代码：11 北京 … 71 台湾、81 香港、82 澳门；0 = 未知）。
+
+```json
+{"from": "2026-01-01", "to": "2026-01-07", "total": {"…Metrics": ""},
+ "rows": [{"province": 44, "name": "广东", "share": "35.20", "…Metrics": "", "net_amount": "310.00"},
+          {"province": 0, "name": "未知", "share": "2.10", "…Metrics": "", "net_amount": "18.00"}]}
+```
+
+- `rows` 按成交额降序，只列出区间内有数据的省份；`share` 是成交额占合计的百分比。
+- 未配置 IP 库、内网 / 保留地址、境外 IP、升级到 0009 之前的历史订单都计入 `0`（未知）。
+- `order_count`（下单数）与 `/stats/report` 一样由定时汇总补齐，当天的数值可能偏小；成交、退款随支付 / 退款事务实时累加。
+- 导出列：省份、代码、下单数、成功笔数、成功率、成交金额、商户实收、平台利润、退款笔数、退款金额、净成交额、占比，末行合计。
+
+**`GET /stats/buyers?from=&to=&merchant_id=&buyer=&sort=&page=&page_size=`**：按买家支付账号（订单 `buyer`）汇总已支付订单，
+没有记录支付账号的订单不参与。`buyer` 精确匹配（最长 128 字符）；`sort` 为 `amount`（默认，支付金额降序）、`count`、`last`（最近支付）。
+
+```json
+{"items": [{"buyer": "buyer@example.com", "paid_count": 3, "paid_amount": "300.00", "merchant_count": 2,
+            "ip_count": 1, "last_paid_at": "2026-01-02T15:04:05+08:00", "blacklisted": false}],
+ "total": 1, "page": 1, "page_size": 20, "range": {"from": "2026-01-01", "to": "2026-01-07"}}
+```
+
+`blacklisted` 表示该账号当前在支付账号黑名单中（未过期）。导出最多 20000 行。
+
+**`GET /stats/transfers?dim=&from=&to=&merchant_id=&channel_id=&pay_type=&account=&page=&page_size=`**：代付统计，`dim`：
+
+| `dim` | 分组 | 每行的标识 |
+| --- | --- | --- |
+| `account`（默认） | 收款方式 + 收款账号（付款账号统计） | `pay_type`、`account`、`name`（最近一次使用的户名） |
+| `channel` | 代付通道 | `key` = 通道 ID，`label` = 通道名 |
+| `merchant` | 发起商户 | `key` = 商户号（0 = 平台发起），`label` = 商户展示名 |
+
+```json
+{"items": [{"key": 0, "pay_type": "alipay", "account": "payee@example.com", "name": "张三", "label": "张三",
+            "count": 3, "amount": "300.00", "success_count": 2, "success_amount": "200.00", "success_cost": "202.00",
+            "processing_count": 1, "processing_amount": "100.00", "failed_count": 0, "failed_amount": "0.00",
+            "merchant_count": 1, "last_created_at": "…", "last_paid_at": "…", "success_rate": "66.67"}],
+ "total": 1, "page": 1, "page_size": 20, "dim": "account",
+ "summary": {"count": 3, "amount": "300.00", "success_count": 2, "…": ""}, "success_rate": "66.67",
+ "range": {"from": "2025-12-09", "to": "2026-01-07"}}
+```
+
+- 按代付单状态分成功（1）、处理中（0）、失败（2）三组；`success_cost` 是成功代付从商户余额扣减的合计（含手续费）。
+- 列表按成功金额、申请金额降序；`summary` 是筛选条件下的总计（不受分页影响）。导出最多 20000 行。
+
+**`GET /stats/complaints?from=&to=&merchant_id=&channel_id=`**：
+
+```json
+{"from": "2025-12-09", "to": "2026-01-07",
+ "total": {"count": 4, "amount": "400.00", "pending_count": 1, "processing_count": 1, "done_count": 2},
+ "days": [{"id": 0, "key": "2025-12-09", "label": "2025-12-09", "share": "0.00", "count": 0, "…": ""}],
+ "channels": [{"id": 1, "key": "1", "label": "通道 A", "share": "75.00", "count": 3, "…": ""}],
+ "merchants": [{"id": 1000, "key": "1000", "label": "shop@example.com", "share": "50.00", "count": 2, "…": ""}],
+ "kinds": [{"id": 0, "key": "服务问题", "label": "服务问题", "share": "50.00", "count": 2, "…": ""}]}
+```
+
+`days` 对区间内每一天补零；`merchants` 只给投诉最多的前 20 名（未关联商户的投诉显示为「未关联商户」）；
+`kinds` 是渠道返回的投诉类型原文，空值归入「未分类」。`amount` 是投诉单记录的涉及金额合计；状态 0 待处理、1 处理中、2 已完结。
 
 ## 5. 订单
 
@@ -445,6 +529,7 @@
 ```
 
 `closed` 为真时 `status_text` 是「已关闭」（关闭是未支付订单的附加状态，`status` 仍为 0）。`refundable` 是剩余可退金额。
+`province` 是下单 IP 的归属省份（GB/T 2260 两位代码，0 = 未知，见第 4 节「统计补充」）。
 
 ### GET /orders/{trade_no}
 
@@ -742,9 +827,11 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 ```json
 {"id": 3, "merchant_id": 1000, "direction": 2, "amount": "100.00", "balance_before": "70.00", "balance_after": "-30.00",
- "biz_type": "adjust", "trade_no": "", "remark": "风险处置（操作人：admin）", "created_at": "…",
+ "biz_type": "adjust", "trade_no": "", "remark": "风险处置（操作人：admin）", "created_at": "…", "entry_id": 1024,
  "biz_type_text": "后台调账", "merchant_name": "shop@example.com"}
 ```
+
+`entry_id` 是这条流水所属的记账凭证（见第 24 节 `GET /ledger/entries/{key}`）；账本启用前的历史流水为 `null`。
 
 指定了 `merchant_id` 时分页结构另带 `summary: {"income": "120.00", "expense": "30.00"}`（该商户在时间范围内的收入、支出合计）。
 
@@ -1253,11 +1340,12 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | 代付 | `transfer.create`、`transfer.sync`、`transfer.fail` |
 | 投诉 | `complaint.reply`、`complaint.complete`、`complaint.sync` |
 | 风控 | `blacklist.add`、`blacklist.remove` |
-| 系统 | `system.config.update`、`system.config.clear`、`system.platform_key.regenerate`、`announcement.save`、`announcement.delete`、`job.update`、`job.run`、`stats.recalc`、`admin.create`、`admin.update`、`admin.delete`、`admin.password.reset`、`admin.kick`、`admin.totp.reset` |
+| 系统 | `system.config.update`、`system.config.clear`、`system.platform_key.regenerate`、`announcement.save`、`announcement.delete`、`job.update`、`job.run`、`stats.recalc`、`stats.export`（统计补充的导出，目标为 `region` / `buyers` / `transfers`）、`admin.create`、`admin.update`、`admin.delete`、`admin.password.reset`、`admin.kick`、`admin.totp.reset` |
+| 财务总账 | `ledger.export`、`ledger.reconcile`、`ledger.rollup` |
 
 ## 20. 路由一览
 
-核心路由共 143 条，扩展功能的路由列在表末（商户增值 24 条，见第 21 节；分账与子通道 26 条，见第 22 节；账户与触达 19 条，见第 23 节）；全部在 `/admin/api` 之下。
+核心路由共 143 条，扩展功能的路由列在表末（商户增值 24 条，见第 21 节；分账与子通道 26 条，见第 22 节；账户与触达 19 条，见第 23 节；统计补充 7 条，见第 4 节；财务总账 8 条，见第 24 节）；全部在 `/admin/api` 之下。
 
 | 模块 | 路由 |
 | --- | --- |
@@ -1281,6 +1369,8 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | 商户增值（24，扩展，见第 21 节） | `GET /growth/badges`、`GET /growth/dict`、`GET /merchants/{id}/growth`、`GET /inner-transfers`、`GET /inner-transfers/{transfer_no}`、`GET /group-plans`、`PUT /group-plans/{id}`、`GET /group-orders`、`PUT /merchants/{id}/group-term`、`GET /deposits`、`GET /deposit-records`、`PUT /deposits/{id}/required`、`POST /deposits/{id}/refund`、`POST /deposits/{id}/offset`、`POST /deposits/{id}/penalty`（后三个是同一条路由 `POST /deposits/{id}/{op}`）、`GET /invites`、`PUT /merchants/{id}/inviter`、`GET /invite-rebates`、`POST /invite-rebates/{id}/cancel`、`GET /realname`、`GET /realname/{id}`、`POST /realname/{id}/reveal`、`POST /realname/{id}/approve`、`POST /realname/{id}/reject`、`POST /merchants/{id}/realname/revoke`、`POST /merchants/{id}/realname/exempt` |
 | 分账与子通道（26，扩展，见第 22 节） | `GET /sub-channels`、`GET /sub-channels/pending-count`、`GET /sub-channels/{id}`、`GET /channels/{id}/sub-inputs`、`POST /sub-channels`、`PUT /sub-channels/{id}`、`POST /sub-channels/{id}/status`、`POST /sub-channels/{id}/review`、`DELETE /sub-channels/{id}`、`PUT /channels/{id}/features`、`GET /profit-share/dict`、`GET /profit-share/channels`、`GET /profit-share/receivers`、`POST /profit-share/receivers`、`GET /profit-share/receivers/{id}`、`PUT /profit-share/receivers/{id}`、`DELETE /profit-share/receivers/{id}`、`POST /profit-share/receivers/{id}/reveal`、`GET /profit-share/orders`、`GET /profit-share/orders/{share_no}`、`POST /profit-share/orders/{share_no}/submit`、`POST /profit-share/orders/{share_no}/query`、`POST /profit-share/orders/{share_no}/cancel`、`POST /profit-share/orders/{share_no}/return`、`POST /profit-share/orders/{share_no}/finish`、`POST /profit-share/returns/{return_no}/sync` |
 | 账户与触达（19，扩展，见第 23 节） | `GET /messaging/sms/status`、`POST /messaging/sms/test`、`GET /messaging/sms/logs`、`GET /messaging/notice/config`、`GET /messaging/notice/receivers`、`POST /messaging/notice/receivers`、`PUT /messaging/notice/receivers/{id}`、`DELETE /messaging/notice/receivers/{id}`、`POST /messaging/notice/receivers/{id}/test`、`GET /messaging/notice/subscriptions`、`PUT /messaging/notice/subscriptions/{event}`、`GET /messaging/notice/templates`、`PUT /messaging/notice/templates/{event}`、`DELETE /messaging/notice/templates/{event}`、`POST /messaging/notice/templates/{event}/preview`、`GET /messaging/notice/deliveries`、`POST /messaging/notice/deliveries/{id}/resend`、`GET /merchants/{id}/identities`、`DELETE /merchants/{id}/identities/{provider}` |
+| 统计补充（7，见第 4 节） | `GET /stats/region`、`GET /stats/region/export`、`GET /stats/buyers`、`GET /stats/buyers/export`、`GET /stats/transfers`、`GET /stats/transfers/export`、`GET /stats/complaints` |
+| 财务总账（8，扩展，见第 24 节） | `GET /ledger/accounts`、`GET /ledger/accounts/export`、`GET /ledger/entries`、`GET /ledger/entries/export`、`GET /ledger/entries/{key}`、`GET /ledger/checks`、`POST /ledger/checks`、`POST /ledger/rollup` |
 
 ## 21. 商户增值（扩展）
 
@@ -1637,6 +1727,15 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 只有插件声明为「可由子通道覆盖」的参数项（`GET /plugins` 返回的 `inputs[].sub = true`）可以出现在子通道里；
 留空的项沿用平台通道的值。参数加密存储，接口只回显非密钥项与密钥项的掩码。
+
+参数项的显示条件（`show_if`）引用的是平台通道参数（不能由子通道覆盖的项）时，`inputs` 已按平台通道的取值求过值：
+条件成立的项去掉 `show_if` 照常返回，不成立的项不返回，提交它会得到 400。例如 `wxpayn` 的 `sub_mchid` / `sub_appid`
+只在平台通道开启了服务商模式（`sp_mode = 1`）时出现。
+
+**服务商模式**：平台通道填写服务商（或支付宝第三方应用）自己的凭据，每个商户的子通道只填子商户标识——
+`wxpayn` 为 `sub_mchid`（另可选 `sub_appid`，平台通道需 `sp_mode = 1`），`wxpay` 为 `sub_mch_id` / `sub_appid`，
+`alipay` 为 `app_auth_token`（密钥类，只回显掩码）。各键的含义见 [插件开发指南 3.4](plugin-development.md#34-子通道与服务商模式)。
+服务商模式的资金直接进子商户账户，这类通道应设为「商户直清」。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
@@ -2137,3 +2236,160 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 `GET /messaging/notice/templates`、`PUT /messaging/notice/templates/{event}`、`DELETE /messaging/notice/templates/{event}`、
 `POST /messaging/notice/templates/{event}/preview`、`GET /messaging/notice/deliveries`、`POST /messaging/notice/deliveries/{id}/resend`、
 `GET /merchants/{id}/identities`、`DELETE /merchants/{id}/identities/{provider}`。
+
+## 24. 财务总账（扩展）
+
+复式账本的查询与对账（设计与科目表、分录表见 [architecture.md 3.1](architecture.md#31-复式账本)）。迁移 `0007_ledger_journal.sql`，服务在 `internal/service/ledger`。
+本节只读账本，不改任何余额；账本由各业务在资金事务内自动记账，没有手工记账接口。
+
+### 24.1 权限点、定时任务、通知
+
+- 权限点 `ledger.view`（分组「财务」）：查看科目余额表、记账凭证、对账记录，导出 CSV。
+- 「立即对账」「重新日结」另需 `system.config`。
+- 定时任务：`ledger_rollup`（日结，每 10 分钟检查一次，业务日结束 10 分钟后汇总前一日）、`ledger_verify`（对账，每天一次；不通过时任务记为失败）。
+- 平台通知事件 `admin_ledger`「账本对账异常」（变量 `check_id`、`count`、`summary`），在「消息通知」里订阅。
+
+### 24.2 GET /ledger/accounts —— 科目余额表
+
+参数：`from`、`to`（业务日 `YYYY-MM-DD`，闭区间，默认本月 1 日到今天）、`merchant_id`（只看该商户的明细科目）。
+
+不指定商户时，各商户的明细科目按种类汇总成一行（`M:*:AVAIL` 可用余额、`M:*:DEPOSIT` 保证金、`M:*:FROZEN` 冻结订单款），`accounts` 为汇总的科目数；
+余额按科目逐个计算后再汇总，欠款商户（可用余额在借方）不会与其它商户相互抵消。
+
+```json
+{
+  "from": "2026-03-01", "to": "2026-03-31", "merchant_id": 0,
+  "rolled_through": "2026-03-30",
+  "rows": [
+    {"code": "CH:3:CLEARING", "name": "通道「示例通道」待清算", "type": 1, "type_name": "资产", "accounts": 1,
+     "open_debit": "1000.00", "open_credit": "0.00", "period_debit": "5000.00", "period_credit": "1200.00",
+     "close_debit": "4800.00", "close_credit": "0.00"}
+  ],
+  "total": {"code": "", "name": "合计", "open_debit": "…", "open_credit": "…", "…": "…"},
+  "balanced": true
+}
+```
+
+`type`：1 资产、2 负债、3 权益、4 收入、5 费用。`balanced` 为期初、本期、期末三组借贷合计都相等。`rolled_through` 是已日结到的业务日。
+
+`GET /ledger/accounts/export`：同样的参数，导出 CSV（末行为合计）。
+
+### 24.3 GET /ledger/entries —— 记账凭证
+
+参数：`from`、`to`（默认最近 7 天，跨度不超过 366 天）、`biz_type`、`biz_no`（业务单号：订单号、退款单号、结算单 ID、代付单号、转账单号……给出时不限日期）、
+`merchant_id`、`account`（科目代码，只看涉及该科目的凭证），以及分页参数。
+
+```json
+{
+  "items": [
+    {"id": 1024, "entry_no": "J20260315000000001024", "day": "2026-03-15", "biz_type": "order_income", "biz_name": "订单收入",
+     "biz_no": "2026031512000012345", "merchant_id": 1000, "amount": "100.00", "memo": "订单收入",
+     "reversal_of": null, "created_at": "2026-03-15T12:00:01+08:00"}
+  ],
+  "total": 1, "page": 1, "page_size": 20, "from": "2026-03-09", "to": "2026-03-15"
+}
+```
+
+`GET /ledger/entries/{key}`：凭证详情，`key` 为凭证 ID 或凭证号；比列表多 `lines`（`account_code`、`account_name`、`account_type`、`debit`、`credit`）。
+冲销凭证的 `reversal_of` 指向被冲销的凭证 ID。
+
+`GET /ledger/entries/export`：同列表参数，导出 CSV，每行一条分录，最多 50000 张凭证。
+
+### 24.4 对账与日结
+
+`GET /ledger/checks`：对账记录（分页，最新在前），附带 `rollups`（最近 7 个已日结的业务日：`day`、`entries`、`debit`、`credit`、`rolled_at`）。每条记录：
+
+| 字段 | 说明 |
+| --- | --- |
+| `trigger` / `operator` | `job`（定时任务）/ `admin`（后台手动，`operator` 为管理员用户名） |
+| `ok` | 是否通过（只有提示类问题时也算通过） |
+| `total_debit` / `total_credit` | 全部分录借方 / 贷方合计 |
+| `entries` / `merchants` | 本次检查的新凭证数 / 商户数 |
+| `last_entry_id` / `last_record_id` | 本次检查到的最后一张凭证 / 最后一条余额流水（下次从这里增量检查） |
+| `problems` | 问题列表：`kind`（`global` 全局不平、`entry` 凭证不平衡、`account` 科目与业务表不一致、`record` 余额流水不衔接、`rollup` 日结与分录不一致、`suspense` 待查明款项有余额、`warn` 提示）、`merchant_id`、`account`、`entry_id`、`msg` |
+| `duration_ms` | 耗时 |
+
+`POST /ledger/checks`：立即对账，同步执行，返回本次记录（限 6 次 / 分钟）。
+
+`POST /ledger/rollup` `{"from": "2026-03-01", "to": "2026-03-10"}`：重新日结一段**已经结束**的业务日（最晚昨天）；必须与已日结的日期连续
+（`from` 不晚于已日结到的那天的次日；从未日结过时须从第一张凭证的业务日开始），返回 `{from, to, days, entries}`（限 6 次 / 分钟）。
+
+### 24.5 审计动作与路由
+
+审计动作：`ledger.export`（`target` = `accounts` / `entries`，`detail` 为筛选条件）、`ledger.reconcile`（`detail.ok`、`detail.problems`）、`ledger.rollup`（`detail.from`、`detail.to`、`detail.days`）。
+
+共 8 条：`GET /ledger/accounts`、`GET /ledger/accounts/export`、`GET /ledger/entries`、`GET /ledger/entries/export`、`GET /ledger/entries/{key}`、
+`GET /ledger/checks`、`POST /ledger/checks`、`POST /ledger/rollup`。
+
+## 25. 商户进件（扩展）
+
+进件渠道配置、代商户填写与提交进件、进度查询、手工改状态、商户管控记录。迁移 `0008_applyments.sql`，服务在 `internal/service/applyment`，
+进件插件在 `internal/applyment/*`（设计见 [architecture.md](architecture.md) 「商户进件」）。状态、表单 schema、材料上传与
+`applyment` 字段与商户端相同，见 [CONSOLE_API_MERCHANT.md 第 17 节](CONSOLE_API_MERCHANT.md#17-商户进件)；后台额外输出 `merchant_name`、`remark`。
+
+### 25.1 权限点、定时任务
+
+| 权限点 | 分组 | 说明 |
+| --- | --- | --- |
+| `applyment.view` | 进件 | 查看进件渠道、进件申请与材料、商户管控记录 |
+| `applyment.operate` | 进件 | 进件渠道配置、代填 / 提交 / 查询 / 改状态 / 删除进件、开关支付、处理管控记录 |
+
+定时任务 `applyment_refresh`「进件进度刷新」（默认每 10 分钟）：查询审核中 / 待验证 / 待签约以及提交结果未知的申请；
+2 分钟内刚更新的跳过，同一张申请两次自动查询至少间隔 9 分钟，每轮最多 200 张。
+
+公开回调 `GET|POST /applyment/notify/{apply_channel_id}`（不在 `/admin/api` 下）：上游的商户违规通知、支付宝授权回跳等，
+真实性由插件验签 / 校验 state，按 IP 与支付回调共用限速。
+
+### 25.2 进件插件与进件渠道
+
+内置插件：
+
+| 插件 | 说明 | 关联通道插件 |
+| --- | --- | --- |
+| `wxpay_sp` | 微信支付特约商户进件（APIv3 applyment4sub），个体工商户 / 企业 | `wxpayn`（服务商模式） |
+| `alipay_auth` | 支付宝第三方应用授权 | `alipay` |
+| `mock` | 测试进件（仅开启测试通道时注册） | `mock` |
+
+- `GET /applyment-plugins`：`{items: [{name, title, channel_plugins, inputs, mch_types, note}]}`。
+- `GET /apply-channels`：`{items: [ApplyChannel]}`（不分页）；ApplyChannel 为
+  `{id, plugin, plugin_title, channel_id, channel_name, name, description, price, sort, group_ids, status, created_at, updated_at}`。
+- `GET /apply-channels/{id}`：`{apply_channel, inputs, config, config_masked, config_set, config_error?, actions, notify_url, plugin_ok, mch_types}`，
+  密钥项只给掩码。`notify_url` 需登记到上游（如支付宝应用的授权回调地址）。
+- `POST /apply-channels` `{plugin, channel_id, name, description, price, sort, group_ids, status, config}`：关联通道的插件必须是该进件插件支持的；
+  `group_ids` 为空表示所有商户组可见。`PUT /apply-channels/{id}`：同上（`plugin` 不可改），未出现的字段不修改，密钥项留空或原样提交掩码 = 不修改。
+- `POST /apply-channels/{id}/status` `{enabled}`；`DELETE /apply-channels/{id}`：已有进件申请的不能删除（422）。
+- `POST /apply-channels/{id}/action` `{action}`：渠道级插件操作（`wxpay_sp` 的 `violation_notify` 登记违规通知地址，要求站点地址为 https），返回 `{msg}`。
+
+### 25.3 进件申请
+
+- 表单辅助接口与商户端相同：`GET /applyments/form`、`/applyments/banks`、`/applyments/branches`、`/applyments/regions`、
+  `GET /applyments/files/{id}`（可读取任意商户的材料，每次读取写审计）；`POST /applyments/upload` 另需 `merchant_id` 字段。
+- `GET /applyments?merchant_id=&apply_channel_id=&status=&keyword=&page=&page_size=`：分页 + `status_counts`。
+- `GET /applyments/{id}`：`{applyment, form, info, operations, form_error?}`，敏感字段为掩码。
+- `POST /applyments` `{apply_channel_id, merchant_id, mch_type, info, submit}`：代商户填写（不受渠道启用状态与商户组限制）；
+  `PUT /applyments/{id}`、`POST /applyments/{id}/submit`、`/query`、`/op`、`/pay-status` 与商户端相同（进件费同样从商户余额扣除）。
+- `DELETE /applyments/{id}`：任意状态可删除（已关联的子通道保留，需要时在子通道页面处理）。
+- `PUT /applyments/{id}/remark` `{remark}`；`PUT /applyments/{id}/merchant` `{merchant_id}`：更换所属商户（已关联子通道的不能更换，材料随之转移）。
+- `PUT /applyments/{id}/status` `{status, reason?}`：手工改状态。改为 4（已完成）时按上游返回的子商户参数自动创建子通道（没有参数时在
+  `ext.sub_channel_error` 说明原因），从冻结 / 取消恢复时重新启用子通道；改为 6 / 7 时停用子通道。提交结果未知（`submitting`）时不能修改。
+
+### 25.4 商户管控记录
+
+- `GET /mch-risks?merchant_id=&channel_id=&status=&keyword=&page=&page_size=`：`channel_id` 为进件渠道 ID；
+  每条另带 `channel_name`、`merchant_name`（按子商户号匹配，未匹配为空）、`status_text`。原始通知加密保存，不输出。
+- `POST /mch-risks/{id}/status` `{status}`：0 处理中 / 1 已解除。
+
+### 25.5 审计动作与路由
+
+审计动作（只记录动作、ID 与状态，不记录表单内容、文件名与密钥）：`applyment.channel_create`、`applyment.channel_update`（`secrets_changed` 只列字段名）、
+`applyment.channel_status`、`applyment.channel_action`、`applyment.channel_delete`、`applyment.create`、`applyment.update`、`applyment.submit`、
+`applyment.query`、`applyment.op`、`applyment.pay_status`、`applyment.delete`、`applyment.remark`、`applyment.merchant`、`applyment.status`、
+`applyment.upload`、`applyment.file_view`、`applyment.risk_status`。
+
+共 28 条。`applyment.view`：`GET /applyment-plugins`、`GET /apply-channels`、`GET /apply-channels/{id}`、`GET /applyments`、
+`GET /applyments/form`、`GET /applyments/banks`、`GET /applyments/branches`、`GET /applyments/regions`、`GET /applyments/{id}`、
+`GET /applyments/files/{id}`、`GET /mch-risks`。`applyment.operate`（每分钟 120 次，上传另限 60 次）：`POST /apply-channels`、
+`PUT /apply-channels/{id}`、`POST /apply-channels/{id}/status`、`POST /apply-channels/{id}/action`、`DELETE /apply-channels/{id}`、
+`POST /applyments`、`POST /applyments/upload`、`PUT /applyments/{id}`、`POST /applyments/{id}/submit`、`POST /applyments/{id}/query`、
+`POST /applyments/{id}/op`、`POST /applyments/{id}/pay-status`、`DELETE /applyments/{id}`、`PUT /applyments/{id}/remark`、
+`PUT /applyments/{id}/merchant`、`PUT /applyments/{id}/status`、`POST /mch-risks/{id}/status`。

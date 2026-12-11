@@ -24,6 +24,7 @@ import {
   TextLink,
   formatCount,
   formatDay,
+  formatCompact,
   formatMoney,
   formatRate,
   formatTime,
@@ -106,6 +107,10 @@ const T = {
 };
 
 const SERIES_COLORS = ['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5', 'chart-6'];
+
+/** 金额刻度：¥ + 紧凑数字（1.2万）。配合 yMinTop=MONEY_MIN_TOP，刻度步长不会小于 0.01 元，避免出现重复刻度。 */
+const moneyTick = (n: number) => `¥${formatCompact(n)}`;
+const MONEY_MIN_TOP = 0.04;
 
 /** 带符号的百分比字符串 → Delta；空串（昨日为 0 无法比较）显示「-」。 */
 function change(v: string | undefined, upIsGood = true) {
@@ -208,7 +213,9 @@ function IncomeCard({ dashboard, onRefresh, refreshing }: { dashboard?: Dashboar
   const trend = range === '7' ? dashboard?.trend : other.data;
   const labels = (trend?.days ?? []).map((x) => formatDay(`${x}T00:00:00`));
   const series = (trend?.series ?? []).map((s, i) => ({ name: s.show_name || s.name, data: s.paid_amount.map(moneyToNumber), color: SERIES_COLORS[i % SERIES_COLORS.length] }));
-  const total = { name: T.total, data: (trend?.total ?? []).map((x) => moneyToNumber(x.paid_amount)), color: 'chart-total' };
+  // 只有一种支付方式时，总计与该序列完全重合，不再画；多种时画成底层的灰色虚线，不遮挡各支付方式
+  const total = { name: T.total, data: (trend?.total ?? []).map((x) => moneyToNumber(x.paid_amount)), color: 'ink-muted', dashed: true };
+  const lines = series.length >= 2 ? [...series, total] : series.map((s) => ({ ...s, area: true }));
   const refresh = () => {
     onRefresh();
     if (range !== '7') void other.refetch();
@@ -245,11 +252,11 @@ function IncomeCard({ dashboard, onRefresh, refreshing }: { dashboard?: Dashboar
       {error ? (
         <ErrorState error={error} onRetry={() => void other.refetch()} />
       ) : !trend ? (
-        <Skeleton height={240} />
+        <Skeleton height={280} />
       ) : range === '1' ? (
-        <BarChart title={`${T.income}（${T.rangeLabel[range]}）`} labels={labels} series={[...series, total]} yFormat={(n) => formatCount(Math.round(n))} valueFormat={(n) => formatMoney(n)} />
+        <BarChart title={`${T.income}（${T.rangeLabel[range]}）`} labels={labels} series={series} height={280} yFormat={moneyTick} yMinTop={MONEY_MIN_TOP} valueFormat={(n) => formatMoney(n)} />
       ) : (
-        <LineChart title={`${T.income}（${T.rangeLabel[range]}）`} labels={labels} series={[...series, total]} valueFormat={(n) => formatMoney(n)} />
+        <LineChart title={`${T.income}（${T.rangeLabel[range]}）`} labels={labels} series={lines} height={280} yFormat={moneyTick} yMinTop={MONEY_MIN_TOP} valueFormat={(n) => formatMoney(n)} maxXLabels={range === '30' ? 10 : 7} />
       )}
     </Card>
   );
@@ -347,7 +354,7 @@ function ProfitCard({ trend }: { trend?: Trend }) {
       ) : (
         <>
           <Legend align="left" items={series.map((s) => ({ name: s.name, color: s.color }))} />
-          <BarChart title={T.profit} labels={labels} series={series} legend={false} valueFormat={(n) => formatMoney(n)} yFormat={(n) => String(Math.round(n * 100) / 100)} />
+          <BarChart title={T.profit} labels={labels} series={series} legend={false} valueFormat={(n) => formatMoney(n)} yFormat={moneyTick} yMinTop={MONEY_MIN_TOP} />
         </>
       )}
     </Card>

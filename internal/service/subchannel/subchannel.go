@@ -117,11 +117,51 @@ func (s *Service) SubInputs(ctx context.Context, channelID int64) (*model.Channe
 		}
 		return nil, nil, err
 	}
-	_, subs, err := pluginOf(c)
+	p, subs, err := pluginOf(c)
 	if err != nil {
 		return nil, nil, err
 	}
-	return c, subs, nil
+	return c, s.resolveShowIf(c, p.Info().Inputs, subs), nil
+}
+
+// resolveShowIf 处理「显示条件引用的是平台通道参数」的可覆盖项（例如 wxpayn 的 sub_mchid 以 sp_mode=1 为条件，
+// 而 sp_mode 不能由子通道设置）：子通道表单里没有被引用的那一项，前端无从判断，所以在这里按平台通道的取值求值——
+// 条件成立的去掉 ShowIf 照常显示，不成立的不出现在表单里，也不允许保存。引用另一个可覆盖项的条件原样保留给前端。
+// 通道参数读不出来时不做过滤（只去掉无法在前端求值的条件），以免挡住管理员修正配置。
+func (s *Service) resolveShowIf(c *model.Channel, all, subs []channel.Input) []channel.Input {
+	isSub := make(map[string]bool, len(subs))
+	for _, in := range subs {
+		isSub[in.Key] = true
+	}
+	var base map[string]string
+	baseOK := false
+	out := make([]channel.Input, 0, len(subs))
+	for _, in := range subs {
+		k, want, ok := strings.Cut(in.ShowIf, "=")
+		k = strings.TrimSpace(k)
+		if !ok || isSub[k] {
+			out = append(out, in)
+			continue
+		}
+		if base == nil {
+			base = map[string]string{}
+			baseOK = c.Config == "" || s.d.Secret.OpenJSON(c.Config, &base) == nil
+		}
+		in.ShowIf = ""
+		if baseOK {
+			cur := strings.TrimSpace(base[k])
+			if cur == "" {
+				if i := slices.IndexFunc(all, func(d channel.Input) bool { return d.Key == k }); i >= 0 {
+					cur = all[i].Default
+				}
+			}
+			if !slices.Contains(strings.Split(strings.TrimSpace(want), "|"), cur) {
+				continue
+			}
+		}
+		out = append(out, in)
+	}
+	return out
 }
 
 // SelfServiceOpen 返回系统是否开启了商户自助添加子通道。

@@ -130,7 +130,7 @@ func clientIP(o *channel.Order) string {
 // unifiedOrder 统一下单。appID 为空时使用通道 appid。
 func (p *Plugin) unifiedOrder(ctx context.Context, c *config, req *channel.PayRequest, appID, tradeType string, extra map[string]string) (map[string]string, error) {
 	o := req.Order
-	params := c.base(appID)
+	params := c.trade(appID)
 	params["body"] = body(o)
 	params["out_trade_no"] = o.TradeNo
 	params["total_fee"] = fen(o.Amount)
@@ -178,7 +178,7 @@ func jsapiAppID(c *config, req *channel.PayRequest) string {
 	} else if ch.WxMP != nil && ch.WxMP.AppID != "" {
 		return ch.WxMP.AppID
 	}
-	return c.appID
+	return c.defaultAppID()
 }
 
 // jsapiPay 公众号 / 小程序支付，返回前端调起参数（WeixinJSBridge / wx.requestPayment）。
@@ -187,7 +187,7 @@ func (p *Plugin) jsapiPay(ctx context.Context, c *config, req *channel.PayReques
 		return nil, channel.ErrNeedOpenID
 	}
 	appID := jsapiAppID(c, req)
-	data, err := p.unifiedOrder(ctx, c, req, appID, "JSAPI", map[string]string{"openid": req.SubOpenID})
+	data, err := p.unifiedOrder(ctx, c, req, appID, "JSAPI", map[string]string{c.openIDKey(appID): req.SubOpenID})
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +207,7 @@ func (p *Plugin) jsapiPay(ctx context.Context, c *config, req *channel.PayReques
 
 // appPay APP 支付，返回 SDK 调起参数。
 func (p *Plugin) appPay(ctx context.Context, c *config, req *channel.PayRequest) (*channel.PayResult, error) {
-	appID := chutil.FirstNonEmpty(req.SubAppID, c.appID)
+	appID := chutil.FirstNonEmpty(req.SubAppID, c.defaultAppID())
 	data, err := p.unifiedOrder(ctx, c, req, appID, "APP", nil)
 	if err != nil {
 		return nil, err
@@ -217,7 +217,7 @@ func (p *Plugin) appPay(ctx context.Context, c *config, req *channel.PayRequest)
 	}
 	params := map[string]string{
 		"appid":     appID,
-		"partnerid": c.mchID,
+		"partnerid": c.partnerID(appID),
 		"prepayid":  data["prepay_id"],
 		"package":   "Sign=WXPay",
 		"noncestr":  p.nonce(),
@@ -261,7 +261,7 @@ func (p *Plugin) h5Pay(ctx context.Context, c *config, req *channel.PayRequest) 
 func paidFrom(data map[string]string) (*channel.PaidInfo, error) {
 	info := &channel.PaidInfo{
 		APITradeNo: data["transaction_id"],
-		Buyer:      data["openid"],
+		Buyer:      chutil.FirstNonEmpty(data["openid"], data["sub_openid"]),
 		PaidAt:     chutil.ParseBeijing(wxTimeLayout, data["time_end"]),
 	}
 	if s := data["total_fee"]; s != "" {
@@ -280,7 +280,7 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 		return nil, channel.NewError("", "缺少付款码")
 	}
 	o := req.Order
-	params := c.base("")
+	params := c.trade("")
 	params["body"] = body(o)
 	params["out_trade_no"] = o.TradeNo
 	params["total_fee"] = fen(o.Amount)
@@ -313,7 +313,7 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 		if err := p.sleep(ctx, p.scanInterval); err != nil {
 			return nil, err
 		}
-		q := c.base("")
+		q := c.trade("")
 		q["out_trade_no"] = o.TradeNo
 		data, err := p.call(ctx, c, "/pay/orderquery", q, callOpt{})
 		if err != nil {
@@ -334,7 +334,7 @@ func (p *Plugin) scanPay(ctx context.Context, c *config, req *channel.PayRequest
 	// 仍未支付：撤销订单，避免买家稍后付款而平台订单已失败。撤销需要证书，且不受原请求取消的影响。
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	r := c.base("")
+	r := c.trade("")
 	r["out_trade_no"] = o.TradeNo
 	if _, err := p.call(cctx, c, "/secapi/pay/reverse", r, callOpt{cert: true}); err != nil {
 		p.deps.Logger.Warn("wxpay: 付款码支付超时后撤销订单失败", "trade_no", o.TradeNo, "err", err.Error())

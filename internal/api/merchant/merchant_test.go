@@ -378,8 +378,8 @@ func TestRoutesUnderPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 核心 59 + 商户增值 21 + 账户与触达 20 + 分账与子通道 15
-	const documented = 59 + 21 + 20 + 15
+	// 核心 59 + 商户增值 21 + 账户与触达 20 + 分账与子通道 15 + 交易统计 3 + 商户进件 17
+	const documented = 59 + 21 + 20 + 15 + 3 + 17
 	if n != documented {
 		t.Fatalf("路由数量为 %d，与文档记录的 %d 不一致：新增或删除接口后请同步更新文档", n, documented)
 	}

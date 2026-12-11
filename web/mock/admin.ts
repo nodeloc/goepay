@@ -4,6 +4,7 @@
  *   ops   / ops12345       普通管理员，开启了二次验证，动态码固定 123456
  * 后续页面的 mock 路由直接往 `adminMock` 里加：`'GET /orders': sessions.authed((req) => ok(paginate(rows, req.query)))`。
  */
+import { applymentRoutes } from './applyment.ts';
 import { createSessions, fail, ok, str, type MockRoutes } from './plugin.ts';
 
 interface AdminUser {
@@ -46,4 +47,6 @@ export const adminMock: MockRoutes = {
   // 第二批功能的角标（实名待审核、子通道待审核）
   'GET /growth/badges': sessions.authed(() => ok({ realname_pending: 0 })),
   'GET /sub-channels/pending-count': sessions.authed(() => ok({ count: 0 })),
+  // 进件（mock/applyment.ts）
+  ...applymentRoutes('admin', (h) => sessions.authed((req) => h(req, 0))),
 };

@@ -126,12 +126,13 @@ func (e *env) getOrder(tradeNo string) *model.Order {
 	return o
 }
 
-// verifyLedger 校验商户账本自洽（流水首尾相接、末行等于余额）。
+// verifyLedger 校验商户账本自洽（流水首尾相接、末行等于余额），以及复式账本与业务表一致。
 func (e *env) verifyLedger() {
 	e.t.Helper()
 	if err := e.a.Ledger.Verify(e.ctx, e.a.Pool, e.m.ID); err != nil {
 		e.t.Fatalf("账本不自洽：%v", err)
 	}
+	testutil.AssertLedger(e.t, e.a.Pool)
 }
 
 func (e *env) records(tradeNo string) []model.BalanceRecord {

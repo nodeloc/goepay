@@ -20,6 +20,7 @@ const (
 	EventAdminChannelFail = "admin_channel_fail" // 通道连续失败
 	EventAdminPending     = "admin_pending"      // 新的待审核事项
 	EventAdminComplaint   = "admin_complaint"    // 新投诉（全平台）
+	EventAdminLedger      = "admin_ledger"       // 账本对账发现不一致
 )
 
 // 事件适用范围。
@@ -172,6 +173,13 @@ var events = []EventDef{
 			{"kind", "投诉类型"}, {"amount", "涉及金额"}},
 		DefaultTitle:   "新投诉：订单 {trade_no}",
 		DefaultContent: "商户 {merchant_id} 的订单 {trade_no} 收到投诉。\n标题：{title}\n类型：{kind}\n涉及金额：{amount} 元\n时间：{time}",
+	},
+	{
+		Key: EventAdminLedger, Title: "账本对账异常", Scope: ScopePlatform,
+		Note:           "每日对账（或后台手动对账）发现借贷不平、商户余额与账本不一致等问题时提醒",
+		Vars:           []Var{{"check_id", "对账记录 ID"}, {"count", "问题数"}, {"summary", "问题摘要"}},
+		DefaultTitle:   "账本对账发现 {count} 处不一致",
+		DefaultContent: "对账记录 #{check_id}：{summary}\n请登录管理后台「财务 / 总账」查看详情。\n时间：{time}",
 	},
 }
 

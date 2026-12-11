@@ -421,10 +421,16 @@ func (s *Service) undoRefundReturns(ctx context.Context, merchantID int64, share
 		if total == 0 {
 			return nil
 		}
+		// 账本：多退的钱仍欠接收方（待人工重新分账），记入 PS:PAYABLE；商户承担的部分借商户余额，
+		// 平台承担的部分冲回当初回退时冲减的分账支出。直清通道的回退不经平台账，这里也不记。
+		var lines []ledger.Line
+		if ps.ChannelMode != model.ChannelModeDirect {
+			lines = []ledger.Line{ledger.Cr(model.AcctPSPayable, total), ledger.Dr(model.AcctExpProfitShare, total-debit)}
+		}
 		if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 			MerchantID: ps.MerchantID, Direction: model.DirExpense, Amount: debit,
 			BizType: model.BalProfitShare, TradeNo: ps.TradeNo, Remark: "退款未完成，冲回分账回退 " + shareNo,
-			AllowNegative: true,
+			AllowNegative: true, Lines: lines,
 		}); err != nil {
 			return err
 		}

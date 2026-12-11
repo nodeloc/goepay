@@ -77,7 +77,12 @@ func (s *Service) Recalc(ctx context.Context, day model.Date) (int64, error) {
 	var rows int64
 	err := db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
 		n, err := store.StatsRecalcDay(ctx, tx, day)
-		rows = n
+		if err != nil {
+			return err
+		}
+		// 地区统计在同一事务内校准（表锁顺序 stats_daily → stats_region_daily，与入账语句一致）
+		m, err := store.StatsRegionRecalcDay(ctx, tx, day)
+		rows = n + m
 		return err
 	})
 	if err != nil {
@@ -89,7 +94,7 @@ func (s *Service) Recalc(ctx context.Context, day model.Date) (int64, error) {
 	return rows, nil
 }
 
-// fillOrderCount 把某天的创建订单数回填到聚合表，返回涉及的行数。
+// fillOrderCount 把某天的创建订单数回填到聚合表（stats_daily 与地区统计 stats_region_daily），返回 stats_daily 涉及的行数。
 func (s *Service) fillOrderCount(ctx context.Context, day model.Date) (int, error) {
 	counts, err := store.OrderCountByDay(ctx, s.d.Pool, day)
 	if err != nil {
@@ -99,6 +104,9 @@ func (s *Service) fillOrderCount(ctx context.Context, day model.Date) (int, erro
 		if err := store.StatsRaiseOrderCount(ctx, s.d.Pool, day, c.MerchantID, c.ChannelID, c.PayTypeID, c.Count); err != nil {
 			return 0, err
 		}
+	}
+	if _, err := store.StatsRegionRaiseOrderCount(ctx, s.d.Pool, day); err != nil {
+		return 0, err
 	}
 	return len(counts), nil
 }

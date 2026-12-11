@@ -13,6 +13,10 @@
 *.local
 *.credentials
 
+# IP 归属地数据（ip2region xdb，由 make ipdb 下载，不随仓库分发）
+/data/*.xdb
+/data/*.xdb.part
+
 # Go 构建与测试产物
 /bin/
 /goepay

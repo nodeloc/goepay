@@ -22,6 +22,8 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Orders = lazy(() => import('./pages/orders/Orders'));
 const OrderDetail = lazy(() => import('./pages/orders/OrderDetail'));
 const NotifyTasks = lazy(() => import('./pages/orders/NotifyTasks'));
+const StatsDaily = lazy(() => import('./pages/stats/Daily'));
+const StatsRegion = lazy(() => import('./pages/stats/Region'));
 const Refunds = lazy(() => import('./pages/refunds/Refunds'));
 const RefundDetail = lazy(() => import('./pages/refunds/RefundDetail'));
 const Complaints = lazy(() => import('./pages/complaints/Complaints'));
@@ -46,6 +48,12 @@ const Realname = lazy(() => import('./pages/account/Realname'));
 const Level = lazy(() => import('./pages/account/Level'));
 const Notifications = lazy(() => import('./pages/account/Notifications'));
 const Invite = lazy(() => import('./pages/account/Invite'));
+// 商户进件
+const ApplyChannels = lazy(() => import('./pages/applyment/Channels'));
+const ApplyRecords = lazy(() => import('./pages/applyment/Records'));
+const ApplyRecordDetail = lazy(() => import('./pages/applyment/RecordDetail'));
+const ApplyEdit = lazy(() => import('./pages/applyment/Edit'));
+const ApplyRisks = lazy(() => import('./pages/applyment/Risks'));
 
 const pages: RouteObject[] = [
   { index: true, element: <Dashboard /> },
@@ -56,6 +64,8 @@ const pages: RouteObject[] = [
   { path: 'complaints', element: <Complaints /> },
   { path: 'complaints/:id', element: <ComplaintDetail /> },
   { path: 'notify-tasks', element: <NotifyTasks /> },
+  { path: 'stats/daily', element: <StatsDaily /> },
+  { path: 'stats/region', element: <StatsRegion /> },
   { path: 'balance-records', element: <BalanceRecords /> },
   { path: 'settlements', element: <Settlements /> },
   { path: 'transfers', element: <Transfers /> },
@@ -76,6 +86,12 @@ const pages: RouteObject[] = [
   { path: 'account/level', element: <Level /> },
   { path: 'account/notifications', element: <Notifications /> },
   { path: 'account/invite', element: <Invite /> },
+  { path: 'applyment/channels', element: <ApplyChannels /> },
+  { path: 'applyment/new', element: <ApplyEdit /> },
+  { path: 'applyment/records', element: <ApplyRecords /> },
+  { path: 'applyment/records/:id', element: <ApplyRecordDetail /> },
+  { path: 'applyment/records/:id/edit', element: <ApplyEdit /> },
+  { path: 'applyment/risks', element: <ApplyRisks /> },
 ];
 
 export function routes(guard: ReactElement): RouteObject[] {

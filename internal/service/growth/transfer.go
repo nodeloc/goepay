@@ -324,18 +324,22 @@ func (s *Service) transferTx(ctx context.Context, tx pgx.Tx, in *TransferInput, 
 		}
 		return nil, err
 	}
-	changes := []ledger.ChangeInput{
-		{MerchantID: in.FromID, Direction: model.DirExpense, Amount: in.Amount, BizType: model.BalInnerTransferOut,
-			TradeNo: no, Remark: "转账给商户 " + idStr(in.ToID)},
-		{MerchantID: in.FromID, Direction: model.DirExpense, Amount: fee, BizType: model.BalInnerTransferFee,
-			TradeNo: no, Remark: "站内转账手续费"},
-		{MerchantID: in.ToID, Direction: model.DirIncome, Amount: in.Amount, BizType: model.BalInnerTransferIn,
-			TradeNo: no, Remark: "来自商户 " + idStr(in.FromID) + " 的转账"},
-	}
-	for _, c := range changes {
-		if _, err := s.d.Ledger.Change(ctx, tx, c); err != nil {
-			return nil, err
-		}
+	// 一张凭证：借 转出方可用余额 金额+手续费 / 贷 转入方可用余额 金额 / 贷 代付与转账手续费收入 手续费
+	// （双方商户行已在上面按 ID 顺序锁定）
+	if _, err := s.d.Ledger.ChangeMany(ctx, tx, ledger.ChangeSet{
+		BizType: model.BalInnerTransferOut, BizNo: no, MerchantID: in.FromID,
+		Memo: "站内转账：商户 " + idStr(in.FromID) + " → 商户 " + idStr(in.ToID),
+		Changes: []ledger.ChangeInput{
+			{MerchantID: in.FromID, Direction: model.DirExpense, Amount: in.Amount, BizType: model.BalInnerTransferOut,
+				TradeNo: no, Remark: "转账给商户 " + idStr(in.ToID)},
+			{MerchantID: in.FromID, Direction: model.DirExpense, Amount: fee, BizType: model.BalInnerTransferFee,
+				TradeNo: no, Remark: "站内转账手续费"},
+			{MerchantID: in.ToID, Direction: model.DirIncome, Amount: in.Amount, BizType: model.BalInnerTransferIn,
+				TradeNo: no, Remark: "来自商户 " + idStr(in.FromID) + " 的转账"},
+		},
+		Lines: []ledger.Line{ledger.Cr(model.AcctIncTransferFee, fee)},
+	}); err != nil {
+		return nil, err
 	}
 	return t, nil
 }

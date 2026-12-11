@@ -192,15 +192,15 @@ func (im *importer) stepOrders(ctx context.Context) error {
 			INSERT INTO orders (trade_no, out_trade_no, api_trade_no, merchant_id, biz_type, pay_type_id, channel_id, name,
 				amount, pay_amount, merchant_amount, profit, refunded, rate_bp, channel_mode, status,
 				notify_url, return_url, param, sign_version, client_ip, device, domain, buyer, ext,
-				created_at, expire_at, paid_at, closed_at, trade_date)
+				created_at, expire_at, paid_at, closed_at, trade_date, province)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
 				$9, $10, $11, $12, $13, $14, $15, $16,
 				$17, $18, $19, $20, $21, '', $22, $23, $24::jsonb,
-				$25, $26, $27, $28, $29)`,
+				$25, $26, $27, $28, $29, $30)`,
 			o.TradeNo, o.OutTradeNo, o.APITradeNo, o.MerchantID, o.BizType, o.PayTypeID, o.ChannelID, o.Name,
 			int64(o.Amount), int64(o.PayAmount), int64(o.MerchantAmount), int64(o.Profit), int64(o.Refunded), int32(o.RateBP), o.ChannelMode, o.Status,
 			o.NotifyURL, o.ReturnURL, o.Param, o.SignVersion, o.ClientIP, o.Domain, o.Buyer, string(o.Ext),
-			o.CreatedAt, o.ExpireAt, o.PaidAt, o.ClosedAt, o.TradeDate)
+			o.CreatedAt, o.ExpireAt, o.PaidAt, o.ClosedAt, o.TradeDate, o.Province)
 		if err != nil {
 			return err
 		}

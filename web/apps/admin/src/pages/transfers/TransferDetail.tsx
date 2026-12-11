@@ -4,6 +4,7 @@ import { useParams } from 'react-router';
 import { Masked, MerchantLink, BalanceBiz } from '../../components/Bits';
 import { formDialog } from '../../components/FormDialog';
 import { Async, Columns, DetailHead } from '../../components/Layout';
+import { LedgerLink } from '../ledger/LedgerLink';
 import { enumLabel } from '../../lib/options';
 import { P } from '../../lib/perms';
 import { useDict, useGet, useInvalidate, useSetData } from '../../lib/query';
@@ -148,20 +149,23 @@ function View({ d, path }: { d: Detail; path: string }) {
         }
         sub={T.sub(platform ? T.platform : `商户 ${payerId} ${payerName ?? ''}`.trim(), formatTime(t.created_at))}
         actions={
-          d.actions.sync || d.actions.fail ? (
-            <Can perm={P.transferOperate}>
-              {d.actions.sync && (
-                <Button icon="refresh" loading={syncing} onClick={() => void sync()}>
-                  {T.sync}
-                </Button>
-              )}
-              {d.actions.fail && (
-                <Button variant="danger" icon="x-circle" onClick={() => void fail()}>
-                  {T.fail}
-                </Button>
-              )}
-            </Can>
-          ) : undefined
+          <>
+            <LedgerLink bizNo={t.biz_no} />
+            {(d.actions.sync || d.actions.fail) && (
+              <Can perm={P.transferOperate}>
+                {d.actions.sync && (
+                  <Button icon="refresh" loading={syncing} onClick={() => void sync()}>
+                    {T.sync}
+                  </Button>
+                )}
+                {d.actions.fail && (
+                  <Button variant="danger" icon="x-circle" onClick={() => void fail()}>
+                    {T.fail}
+                  </Button>
+                )}
+              </Can>
+            )}
+          </>
         }
       />
       {t.status === 0 && <Alert tone="info">{T.pending}</Alert>}

@@ -45,15 +45,15 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 	if !verifySign(data, c.key) {
 		return fail("签名校验失败")
 	}
-	if data["mch_id"] != c.mchID {
+	if data["mch_id"] != c.mchID || (c.sp() && data["sub_mch_id"] != c.subMchID) {
 		return fail("商户号与通道配置不一致")
 	}
 	if data["appid"] == "" || data["out_trade_no"] == "" {
 		return fail("缺少必要参数")
 	}
-	if !knownAppID(c, req.Channel, data["appid"]) {
+	if appID := chutil.FirstNonEmpty(data["sub_appid"], data["appid"]); !knownAppID(c, req.Channel, appID) {
 		p.deps.Logger.Info("wxpay: 通知的 appid 不是通道配置或绑定的 appid，按商户自带 appid 处理",
-			"trade_no", data["out_trade_no"], "appid", data["appid"])
+			"trade_no", data["out_trade_no"], "appid", appID)
 	}
 	res := &channel.NotifyResult{TradeNo: data["out_trade_no"], Ack: xmlAck(true, "OK")}
 	if data["result_code"] != "SUCCESS" {
@@ -72,7 +72,7 @@ func (p *Plugin) Notify(ctx context.Context, req *channel.NotifyRequest) (*chann
 }
 
 func knownAppID(c *config, ch *channel.Channel, appID string) bool {
-	if appID == c.appID {
+	if appID == c.appID || (c.subAppID != "" && appID == c.subAppID) {
 		return true
 	}
 	if ch.WxMP != nil && ch.WxMP.AppID == appID {

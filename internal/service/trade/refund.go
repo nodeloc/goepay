@@ -196,6 +196,7 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 			if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 				MerchantID: lo.MerchantID, Direction: model.DirExpense, Amount: deduct,
 				BizType: model.BalRefund, TradeNo: lo.TradeNo, Remark: "订单退款 " + refundNo, AllowNegative: allowNegative,
+				BizNo: refundNo, Lines: refundLines(lo, amount, deduct),
 			}); err != nil {
 				if errors.Is(err, model.ErrInsufficientBalance) {
 					return model.ErrInsufficientBalance.WithMsg("商户余额不足，请先充值")
@@ -382,7 +383,7 @@ func (s *Service) refundSucceed(ctx context.Context, refundNo, apiRefundNo strin
 		if err != nil || !hit {
 			return err
 		}
-		if err := store.StatsAddRefund(ctx, tx, model.DateOf(now), o.MerchantID, o.ChannelID, o.PayTypeID, rf.Amount); err != nil {
+		if err := store.StatsAddRefundOrder(ctx, tx, model.DateOf(now), o, rf.Amount); err != nil {
 			return err
 		}
 		if err := s.runRefundTx(ctx, tx, o, rf); err != nil {
@@ -411,6 +412,7 @@ func (s *Service) refundSucceed(ctx context.Context, refundNo, apiRefundNo strin
 			if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 				MerchantID: o.MerchantID, Direction: model.DirIncome, Amount: charged,
 				BizType: model.BalRefundFeeReturn, TradeNo: o.TradeNo, Remark: "订单全额退款，退回服务费",
+				Lines: []ledger.Line{ledger.Dr(model.AcctIncOrderFee, charged)},
 			}); err != nil {
 				return err
 			}
@@ -450,9 +452,21 @@ func (s *Service) refundFailed(ctx context.Context, refundNo, reason string) (*m
 		if !ok {
 			return errors.New("trade: 回滚订单已退款金额失败（refunded 小于退款金额）")
 		}
-		_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
-			MerchantID: rf.MerchantID, Direction: model.DirIncome, Amount: rf.DeductAmount,
-			BizType: model.BalRefundFeeReturn, TradeNo: o.TradeNo, Remark: "退款失败退回 " + refundNo,
+		// 补偿分录与生成退款单时相反（冻结款按退款前后的差额计算，见 refund_ledger.go）；冲销对象为原退款凭证
+		var reversal int64
+		if orig, err := store.JournalEntryFirstByBiz(ctx, tx, model.BalRefund, refundNo); err == nil {
+			reversal = orig.ID
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		remark := "退款失败退回 " + refundNo
+		_, err = s.d.Ledger.ChangeMany(ctx, tx, ledger.ChangeSet{
+			BizType: model.BalRefundFeeReturn, BizNo: refundNo, MerchantID: rf.MerchantID, Memo: remark, ReversalOf: reversal,
+			Changes: []ledger.ChangeInput{{
+				MerchantID: rf.MerchantID, Direction: model.DirIncome, Amount: rf.DeductAmount,
+				BizType: model.BalRefundFeeReturn, TradeNo: o.TradeNo, Remark: remark,
+			}},
+			Lines: refundFailLines(o, rf),
 		})
 		return err
 	})

@@ -11,6 +11,7 @@
  *   邮箱验证码固定 246810；绑定二次验证时的动态码同样是 123456
  *   需要「二次验证登录密码」的操作（退款、查看密钥、代付…）输入当前登录密码即可
  */
+import { applymentRoutes } from './applyment.ts';
 import { createSessions, fail, newToken, ok, paginate, str, type MockHandler, type MockRequest, type MockResponse, type MockRoutes, type MockSession } from './plugin.ts';
 
 // ---------- 常量 ----------
@@ -888,6 +889,58 @@ const ANNOUNCEMENTS = [
   { id: 1, content: '商户中心已支持二次验证，建议在「安全设置」中开启。', color: '', created_at: iso(now0 - 15 * DAY) },
 ];
 
+/** 统计页的日期区间（YYYY-MM-DD，北京时间），返回 [from, to) 毫秒与日期文本。 */
+function statRange(q: URLSearchParams) {
+  const today = Date.parse(`${dayOf(Date.now())}T00:00:00+08:00`);
+  const parse = (k: string) => {
+    const v = q.get(k);
+    if (!v) return null;
+    const t = Date.parse(`${v}T00:00:00+08:00`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(t)) reject(400, `日期参数 ${k} 应为 YYYY-MM-DD`);
+    return t;
+  };
+  const to = parse('to') ?? today;
+  const from = parse('from') ?? to - 29 * DAY;
+  if (to < from) reject(400, '结束日期不能早于开始日期');
+  if ((to - from) / DAY + 1 > 366) reject(400, '统计范围不能超过 366 天');
+  return { from, to: to + DAY, fromText: dayOf(from), toText: dayOf(to) };
+}
+
+const withNet = (s: DayStat) => ({ ...s, net_amount: yuan(c(s.paid_amount) - c(s.refund_amount)) });
+
+function statsDaily(m: Account, q: URLSearchParams) {
+  const st = storeOf(m);
+  const r = statRange(q);
+  const items = [];
+  for (let d = r.from; d < r.to; d += DAY) items.push({ day: dayOf(d), ...withNet(statOf(st, d, d + DAY)) });
+  return { from: r.fromText, to: r.toText, total: withNet(statOf(st, r.from, r.to)), items };
+}
+
+/** mock 订单没有记录省份：按订单号散列到几个虚构的省份，仅用于页面展示。 */
+const MOCK_PROVINCES: [number, string][] = [
+  [44, '广东'],
+  [33, '浙江'],
+  [31, '上海'],
+  [11, '北京'],
+  [51, '四川'],
+  [0, '未知'],
+];
+
+function statsRegion(m: Account, q: URLSearchParams) {
+  const st = storeOf(m);
+  const r = statRange(q);
+  const total = statOf(st, r.from, r.to);
+  const provinceOf = (tradeNo: string) => MOCK_PROVINCES[[...tradeNo].reduce((s, ch) => s + ch.charCodeAt(0), 0) % MOCK_PROVINCES.length];
+  const items = MOCK_PROVINCES.map(([code, name]) => {
+    const sub: Store = { ...st, orders: st.orders.filter((o) => provinceOf(o.trade_no)[0] === code), refunds: st.refunds.filter((x) => provinceOf(x.trade_no)[0] === code) };
+    const s = statOf(sub, r.from, r.to);
+    return { province: code, name, share: percent(c(s.paid_amount), c(total.paid_amount)), ...withNet(s) };
+  })
+    .filter((x) => x.order_count > 0 || x.refund_count > 0)
+    .sort((a, b) => c(b.paid_amount) - c(a.paid_amount) || a.province - b.province);
+  return { from: r.fromText, to: r.toText, total: withNet(total), items };
+}
+
 function overview(m: Account, days: number) {
   const st = storeOf(m);
   const now = Date.now();
@@ -1222,6 +1275,9 @@ export const merchantMock: MockRoutes = {
   }),
   'GET /announcements': authed(() => ok({ items: ANNOUNCEMENTS })),
   'GET /dict': authed(() => ok(DICT)),
+  // 交易统计（每日 / 地区），区间默认最近 30 天
+  'GET /stats/daily': authed((req, m) => ok(statsDaily(m, req.query))),
+  'GET /stats/region': authed((req, m) => ok(statsRegion(m, req.query))),
 
   // —— 4. 订单 ——
   'GET /orders': authed((req, m) => {
@@ -1777,4 +1833,6 @@ export const merchantMock: MockRoutes = {
       ],
     }),
   ),
+  // 商户进件（mock/applyment.ts）
+  ...applymentRoutes('merchant', (h) => authed((req, m) => h(req, m.id))),
 };

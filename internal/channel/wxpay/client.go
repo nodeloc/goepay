@@ -30,6 +30,10 @@ type config struct {
 	certPEM string
 	keyPEM  string
 	apiBase string
+
+	// 服务商模式（填写了子商户号时启用）：appID / mchID / key 是服务商的。
+	subMchID string
+	subAppID string
 }
 
 func loadConfig(ch *channel.Channel) (*config, error) {
@@ -50,6 +54,15 @@ func loadConfig(ch *channel.Channel) (*config, error) {
 		return nil, channel.NewError("", "商户号不能为空")
 	case c.key == "":
 		return nil, channel.NewError("", "商户API密钥不能为空")
+	}
+	c.subMchID, c.subAppID = chutil.Cfg(ch, "sub_mch_id"), chutil.Cfg(ch, "sub_appid")
+	switch {
+	case c.subMchID == "" && c.subAppID != "":
+		return nil, channel.NewError("", "填写了子商户AppID时必须填写子商户号")
+	case c.subMchID != "" && !digits(c.subMchID, 32):
+		return nil, channel.NewError("", "子商户号应为不超过 32 位的数字")
+	case c.subMchID != "" && c.subMchID == c.mchID:
+		return nil, channel.NewError("", "子商户号不能与服务商商户号相同")
 	}
 	base, err := chutil.BaseURL(chutil.Cfg(ch, "api_base"), defaultAPIBase)
 	if err != nil {
@@ -203,7 +216,71 @@ func (p *Plugin) call(ctx context.Context, c *config, path string, params map[st
 	return data, nil
 }
 
-// base 返回大多数接口共用的身份参数。
+// base 返回通道自身的身份参数（不含子商户，企业付款等服务商自己的接口使用）。
 func (c *config) base(appID string) map[string]string {
 	return map[string]string{"appid": chutil.FirstNonEmpty(appID, c.appID), "mch_id": c.mchID}
+}
+
+// sp 表示服务商模式。
+func (c *config) sp() bool { return c.subMchID != "" }
+
+// trade 返回交易类接口（下单、查单、关单、付款码、退款、分账）的身份参数。appID 是买家 openid / APP 所属的 AppID，
+// 为空表示通道 AppID。服务商模式下 appid / mch_id 是服务商的，另带 sub_mch_id；appID 不是服务商 AppID 时作为 sub_appid。
+func (c *config) trade(appID string) map[string]string {
+	if !c.sp() {
+		return c.base(appID)
+	}
+	m := map[string]string{"appid": c.appID, "mch_id": c.mchID, "sub_mch_id": c.subMchID}
+	if appID == "" || appID == c.appID {
+		appID = c.subAppID
+	}
+	if appID != "" {
+		m["sub_appid"] = appID
+	}
+	return m
+}
+
+// payeeMchID 返回收款方的商户号：服务商模式为子商户号。
+func (c *config) payeeMchID() string {
+	if c.sp() {
+		return c.subMchID
+	}
+	return c.mchID
+}
+
+// defaultAppID 是没有其它线索时 JSAPI / APP 使用的 AppID：服务商模式下优先子商户AppID。
+func (c *config) defaultAppID() string {
+	if c.sp() && c.subAppID != "" {
+		return c.subAppID
+	}
+	return c.appID
+}
+
+// openIDKey 返回 JSAPI 下单时 openid 的参数名：服务商模式下 openid 不属于服务商 AppID 时为 sub_openid。
+func (c *config) openIDKey(appID string) string {
+	if c.sp() && appID != "" && appID != c.appID {
+		return "sub_openid"
+	}
+	return "openid"
+}
+
+// partnerID 返回 APP 调起参数的 partnerid：服务商模式下与 appid 配套（子商户 AppID 配子商户号）。
+func (c *config) partnerID(appID string) string {
+	if c.sp() && appID != c.appID {
+		return c.subMchID
+	}
+	return c.mchID
+}
+
+// digits 判断 s 是否为 1~max 位数字。
+func digits(s string, max int) bool {
+	if s == "" || len(s) > max {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

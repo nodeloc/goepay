@@ -289,6 +289,9 @@ func Mount(r chi.Router, a *app.App) {
 		h.mountSubChannels(r) // 子通道（ext_subchannel.go）
 		h.mountProfitShare(r) // 分账（ext_profitshare.go）
 		h.mountExports(r)     // 商户导出、退款导出（ext_export.go）
+		h.mountLedger(r)      // 财务 / 总账：科目余额表、记账凭证、对账（ext_ledger.go）
+		h.mountStatsExt(r)    // 统计补充：地区、支付用户、代付、投诉（ext_stats.go）
+		h.mountApplyments(r)  // 商户进件：进件渠道、进件申请、商户管控记录（ext_applyment.go）
 	})
 }
 

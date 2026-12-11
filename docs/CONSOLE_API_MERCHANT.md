@@ -113,7 +113,7 @@
 | `POST /auth/login` | 每 IP 30 次 / 分钟（另有失败锁定，见 2.2） |
 | `POST /auth/send-code` | 每 IP 10 次 / 10 分钟；同一邮箱同一场景 60 秒 1 次；同一邮箱 5 次 / 小时；同一 IP 20 次 / 小时 |
 | `POST /auth/register`、`POST /auth/reset-password` | 每 IP 各 10 次 / 小时 |
-| `GET /orders/export` | 6 次 / 分钟 |
+| `GET /orders/export`、`GET /stats/daily/export` | 合计 6 次 / 分钟 |
 | `POST /orders/{trade_no}/refund` | 20 次 / 分钟 |
 | `POST /orders/{trade_no}/renotify` | 30 次 / 分钟 |
 | `POST /settle/apply` | 6 次 / 分钟 |
@@ -1043,7 +1043,7 @@
 
 ## 12. 路由一览
 
-核心接口共 59 个，扩展功能的接口列在表末（商户增值 21 个，见第 13 节；账户与触达 20 个，见第 14 节；分账与子通道 15 个，见第 15 节）。「登录」列为「是」的接口未登录返回 401；「密码」列为「是」的接口需要二次验证登录密码。
+核心接口共 59 个，扩展功能的接口列在表末（商户增值 21 个，见第 13 节；账户与触达 20 个，见第 14 节；分账与子通道 15 个，见第 15 节；交易统计 3 个，见第 16 节；商户进件 17 个，见第 17 节）。「登录」列为「是」的接口未登录返回 401；「密码」列为「是」的接口需要二次验证登录密码。
 
 | 方法 | 路径 | 登录 | 密码 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -1162,6 +1162,26 @@
 | POST | `/profit-share/receivers` | 是 | 是 | 添加分账接收方 |
 | PUT | `/profit-share/receivers/{id}` | 是 | 是 | 修改分账接收方 |
 | DELETE | `/profit-share/receivers/{id}` | 是 | | 删除分账接收方 |
+| GET | `/stats/daily` | 是 | | 每日交易统计（见第 16 节） |
+| GET | `/stats/daily/export` | 是 | | 每日交易统计导出 CSV |
+| GET | `/stats/region` | 是 | | 地区数据统计 |
+| GET | `/applyments/channels` | 是 | | 可申请的进件渠道（扩展：商户进件，见第 17 节） |
+| GET | `/applyments/form` | 是 | | 进件表单 |
+| GET | `/applyments/banks` | 是 | | 开户银行 |
+| GET | `/applyments/branches` | 是 | | 开户支行 |
+| GET | `/applyments/regions` | 是 | | 省市 |
+| POST | `/applyments/upload` | 是 | | 上传进件材料（multipart） |
+| GET | `/applyments/files/{id}` | 是 | | 读取进件材料 |
+| GET | `/applyments` | 是 | | 我的进件 |
+| GET | `/applyments/{id}` | 是 | | 进件详情 |
+| POST | `/applyments` | 是 | | 新建进件（可同时提交） |
+| PUT | `/applyments/{id}` | 是 | | 修改草稿 / 被驳回的进件 |
+| POST | `/applyments/{id}/submit` | 是 | | 提交上游（首次提交扣进件费） |
+| POST | `/applyments/{id}/query` | 是 | | 查询进度 |
+| POST | `/applyments/{id}/op` | 是 | | 执行插件操作 |
+| POST | `/applyments/{id}/pay-status` | 是 | | 开关支付 |
+| DELETE | `/applyments/{id}` | 是 | | 删除草稿 / 已取消的进件 |
+| GET | `/mch-risks` | 是 | | 商户管控记录 |
 
 ## 13. 商户增值（扩展）
 
@@ -1788,6 +1808,8 @@ Telegram 额外返回不敏感的 `chat_id`。
 ```
 
 - `config`：非密钥参数的值，**密钥参数恒为空串**；`config_masked`：已设置的密钥参数的掩码；`config_set`：各项是否已填写。
+- 可填写的参数项（`inputs`）由通道插件决定，显示条件依赖平台通道参数的项已在服务端求值：例如服务商模式的微信通道只提供
+  子商户号 `sub_mchid` / 子商户 AppID `sub_appid`，支付宝第三方应用通道提供商户授权令牌 `app_auth_token`。
   参数无法读取时带 `config_error` 文案，重新填写保存即可。
 - `editable`：当前能否自助修改（系统开放自助、且所属通道允许自助）。为 `false` 时前端只读展示，可停用。
 - `review_note`：被驳回时的原因。
@@ -1947,3 +1969,111 @@ Telegram 额外返回不敏感的 `chat_id`。
 审计动作：`merchant.subchannel.create`、`merchant.subchannel.update`、`merchant.subchannel.status`、`merchant.subchannel.delete`、
 `merchant.profitshare.receiver.create`、`merchant.profitshare.receiver.update`、`merchant.profitshare.receiver.delete`
 （只记录变化的密钥字段名或账号掩码，不记录密钥与完整账号）。
+
+## 16. 交易统计
+
+商户中心「交易管理 → 每日交易统计 / 地区数据统计」。数据只来自聚合表（`stats_daily`、`stats_region_daily`），
+范围固定为当前登录商户（不接受 `merchant_id` 参数）；不输出平台利润。
+
+公共参数：`from`、`to`（`YYYY-MM-DD`，北京时间业务日）。`to` 默认今天，`from` 默认 `to` 往前 29 天（共 30 天）；
+`to` 早于 `from` 或跨度超过 366 天返回 400。
+
+统计指标（下文称 **Metrics**）：
+
+```json
+{"order_count": 12, "paid_count": 9, "success_rate": "75.00", "paid_amount": "880.00", "merchant_amount": "871.20",
+ "refund_count": 1, "refund_amount": "10.00", "net_amount": "870.00"}
+```
+
+`order_count` 是创建的订单数（由定时汇总补齐，当天的数值可能偏小）；`paid_*` 按支付时间、`refund_*` 按退款时间计入当天；
+`success_rate` = 成功笔数 / 下单数；`net_amount` = 成交金额 − 退款金额。
+
+### 16.1 `GET /stats/daily`
+
+```json
+{"from": "2026-01-01", "to": "2026-01-30", "total": {"…Metrics": ""},
+ "items": [{"day": "2026-01-01", "…Metrics": ""}]}
+```
+
+`items` 按日期升序，区间内没有交易的日期补零。
+
+### 16.2 `GET /stats/daily/export`
+
+参数同上，导出 CSV（UTF-8 BOM），列为日期、下单数、成功笔数、成功率、成交金额、商户实收、退款笔数、退款金额、净成交额，
+末行为合计。与订单导出合计每分钟 6 次；写审计 `merchant.stats.export`。
+
+### 16.3 `GET /stats/region`
+
+按买家下单 IP 的归属省份汇总：
+
+```json
+{"from": "2026-01-01", "to": "2026-01-30", "total": {"…Metrics": ""},
+ "items": [{"province": 44, "name": "广东", "share": "35.20", "…Metrics": ""},
+           {"province": 0, "name": "未知", "share": "2.10", "…Metrics": ""}]}
+```
+
+- `province` 是 GB/T 2260 两位代码（11 北京 … 71 台湾、81 香港、82 澳门），`0` 表示未知（内网 / 境外 IP、平台未配置 IP 库、
+  升级前的历史订单）；`name` 是省份简称。
+- `items` 按成交额降序，只列出有数据的省份；`share` 是成交额占合计的百分比。
+
+## 17. 商户进件
+
+商户在平台开放的「进件渠道」下填写资料、上传材料并提交给上游（微信支付特约商户进件、支付宝第三方应用授权等），
+审核通过并签约 / 授权后，平台自动为商户创建子通道（见 15.1），之后即可用自己的子商户号收款。
+所有接口只能访问当前商户自己的数据，越权与不存在一样返回 404；写接口需要 CSRF 令牌。
+
+### 17.1 状态
+
+| status | status_text | 说明 |
+| --- | --- | --- |
+| 0 | 草稿 | 尚未提交；可修改、删除 |
+| 1 | 审核中 | 已提交上游 |
+| 2 | 待账户验证 | 需要按 `ext.account_validation` 汇款验证，或打开 `ext.legal_validation_url` 完成法人验证 |
+| 3 | 待签约 | 打开 `sign_url` 签约 / 授权 |
+| 4 | 已完成 | 已创建子通道（`sub_channel_id`），`pay_enabled` 为其启用状态 |
+| 5 | 已驳回 | `reason` 与 `ext.audit_detail` 为驳回明细；修改后可重新提交 |
+| 6 | 已取消 | 可删除 |
+| 7 | 已冻结 | 平台冻结或授权失效，子通道已停用 |
+
+`submitting = true` 表示已发给上游但结果还未确认（网络超时等）：此时**不能**修改或再次提交，系统会按申请单号自动查询收敛
+（定时任务 `applyment_refresh`，约 10 分钟一次），商户也可以点「查询进度」。
+
+进件费（渠道的 `price`）在**首次**提交时从余额扣除（余额不足返回 422 / 1001，申请保持草稿）；上游明确不受理时退回；
+驳回后重新提交不再收费。资金明细里的业务类型为 `apply_fee`（进件费）/ `apply_fee_return`（进件费退回）。
+
+### 17.2 表单与材料
+
+- `GET /applyments/channels`：`{items: [{id, name, description, price, plugin, plugin_title, mch_types: [{value, label}]}]}`。
+- `GET /applyments/form?apply_channel_id=&mch_type=&id=`：`{apply_channel, mch_types, mch_type, form, info, price, paid}`。
+  `form.steps[].fields[]` 是插件给出的动态表单（字段类型：text / textarea / number / date / select / radio / checkbox /
+  image / images / file / bank / branch / region / idcard_valid_period / title / tips；`show_if` 控制显隐，隐藏字段不校验、不保存）。
+  带 `id` 时为编辑，`info` 为已填写的值，**敏感字段（证件号、银行卡号、手机号等）只返回掩码**，原样提交掩码表示不修改。
+- `GET /applyments/banks?apply_channel_id=&account_type=&keyword=&page=`、
+  `GET /applyments/branches?apply_channel_id=&bank=&city=&keyword=&page=`：`{items: [{value, label, extra?}], more}`；
+  `GET /applyments/regions?apply_channel_id=&parent=`：`{items: [{value, label}]}`（GB/T 2260 省市代码）。
+- `POST /applyments/upload`（multipart/form-data：`file`、`apply_channel_id`、`kind` = image / file）：≤ 5MB，
+  只接受 jpg / png / bmp（`kind=file` 另可 pdf），类型按文件内容判断；同一文件重复上传返回同一个 ID。返回 `{id, name, mime, size}`。
+  每分钟 60 次。材料加密存储。
+- `GET /applyments/files/{id}`：读取自己上传的材料（图片 inline，pdf 为附件），`Cache-Control: private, no-store`。
+
+### 17.3 申请
+
+- `GET /applyments?status=&apply_channel_id=&keyword=&page=&page_size=`：分页，另带 `status_counts`（长度 8，按状态计数，不受 `status` 过滤影响）。
+- `GET /applyments/{id}`：`{applyment, form, info, operations: [{key, label, type: link|action, url?, confirm?}], form_error?}`。
+- `POST /applyments` `{apply_channel_id, mch_type, info, submit}`；`PUT /applyments/{id}` `{mch_type?, info, submit}`：
+  保存时只校验已填写项的格式；`submit = true` 时保存后立即提交（提交时校验必填项）。**保存成功但提交失败**时返回失败信封，
+  `data` 为 `{id, field?}`：`id` 是已保存的申请，`field` 是出错的表单字段。引用的材料必须是自己在同一渠道下上传的。
+- `POST /applyments/{id}/submit`：草稿或已驳回时可提交，失败同上。
+- `POST /applyments/{id}/query`：向上游查询进度。
+- `POST /applyments/{id}/op` `{op}`：执行 `operations` 中 `type = action` 的操作，返回 `{msg, applyment, form, info, operations}`。
+- `POST /applyments/{id}/pay-status` `{enabled}`：已完成且已关联子通道时开关支付（平台锁定的不能自行打开）。
+- `DELETE /applyments/{id}`：仅草稿或已取消。
+
+`applyment` 的字段：`id, apply_no, apply_channel_id, apply_channel_name, plugin, merchant_id, mch_type, mch_type_text, mch_name,
+third_id, sub_mchid, status, status_text, submitting, paid, fee, price, reason, sign_url, sub_channel_id, pay_enabled, ext,
+refresh_at, created_at, updated_at`。写接口合计每分钟 60 次，写审计 `merchant.applyment.*`（只记录动作与 ID）。
+
+### 17.4 `GET /mch-risks?status=&keyword=&page=&page_size=`
+
+上游推送的商户管控 / 违规处置记录（按子商户号匹配到本商户的）：`{id, sub_mchid, mch_name, third_id, risk_type, risk_desc,
+punish_type, punish_desc, punish_at, recover_way, recover_url, status, status_text, created_at, updated_at}`，`status` 0 处理中 / 1 已解除。

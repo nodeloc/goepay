@@ -16,7 +16,7 @@ func (p *Plugin) Query(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	if err != nil {
 		return nil, err
 	}
-	params := c.base("")
+	params := c.trade("")
 	params["out_trade_no"] = o.TradeNo
 	data, err := p.call(ctx, c, "/pay/orderquery", params, callOpt{})
 	if err != nil {
@@ -28,6 +28,9 @@ func (p *Plugin) Query(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	}
 	if data["trade_state"] != "SUCCESS" {
 		return nil, nil
+	}
+	if c.sp() && data["sub_mch_id"] != c.subMchID {
+		return nil, errors.New("wxpay: 查单结果与请求的子商户不一致")
 	}
 	return paidFrom(data)
 }
@@ -41,7 +44,7 @@ func (p *Plugin) Close(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	if err != nil {
 		return err
 	}
-	params := c.base("")
+	params := c.trade("")
 	params["out_trade_no"] = o.TradeNo
 	_, err = p.call(ctx, c, "/pay/closeorder", params, callOpt{})
 	if err != nil {

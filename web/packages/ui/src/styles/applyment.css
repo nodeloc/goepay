@@ -1,0 +1,56 @@
+/* 进件动态表单与只读展示（前缀 gp-af-）。只引用 tokens.css 的变量。 */
+.gp-af { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.gp-af-body { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.gp-af-step-title { margin: 0; font-size: 15px; font-weight: 600; }
+.gp-af-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--space-4) var(--space-5); align-items: start; }
+.gp-af-grid > .gp-af-span, .gp-af-grid > .gp-af-title { grid-column: 1 / -1; }
+.gp-af-title { margin: var(--space-2) 0 0; padding-top: var(--space-3); border-top: 1px solid var(--line); font-size: 14px; font-weight: 600; }
+.gp-af-grid > .gp-af-title:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.gp-af-muted { font-size: 12px; color: var(--ink-muted); }
+.gp-af-error { color: var(--danger-text); }
+.gp-af-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.gp-af-actions-gap { flex: 1; }
+
+/* 步骤条 */
+.gp-af-stepbar { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); }
+.gp-af-stepbar-item > button { display: flex; align-items: center; gap: var(--space-2); border: 0; background: none; padding: 0; font: inherit; font-size: 13px; color: var(--ink-muted); cursor: pointer; }
+.gp-af-stepbar-item > button:disabled { cursor: default; }
+.gp-af-stepbar-dot { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; border: 1px solid var(--line-control); background: var(--bg-card); font-variant-numeric: tabular-nums; }
+.gp-af-stepbar-item.is-current > button { color: var(--ink); font-weight: 600; }
+.gp-af-stepbar-item.is-current .gp-af-stepbar-dot { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.gp-af-stepbar-item.is-done > button { color: var(--ink); }
+.gp-af-stepbar-item.is-done .gp-af-stepbar-dot { border-color: var(--primary); color: var(--primary-text); }
+
+/* 多选 / 地区 / 有效期 */
+.gp-af-checks { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); min-height: var(--control-h, 32px); align-items: center; }
+.gp-af-region { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: var(--space-2); }
+.gp-af-period { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.gp-af-period .gp-af-date { width: 170px; max-width: 100%; }
+
+/* 上传 */
+.gp-af-upload { display: flex; flex-direction: column; gap: 6px; }
+.gp-af-files { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.gp-af-thumb { position: relative; width: 96px; height: 96px; border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--bg-hover); flex: none; display: block; }
+.gp-af-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gp-af-thumb--sm { width: 72px; height: 72px; }
+.gp-af-thumb-del { position: absolute; top: 2px; right: 2px; background: var(--bg-raised); }
+.gp-af-file { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 13px; max-width: 100%; }
+.gp-af-file > a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-af-add { width: 96px; height: 96px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 1px dashed var(--line-control); border-radius: var(--radius-md); background: var(--bg-card); color: var(--ink-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.gp-af-add:hover:not(:disabled) { border-color: var(--primary); color: var(--primary-text); }
+.gp-af-add:disabled { cursor: progress; }
+.gp-af-add--file { width: auto; height: 32px; flex-direction: row; padding: 0 12px; }
+
+/* 远程搜索下拉 */
+.gp-af-remote > .pa-menu { padding: 0; max-height: none; }
+.gp-af-remote-search { padding: var(--space-2); border-bottom: 1px solid var(--line); }
+.gp-af-remote-list { max-height: 280px; overflow-y: auto; padding: var(--space-1); display: flex; flex-direction: column; }
+
+/* 只读展示 */
+.gp-af-view { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.gp-af-view-step { display: flex; flex-direction: column; gap: var(--space-3); }
+.gp-af-view-step > h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.gp-af-sign { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; }
+.gp-af-sign-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 240px; }
+.gp-af-sign-url { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; }
+.gp-af-sign-url > a { overflow-wrap: anywhere; }

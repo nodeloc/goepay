@@ -24,7 +24,7 @@ func (p *Plugin) Submit(ctx context.Context, req *channel.PayRequest) (*channel.
 	if req == nil || req.Channel == nil || req.Order == nil {
 		return nil, errors.New("wxpayn: 下单请求不完整")
 	}
-	c, err := loadConfig(req.Channel)
+	c, err := loadTradeConfig(req.Channel)
 	if err != nil {
 		return nil, err
 	}
@@ -128,13 +128,12 @@ type prepay struct {
 	H5URL    string `json:"h5_url"`
 }
 
-// createOrder 调用 /v3/pay/transactions/{kind} 下单。appID 为空时使用通道 appid；extra 用来追加 payer、h5_info 等。
+// createOrder 调用 /v3/pay/transactions/{kind}（服务商模式为 /v3/pay/partner/transactions/{kind}）下单。
+// appID 是买家 openid / APP 所属的 AppID，为空时使用通道 appid；extra 用来追加 payer、h5_info 等。
 func (p *Plugin) createOrder(ctx context.Context, c *config, req *channel.PayRequest, kind, appID string, extra func(body, scene map[string]any)) (*prepay, error) {
 	o := req.Order
 	scene := map[string]any{"payer_client_ip": chutil.FirstNonEmpty(o.ClientIP, "127.0.0.1")}
 	body := map[string]any{
-		"appid":        chutil.FirstNonEmpty(appID, c.appID),
-		"mchid":        c.mchID,
 		"description":  description(o),
 		"out_trade_no": o.TradeNo,
 		"time_expire":  p.expireAt(o),
@@ -142,6 +141,7 @@ func (p *Plugin) createOrder(ctx context.Context, c *config, req *channel.PayReq
 		"amount":       map[string]any{"total": fen(o.Amount), "currency": "CNY"},
 		"scene_info":   scene,
 	}
+	c.orderIdentity(body, appID)
 	if req.ProfitSharing {
 		// 要求微信冻结这笔资金，之后才能调用分账接口。
 		body["settle_info"] = map[string]any{"profit_sharing": true}
@@ -150,7 +150,7 @@ func (p *Plugin) createOrder(ctx context.Context, c *config, req *channel.PayReq
 		extra(body, scene)
 	}
 	var out prepay
-	err := p.call(ctx, c, request{method: http.MethodPost, path: "/v3/pay/transactions/" + kind, body: body}, &out)
+	err := p.call(ctx, c, request{method: http.MethodPost, path: c.txPath(kind), body: body}, &out)
 	if err != nil {
 		return nil, asChannelError("微信支付下单失败：", err)
 	}
@@ -169,8 +169,9 @@ func (p *Plugin) nativePay(ctx context.Context, c *config, req *channel.PayReque
 	return &channel.PayResult{Type: channel.ResultQRCode, QRCode: out.CodeURL}, nil
 }
 
-// jsapiAppID 决定 JSAPI 下单所用的 appid：商户传入的 SubAppID > 通道绑定的公众号/小程序 > 通道 appid。
-// openid 与 appid 必须配套，否则微信会拒绝下单。
+// jsapiAppID 决定 JSAPI 下单所用的 appid：商户传入的 SubAppID > 通道绑定的公众号/小程序 > 通道 appid
+// （服务商模式下配置了子商户AppID 时优先于服务商 AppID）。openid 与 appid 必须配套，否则微信会拒绝下单；
+// 服务商模式下它等于服务商 AppID 时以 sp_openid 下单，否则作为 sub_appid、以 sub_openid 下单。
 func jsapiAppID(c *config, req *channel.PayRequest) string {
 	if req.SubAppID != "" {
 		return req.SubAppID
@@ -183,7 +184,7 @@ func jsapiAppID(c *config, req *channel.PayRequest) string {
 	} else if ch.WxMP != nil && ch.WxMP.AppID != "" {
 		return ch.WxMP.AppID
 	}
-	return c.appID
+	return c.defaultAppID()
 }
 
 // jsapiPay 公众号 / 小程序支付，返回前端调起参数（WeixinJSBridge / wx.requestPayment）。
@@ -194,7 +195,7 @@ func (p *Plugin) jsapiPay(ctx context.Context, c *config, req *channel.PayReques
 	}
 	appID := jsapiAppID(c, req)
 	out, err := p.createOrder(ctx, c, req, "jsapi", appID, func(body, _ map[string]any) {
-		body["payer"] = map[string]any{"openid": req.SubOpenID}
+		body["payer"] = c.payer(appID, req.SubOpenID)
 	})
 	if err != nil {
 		return nil, err
@@ -216,8 +217,9 @@ func (p *Plugin) jsapiPay(ctx context.Context, c *config, req *channel.PayReques
 }
 
 // appPay APP 支付，返回 SDK 调起参数。sign 的签名串为 appid、timestamp、noncestr、prepayid 四行。
+// 服务商模式下 partnerid 与 appid 配套：服务商 AppID 配服务商商户号，子商户 AppID 配子商户号。
 func (p *Plugin) appPay(ctx context.Context, c *config, req *channel.PayRequest) (*channel.PayResult, error) {
-	appID := chutil.FirstNonEmpty(req.SubAppID, c.appID)
+	appID := chutil.FirstNonEmpty(req.SubAppID, c.defaultAppID())
 	out, err := p.createOrder(ctx, c, req, "app", appID, nil)
 	if err != nil {
 		return nil, err
@@ -227,7 +229,7 @@ func (p *Plugin) appPay(ctx context.Context, c *config, req *channel.PayRequest)
 	}
 	params := map[string]string{
 		"appid":     appID,
-		"partnerid": c.mchID,
+		"partnerid": c.partnerID(appID),
 		"prepayid":  out.PrepayID,
 		"package":   "Sign=WXPay",
 		"noncestr":  p.nonce(),
@@ -278,16 +280,23 @@ func (p *Plugin) h5Pay(ctx context.Context, c *config, req *channel.PayRequest) 
 	return &channel.PayResult{Type: channel.ResultJump, URL: h5}, nil
 }
 
-// transaction 是查单接口与支付回调（解密后）共用的交易对象。
+// transaction 是查单接口与支付回调（解密后）共用的交易对象。普通模式用 appid / mchid / payer.openid，
+// 服务商模式用 sp_appid / sp_mchid / sub_appid / sub_mchid / payer.sp_openid / payer.sub_openid。
 type transaction struct {
 	AppID         string `json:"appid"`
 	MchID         string `json:"mchid"`
+	SpAppID       string `json:"sp_appid"`
+	SpMchID       string `json:"sp_mchid"`
+	SubAppID      string `json:"sub_appid"`
+	SubMchID      string `json:"sub_mchid"`
 	OutTradeNo    string `json:"out_trade_no"`
 	TransactionID string `json:"transaction_id"`
 	TradeState    string `json:"trade_state"`
 	SuccessTime   string `json:"success_time"`
 	Payer         struct {
-		OpenID string `json:"openid"`
+		OpenID    string `json:"openid"`
+		SpOpenID  string `json:"sp_openid"`
+		SubOpenID string `json:"sub_openid"`
 	} `json:"payer"`
 	Amount *struct {
 		Total int64 `json:"total"`
@@ -299,7 +308,9 @@ func (t *transaction) paid() (*channel.PaidInfo, error) {
 	if t.TransactionID == "" {
 		return nil, errors.New("wxpayn: 缺少微信订单号")
 	}
-	info := &channel.PaidInfo{APITradeNo: t.TransactionID, Buyer: t.Payer.OpenID}
+	// 服务商模式优先记 sp_openid：同一买家在所有子商户下相同，便于平台级的风控与黑名单。
+	info := &channel.PaidInfo{APITradeNo: t.TransactionID,
+		Buyer: chutil.FirstNonEmpty(t.Payer.OpenID, t.Payer.SpOpenID, t.Payer.SubOpenID)}
 	if t.Amount != nil {
 		amt, err := parseFen(t.Amount.Total)
 		if err != nil {

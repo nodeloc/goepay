@@ -2,6 +2,7 @@ import { Alert, Button, Can, Card, Descriptions, Money, StatusBadge, Table, Tag,
 import { useParams } from 'react-router';
 import { Masked, MerchantLink, BalanceBiz } from '../../components/Bits';
 import { Async, Columns, DetailHead } from '../../components/Layout';
+import { LedgerLink } from '../ledger/LedgerLink';
 import { P } from '../../lib/perms';
 import { useGet, useInvalidate, useSetData } from '../../lib/query';
 import type { BalanceRecord, SettlementDetail as Detail } from '../../lib/types';
@@ -93,25 +94,28 @@ function View({ d, path }: { d: Detail; path: string }) {
         }
         sub={T.sub(`${s.merchant_id} ${s.merchant_name ?? ''}`.trim(), formatTime(s.created_at))}
         actions={
-          anyAction ? (
-            <Can perm={P.settleOperate}>
-              {d.actions.complete && (
-                <Button icon="check" onClick={() => void completeDialog(api, s).then(done(ST.completeOk))}>
-                  {ST.complete}
-                </Button>
-              )}
-              {d.actions.reject && (
-                <Button variant="danger" icon="undo" onClick={() => void rejectDialog(api, s).then(done(ST.rejectOk))}>
-                  {ST.reject}
-                </Button>
-              )}
-              {d.actions.pay && (
-                <Button variant="primary" icon="send" onClick={() => void payDialog(api, s, channels).then(done(ST.payOk))}>
-                  {s.result ? '重新打款' : ST.pay}
-                </Button>
-              )}
-            </Can>
-          ) : undefined
+          <>
+            <LedgerLink bizNo={s.id} />
+            {anyAction && (
+              <Can perm={P.settleOperate}>
+                {d.actions.complete && (
+                  <Button icon="check" onClick={() => void completeDialog(api, s).then(done(ST.completeOk))}>
+                    {ST.complete}
+                  </Button>
+                )}
+                {d.actions.reject && (
+                  <Button variant="danger" icon="undo" onClick={() => void rejectDialog(api, s).then(done(ST.rejectOk))}>
+                    {ST.reject}
+                  </Button>
+                )}
+                {d.actions.pay && (
+                  <Button variant="primary" icon="send" onClick={() => void payDialog(api, s, channels).then(done(ST.payOk))}>
+                    {s.result ? '重新打款' : ST.pay}
+                  </Button>
+                )}
+              </Can>
+            )}
+          </>
         }
       />
       {s.status === 0 && s.result && <Alert tone="warning" title={T.failed}>{s.result}</Alert>}

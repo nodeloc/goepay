@@ -100,3 +100,6 @@ export { maskPhone, maskEmail, maskSecret, maskAccount, maskName, ellipsisMiddle
 
 // 二维码（前端生成）
 export { QRCode, encodeQR, type QRCodeProps, type QRErrorLevel } from './components/QRCode';
+
+// 进件（动态表单与只读展示，两个应用共用）
+export * from './applyment';

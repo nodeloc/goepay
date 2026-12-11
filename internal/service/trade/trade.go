@@ -35,6 +35,7 @@ import (
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/config"
+	"github.com/nodeloc/goepay/internal/geoip"
 	"github.com/nodeloc/goepay/internal/idgen"
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/secret"
@@ -57,6 +58,7 @@ type Deps struct {
 	Ledger *ledger.Service
 	Risk   *risk.Service
 	HTTP   *http.Client // 上游通道请求（固定超时）；商户回调请用 App.NotifyHTTP（防 SSRF）
+	GeoIP  *geoip.DB    // 买家 IP 归属地（下单时写 orders.province）；nil 时省份一律为未知
 }
 
 // Service 是交易服务，可并发使用。

@@ -55,8 +55,9 @@ export function textWidth(s: string): number {
 }
 
 /**
- * 自适应画布宽度：容器足够宽时使用设计稿的 viewBox 宽度（整体等比缩放，与设计稿一致）；
- * 容器较窄时缩小 viewBox，使文字不小于约 85%，保证手机上可读。
+ * 自适应画布宽度：按容器的实际像素宽度绘制（viewBox 宽 = 容器宽），文字恒为 11px、高度恒为设计高度，
+ * 宽屏下只是横向拉开，不会整体放大（否则 2K/4K 屏上刻度文字与图高会被放大数倍）。
+ * 首次测量前用设计稿宽度；极窄容器（< 260px）时缩小绘制以保证可读。
  */
 export function useChartBox(designWidth: number): { ref: (el: HTMLDivElement | null) => void; vw: number; scale: number } {
   const [w, setW] = useState(0);
@@ -72,7 +73,7 @@ export function useChartBox(designWidth: number): { ref: (el: HTMLDivElement | n
     ro.observe(el);
     obs.current = ro;
   }, []);
-  const vw = w > 0 && w < designWidth * 0.85 ? Math.max(260, Math.round(w / 0.85)) : designWidth;
+  const vw = w > 0 ? Math.max(260, w) : designWidth;
   return { ref, vw, scale: w > 0 ? w / vw : 1 };
 }
 

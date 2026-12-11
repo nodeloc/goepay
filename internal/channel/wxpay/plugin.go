@@ -13,6 +13,10 @@
 //	transfer.go     Transfer / TransferQuery / Balance
 //	profitshare.go  分账：接收方、请求分账、查询、回退、完结
 //
+// 服务商模式：通道参数（一般由子通道覆盖）填写了子商户号 sub_mch_id 时启用。appid / mch_id / 密钥 / 证书是服务商的，
+// 下单、查单、关单、付款码、退款、分账都在公共参数里加上 sub_mch_id 与可选的 sub_appid；JSAPI 的 openid 属于子商户
+// AppID 时改用 sub_openid。没有子商户号时所有请求与原来完全一致。企业付款始终以服务商商户号进行。
+//
 // 退款 / 代付 / 分账的返回约定：
 //   - (Result{Status: Success|Processing|Failed}, nil)：上游给出了明确结论；
 //   - (nil, *channel.Error)：请求未发出（参数/配置问题，如未配置证书），可直接按失败处理；
@@ -99,6 +103,11 @@ func (p *Plugin) Info() channel.Info {
 				Note: "粘贴 apiclient_cert.pem 的全部内容；仅退款、付款码撤销、企业付款需要"},
 			{Key: "sslkey", Sub: true, Label: "商户证书私钥", Type: channel.InputTextarea, Secret: true,
 				Note: "粘贴 apiclient_key.pem 的全部内容"},
+			{Key: "sub_mch_id", Sub: true, Label: "子商户号", Type: channel.InputText,
+				Note: "服务商模式：填写后以上 AppID、商户号、密钥与证书均为服务商的，平台以服务商身份替该特约商户（sub_mch_id）收款。" +
+					"普通商户留空；一般在子通道中为每个商户分别填写"},
+			{Key: "sub_appid", Sub: true, Label: "子商户AppID", Type: channel.InputText,
+				Note: "可选，仅服务商模式：子商户的公众号/小程序/移动应用 AppID（sub_appid），须已与子商户号绑定"},
 			{Key: "api_base", Label: "接口地址", Type: channel.InputText,
 				Note: "可留空，默认 " + defaultAPIBase},
 		},

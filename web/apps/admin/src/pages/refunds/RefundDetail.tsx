@@ -2,6 +2,7 @@ import { Alert, Button, Card, Descriptions, PayMethod, StatusBadge, formatMoney,
 import { useParams } from 'react-router';
 import { MerchantLink, OrderLink } from '../../components/Bits';
 import { Async, Columns, DetailHead, Steps, type StepItem } from '../../components/Layout';
+import { LedgerLink } from '../ledger/LedgerLink';
 import { merchantText } from '../../lib/options';
 import { P } from '../../lib/perms';
 import { useGet } from '../../lib/query';
@@ -77,11 +78,14 @@ function View({ d }: { d: Detail }) {
         tags={<StatusBadge kind="refund" value={r.status} />}
         sub={T.sub(merchantText(r.merchant_id, r.merchant_name), formatTime(r.created_at))}
         actions={
-          d.can_sync && can(P.orderRefund) ? (
-            <Button icon="refresh" variant="primary" onClick={() => void sync(r.refund_no)}>
-              {T.sync}
-            </Button>
-          ) : undefined
+          <>
+            <LedgerLink bizNo={r.refund_no} />
+            {d.can_sync && can(P.orderRefund) && (
+              <Button icon="refresh" variant="primary" onClick={() => void sync(r.refund_no)}>
+                {T.sync}
+              </Button>
+            )}
+          </>
         }
       />
       {r.status === 0 && <Alert tone="info">{T.pendingTip}</Alert>}

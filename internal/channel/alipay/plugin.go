@@ -16,6 +16,10 @@
 //	profitshare.go  分账：接收方绑定 / 分账 / 查询 / 回退 / 完结
 //	complaint.go    交易投诉：列表 / 回复 / 提交处理结果
 //
+// 服务商模式（第三方应用代商户收款）：通道参数 app_auth_token（一般由子通道覆盖）非空时，每个请求都带上这个公共参数，
+// 应用 APPID 与密钥是第三方应用的；异步通知里的 app_id 仍是第三方应用的 APPID（auth_app_id 才是商户的），校验规则不变。
+// 没有填写时请求与原来完全一致。
+//
 // 退款 / 代付的返回约定（三个通道插件一致）：
 //   - (Result{Status: Success|Processing|Failed}, nil)：上游给出了明确结论；
 //   - (nil, *channel.Error)：请求未发出（参数/配置问题），可直接按失败处理；
@@ -98,6 +102,9 @@ func (p *Plugin) Info() channel.Info {
 				Note: "粘贴 alipayRootCert.crt 的全部内容"},
 			{Key: "appmchid", Sub: true, Label: "卖家支付宝用户ID", Type: channel.InputText,
 				Note: "2088 开头，可留空（默认为商户签约账号）；查询账户余额时必填"},
+			{Key: "app_auth_token", Sub: true, Label: "商户授权令牌", Type: channel.InputText, Secret: true,
+				Note: "服务商（第三方应用）代商户收款时填写：商户授权给本应用后得到的 app_auth_token，" +
+					"填写后所有接口请求都以该商户的身份发起（资金进该商户账户），以上 APPID 与密钥为第三方应用的。普通商户留空；一般在子通道中填写"},
 			{Key: "gateway_url", Label: "网关地址", Type: channel.InputText,
 				Note: "可留空，默认 " + defaultGateway + "；沙箱环境填沙箱网关"},
 		},

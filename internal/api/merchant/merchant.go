@@ -148,6 +148,8 @@ func Mount(r chi.Router, a *app.App) {
 			h.mountGrowth(r)      // 商户增值：站内转账、用户组购买、保证金、邀请返利、实名认证（ext_growth.go）
 			h.mountSubChannels(r) // 子通道（ext_subchannel.go）
 			h.mountProfitShare(r) // 分账（ext_profitshare.go）
+			h.mountStats(r)       // 交易统计：每日、地区（ext_stats.go）
+			h.mountApplyments(r)  // 商户进件：进件申请、材料、管控记录（ext_applyment.go）
 		})
 	})
 }

@@ -329,6 +329,9 @@ func (s *Service) finish(ctx context.Context, bizNo string, success bool, apiOrd
 			if err != nil || !hit {
 				return err
 			}
+			if err := s.postTransferDone(ctx, tx, t); err != nil {
+				return err
+			}
 		} else {
 			hit, err := store.TransferMarkFailed(ctx, tx, bizNo, msg)
 			if err != nil || !hit {
@@ -360,10 +363,13 @@ func (s *Service) finish(ctx context.Context, bizNo string, success bool, apiOrd
 		}
 		from := []int16{model.SettleProcessing}
 		if success {
-			_, err = store.SettlementMark(ctx, tx, st.ID, from, model.SettleDone, "打款成功", &now)
-		} else {
-			_, err = store.SettlementMark(ctx, tx, st.ID, from, model.SettlePending, "打款失败："+msg, nil)
+			hit, err := store.SettlementMark(ctx, tx, st.ID, from, model.SettleDone, "打款成功", &now)
+			if err != nil || !hit {
+				return err
+			}
+			return s.postSettleDone(ctx, tx, st, t.ChannelID) // 借 结算在途 / 贷 代付通道待清算、结算手续费收入
 		}
+		_, err = store.SettlementMark(ctx, tx, st.ID, from, model.SettlePending, "打款失败："+msg, nil)
 		return err
 	})
 }

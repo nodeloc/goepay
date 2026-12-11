@@ -14,15 +14,15 @@ func (p *Plugin) Query(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	if o == nil || o.TradeNo == "" {
 		return nil, errors.New("wxpayn: 订单为空")
 	}
-	c, err := loadConfig(ch)
+	c, err := loadTradeConfig(ch)
 	if err != nil {
 		return nil, err
 	}
 	var t transaction
 	err = p.call(ctx, c, request{
 		method: http.MethodGet,
-		path:   "/v3/pay/transactions/out-trade-no/" + url.PathEscape(o.TradeNo),
-		query:  url.Values{"mchid": {c.mchID}},
+		path:   c.txPath("out-trade-no/" + url.PathEscape(o.TradeNo)),
+		query:  c.txQuery(),
 	}, &t)
 	if err != nil {
 		var ae *apiError
@@ -34,7 +34,7 @@ func (p *Plugin) Query(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	if t.TradeState != "SUCCESS" {
 		return nil, nil
 	}
-	if t.OutTradeNo != o.TradeNo || t.MchID != c.mchID {
+	if t.OutTradeNo != o.TradeNo || !c.owns(&t) {
 		return nil, errors.New("wxpayn: 查单结果与请求的订单不一致")
 	}
 	return t.paid()
@@ -45,14 +45,14 @@ func (p *Plugin) Close(ctx context.Context, ch *channel.Channel, o *channel.Orde
 	if o == nil || o.TradeNo == "" {
 		return errors.New("wxpayn: 订单为空")
 	}
-	c, err := loadConfig(ch)
+	c, err := loadTradeConfig(ch)
 	if err != nil {
 		return err
 	}
 	err = p.call(ctx, c, request{
 		method: http.MethodPost,
-		path:   "/v3/pay/transactions/out-trade-no/" + url.PathEscape(o.TradeNo) + "/close",
-		body:   map[string]string{"mchid": c.mchID},
+		path:   c.txPath("out-trade-no/" + url.PathEscape(o.TradeNo) + "/close"),
+		body:   c.txIdentity(),
 	}, nil)
 	if err != nil {
 		var ae *apiError

@@ -27,6 +27,8 @@ export const menu: MenuGroup[] = [
       { key: 'refunds', label: '退款记录', to: '/refunds' },
       { key: 'complaints', label: '交易投诉', to: '/complaints' },
       { key: 'notify-tasks', label: '通知记录', to: '/notify-tasks' },
+      { key: 'stats-daily', label: '每日交易统计', to: '/stats/daily' },
+      { key: 'stats-region', label: '地区数据统计', to: '/stats/region' },
     ],
   },
   {
@@ -49,6 +51,16 @@ export const menu: MenuGroup[] = [
     items: [
       { key: 'ps-records', label: '分账记录', to: '/profit-sharing/records' },
       { key: 'ps-receivers', label: '分账接收方', to: '/profit-sharing/receivers' },
+    ],
+  },
+  {
+    key: 'applyment',
+    label: '商户进件',
+    icon: 'file',
+    items: [
+      { key: 'apply-channels', label: '可用进件渠道', to: '/applyment/channels' },
+      { key: 'apply-records', label: '我的进件', to: '/applyment/records', match: ['/applyment/new'] },
+      { key: 'apply-risks', label: '管控记录', to: '/applyment/risks' },
     ],
   },
   {

@@ -29,6 +29,9 @@ type config struct {
 	alipayPub *rsa.PublicKey
 	appSN     string
 	rootSN    string
+
+	// appAuthToken 是第三方应用代商户调用时的商户授权令牌（服务商模式），为空表示自调用。
+	appAuthToken string
 }
 
 // loadConfig 解析通道参数。needSign=false 时（验签回调）不解析应用私钥，
@@ -41,6 +44,8 @@ func loadConfig(ch *channel.Channel, needSign bool) (*config, error) {
 		appID:    chutil.Cfg(ch, "appid"),
 		sellerID: chutil.Cfg(ch, "appmchid"),
 		certMode: chutil.Cfg(ch, "sign_type") == "1",
+
+		appAuthToken: chutil.Cfg(ch, "app_auth_token"),
 	}
 	if c.appID == "" {
 		return nil, channel.NewError("", "应用APPID不能为空")
@@ -149,6 +154,7 @@ func marshalBiz(biz map[string]any) (string, error) {
 }
 
 // buildParams 组装公共参数并加签。extra 为 notify_url / return_url 等顶层参数。
+// 配置了商户授权令牌时带上公共参数 app_auth_token（第三方应用代商户调用）；所有业务请求都经过这里。
 func (p *Plugin) buildParams(c *config, method string, biz map[string]any, extra map[string]string) (url.Values, error) {
 	v := url.Values{}
 	v.Set("app_id", c.appID)
@@ -161,6 +167,9 @@ func (p *Plugin) buildParams(c *config, method string, biz map[string]any, extra
 	if c.certMode {
 		v.Set("app_cert_sn", c.appSN)
 		v.Set("alipay_root_cert_sn", c.rootSN)
+	}
+	if c.appAuthToken != "" {
+		v.Set("app_auth_token", c.appAuthToken)
 	}
 	for k, val := range extra {
 		if val != "" {

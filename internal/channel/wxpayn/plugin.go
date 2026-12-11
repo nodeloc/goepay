@@ -16,6 +16,12 @@
 //	transfer.go     Transfer / TransferQuery / Balance（商家转账）
 //	profitshare.go  分账：接收方、请求分账、查询、回退、解冻
 //	complaint.go    消费者投诉：列表、回复、完结
+//	partner.go      服务商模式：partner 接口的路径与身份字段（本通道特有）
+//
+// 服务商模式（通道参数 sp_mode=1）：appid / appmchid / 密钥是服务商自己的，子商户号 sub_mchid（及可选的 sub_appid）
+// 一般由子通道覆盖。下单、查单、关单走 /v3/pay/partner/transactions/…，退款与分账沿用同一路径但带 sub_mchid，
+// 回调解密方式不变，只是改为核对 sp_mchid 与 sub_mchid。没有开启服务商模式时，所有请求与原来逐字节一致；
+// 开启了却没有子商户号时，支付类操作返回 *channel.Error（请求不发出）。商家转账与投诉始终以服务商商户号进行。
 //
 // 退款 / 代付 / 分账的返回约定（各通道插件一致）：
 //   - (Result{Status: Success|Processing|Failed}, nil)：上游给出了明确结论；
@@ -100,6 +106,15 @@ func (p *Plugin) Info() channel.Info {
 				Note: "以 PUB_KEY_ID_ 开头。新商户号使用「微信支付公钥」验签时填写；留空则使用平台证书模式（自动下载平台证书）"},
 			{Key: "wechatpay_public_key", Sub: true, Label: "微信支付公钥", Type: channel.InputTextarea,
 				Note: "粘贴 pub_key.pem 的全部内容；填写了公钥ID时必填"},
+			{Key: "sp_mode", Label: "服务商模式", Type: channel.InputRadio, Default: "0",
+				Options: []channel.Option{{Value: "0", Label: "关闭（普通商户）"}, {Value: "1", Label: "开启（服务商）"}},
+				Note: "开启后以上 AppID、商户号与密钥填写服务商自己的，平台以服务商身份通过 partner 接口替子商户下单、退款、分账；" +
+					"子商户号通常在子通道中为每个商户分别填写（进件完成后自动填入）"},
+			{Key: "sub_mchid", Sub: true, Label: "子商户号", Type: channel.InputText, ShowIf: "sp_mode=1",
+				Note: "服务商模式必填：特约商户的商户号（sub_mchid），纯数字。一般留空，在子通道中填写"},
+			{Key: "sub_appid", Sub: true, Label: "子商户AppID", Type: channel.InputText, ShowIf: "sp_mode=1",
+				Note: "可选：子商户的公众号/小程序/移动应用 AppID（sub_appid），须已与子商户号绑定。" +
+					"用子商户公众号或小程序的 openid 下单、APP 支付使用子商户的应用时需要填写"},
 			{Key: "transfer_scene_id", Label: "转账场景ID", Type: channel.InputText,
 				Note: "仅商家转账需要：商户平台「商家转账」产品中已开通的场景编号，如 1005"},
 			{Key: "transfer_scene_report", Label: "转账场景报备信息", Type: channel.InputTextarea,
@@ -114,7 +129,8 @@ func (p *Plugin) Info() channel.Info {
 			{Value: appAPP, Label: "APP支付"},
 		},
 		Note: "AppID 填写已认证的服务号/小程序/开放平台应用皆可，需要在微信支付商户平台关联该 AppID。JSAPI 支付需为通道绑定公众号或小程序。" +
-			"APIv3 不提供付款码支付。商家转账采用需收款用户确认的新版接口：发起后为处理中，收款用户在微信内确认后才到账。",
+			"APIv3 不提供付款码支付。商家转账采用需收款用户确认的新版接口：发起后为处理中，收款用户在微信内确认后才到账。" +
+			"服务商模式下商家转账、投诉处理仍以服务商商户号进行。",
 		NeedWxMP:   true,
 		NeedWxMini: true,
 	}

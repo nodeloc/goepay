@@ -27,6 +27,8 @@ export const menu: MenuGroup[] = [
       { key: 'orders', label: '订单管理', to: '/orders', perm: P.orderView },
       { key: 'refunds', label: '退款记录', to: '/refunds', perm: P.orderView },
       { key: 'analytics', label: '交易统计', to: '/analytics', perm: P.dashboard },
+      { key: 'region-stats', label: '地区数据统计', to: '/analytics/region', perm: P.dashboard },
+      { key: 'buyer-stats', label: '支付用户统计', to: '/analytics/buyers', perm: P.orderView },
       { key: 'notify-logs', label: '通知记录', to: '/notify-logs', perm: P.orderView },
     ],
   },
@@ -43,13 +45,28 @@ export const menu: MenuGroup[] = [
     key: 'transfer',
     label: '转账付款',
     icon: 'transfer',
-    items: [{ key: 'transfers', label: '代付记录', to: '/transfers', perm: P.transferView }],
+    items: [
+      { key: 'transfers', label: '代付记录', to: '/transfers', perm: P.transferView },
+      { key: 'transfer-stats-account', label: '付款账号统计', to: '/transfer-stats/account', perm: P.transferView },
+      { key: 'transfer-stats-channel', label: '通道代付统计', to: '/transfer-stats/channel', perm: P.transferView },
+      { key: 'transfer-stats-merchant', label: '商户代付统计', to: '/transfer-stats/merchant', perm: P.transferView },
+    ],
   },
   {
     key: 'settle',
     label: '结算管理',
     icon: 'settle',
     items: [{ key: 'settlements', label: '结算记录', to: '/settlements', perm: P.settleView, match: ['/settle-batches'] }],
+  },
+  {
+    key: 'finance',
+    label: '财务',
+    icon: 'wallet',
+    items: [
+      { key: 'ledger-accounts', label: '总账', to: '/ledger/accounts', perm: P.ledgerView },
+      { key: 'ledger-entries', label: '记账凭证', to: '/ledger/entries', perm: P.ledgerView },
+      { key: 'ledger-checks', label: '账本对账', to: '/ledger/checks', perm: P.ledgerView },
+    ],
   },
   {
     key: 'merchant',
@@ -88,10 +105,23 @@ export const menu: MenuGroup[] = [
     ],
   },
   {
+    key: 'applyment',
+    label: '进件管理',
+    icon: 'file',
+    items: [
+      { key: 'apply-channels', label: '进件渠道', to: '/apply-channels', perm: P.applymentView },
+      { key: 'applyments', label: '进件商户', to: '/applyments', perm: P.applymentView },
+      { key: 'mch-risks', label: '管控记录', to: '/mch-risks', perm: P.applymentView },
+    ],
+  },
+  {
     key: 'complaint',
     label: '交易投诉',
     icon: 'complaint',
-    items: [{ key: 'complaints', label: '投诉处理', to: '/complaints', perm: P.complaintView }],
+    items: [
+      { key: 'complaints', label: '投诉处理', to: '/complaints', perm: P.complaintView },
+      { key: 'complaint-stats', label: '投诉统计', to: '/complaint-stats', perm: P.dashboard },
+    ],
   },
   {
     key: 'risk',

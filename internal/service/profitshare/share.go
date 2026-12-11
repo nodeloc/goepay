@@ -339,6 +339,8 @@ func (s *Service) apply(ctx context.Context, shareNo string, attempt int, res *c
 		var (
 			release, shared money.Amount
 			msgs            []string
+			// 本次成功分出的钱（记账用）：从商户余额预扣的部分、由平台承担的部分
+			outReserved, outPlatform money.Amount
 		)
 		for _, it := range items {
 			if it.Status == model.PSItemSuccess {
@@ -364,6 +366,10 @@ func (s *Service) apply(ctx context.Context, shareNo string, attempt int, res *c
 				continue
 			}
 			shared += it.Amount
+			if ps.ChannelMode != model.ChannelModeDirect {
+				outReserved += it.Reserved
+				outPlatform += it.Amount - it.Reserved
+			}
 			if _, err := store.PSOrderItemUpdate(ctx, tx, it.ID, store.Fields{"status": model.PSItemSuccess, "reserved": 0, "err_msg": ""}); err != nil {
 				return err
 			}
@@ -383,6 +389,19 @@ func (s *Service) apply(ctx context.Context, shareNo string, attempt int, res *c
 		if _, err := store.PSOrderUpdate(ctx, tx, shareNo, f); err != nil {
 			return err
 		}
+		// 钱从平台代收通道分给接收方：借 分账待付（商户承担，预扣时挂账）/ 借 平台承担的分账 / 贷 通道待清算。
+		// 商户直清通道的钱在商户自己的账户里，平台账本不记。
+		if _, err := s.d.Ledger.Post(ctx, tx, ledger.Entry{
+			BizType: model.JournalPSShared, BizNo: shareNo, MerchantID: ps.MerchantID, Memo: "分账成功 " + shareNo,
+			Lines: []ledger.Line{
+				ledger.Dr(model.AcctPSPayable, outReserved),
+				ledger.Dr(model.AcctExpProfitShare, outPlatform),
+				ledger.Cr(ledger.Clearing(ps.ChannelID), outReserved+outPlatform),
+			},
+		}); err != nil {
+			return err
+		}
+		// 失败的接收方：借 分账待付 / 贷 商户可用余额（默认对方科目）
 		_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
 			MerchantID: ps.MerchantID, Direction: model.DirIncome, Amount: release,
 			BizType: model.BalProfitShareReturn, TradeNo: ps.TradeNo, Remark: "分账失败退回 " + shareNo,

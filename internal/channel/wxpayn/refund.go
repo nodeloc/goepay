@@ -36,7 +36,7 @@ func (r *refund) result() (*channel.RefundResult, error) {
 }
 
 // Refund 申请退款（/v3/refund/domestic/refunds），以 out_refund_no=RefundNo 幂等：
-// 同一退款单号、相同参数重复请求不会重复退款。APIv3 的退款不需要客户端证书。
+// 同一退款单号、相同参数重复请求不会重复退款。APIv3 的退款不需要客户端证书。服务商模式下请求体带 sub_mchid。
 //
 // 同步应答多为 PROCESSING（已受理），资金实际退回由 RefundQuery 确认。
 func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*channel.RefundResult, error) {
@@ -46,14 +46,14 @@ func (p *Plugin) Refund(ctx context.Context, req *channel.RefundRequest) (*chann
 	if req.Amount <= 0 || req.Amount > req.Order.Amount {
 		return nil, channel.NewError("", "退款金额不正确")
 	}
-	c, err := loadConfig(req.Channel)
+	c, err := loadTradeConfig(req.Channel)
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{
+	body := c.withSub(map[string]any{
 		"out_refund_no": req.RefundNo,
 		"amount":        map[string]any{"refund": fen(req.Amount), "total": fen(req.Order.Amount), "currency": "CNY"},
-	}
+	})
 	if req.Order.APITradeNo != "" {
 		body["transaction_id"] = req.Order.APITradeNo
 	} else {
@@ -80,7 +80,7 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 	if req == nil || req.RefundNo == "" {
 		return nil, channel.NewError("", "退款请求不完整")
 	}
-	c, err := loadConfig(req.Channel)
+	c, err := loadTradeConfig(req.Channel)
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +88,7 @@ func (p *Plugin) RefundQuery(ctx context.Context, req *channel.RefundRequest) (*
 	err = p.call(ctx, c, request{
 		method: http.MethodGet,
 		path:   "/v3/refund/domestic/refunds/" + url.PathEscape(req.RefundNo),
+		query:  c.subQuery(nil),
 	}, &out)
 	if err != nil {
 		var ae *apiError

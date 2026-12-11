@@ -8,13 +8,13 @@ import (
 	"github.com/nodeloc/goepay/internal/money"
 )
 
-// BalanceRecordInsert 写入一条余额流水并回填 r。仅供 ledger.Change 调用。
+// BalanceRecordInsert 写入一条余额流水并回填 r（不记凭证；在线业务的流水与凭证由 JournalPost 一并写入）。
 func BalanceRecordInsert(ctx context.Context, q db.Querier, r *model.BalanceRecord) error {
 	row, err := getOne[model.BalanceRecord](ctx, q, `
-		INSERT INTO balance_records (merchant_id, direction, amount, balance_before, balance_after, biz_type, trade_no, remark, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, now()))
+		INSERT INTO balance_records (merchant_id, direction, amount, balance_before, balance_after, biz_type, trade_no, remark, created_at, entry_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, now()), $10)
 		RETURNING `+cols[model.BalanceRecord](),
-		r.MerchantID, r.Direction, r.Amount, r.BalanceBefore, r.BalanceAfter, r.BizType, r.TradeNo, r.Remark, nullTime(r.CreatedAt))
+		r.MerchantID, r.Direction, r.Amount, r.BalanceBefore, r.BalanceAfter, r.BizType, r.TradeNo, r.Remark, nullTime(r.CreatedAt), r.EntryID)
 	if err != nil {
 		return err
 	}

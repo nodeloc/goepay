@@ -97,6 +97,7 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*model.
 		Param:       in.Param,
 		SignVersion: in.SignVersion,
 		ClientIP:    in.ClientIP,
+		Province:    s.d.GeoIP.Province(in.ClientIP),
 		Device:      in.Device,
 		Domain:      domain,
 		CreatedAt:   now,

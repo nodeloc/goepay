@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nodeloc/goepay/internal/geoip"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/service/auth"
@@ -406,6 +407,16 @@ type mappedOrder struct {
 // notifyAbandonNote 是历史回调未成功的订单在回调任务里的说明。
 const notifyAbandonNote = "导入的历史订单：原系统回调未成功，导入后不会自动重发（可在后台手动重发）"
 
+// mapProvince 把易支付 pay_order.province（GB/T 2260 省级两位代码的文本，可为 NULL）映射为订单省份；
+// 空值、非数字或不认识的代码记为 0（未知）。
+func mapProvince(s string) int16 {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > 99 || !geoip.ValidProvince(int16(n)) {
+		return geoip.Unknown
+	}
+	return int16(n)
+}
+
 // mapOrder 映射 order 的一行。金额元 → 分；时间按 Asia/Shanghai 解释；状态原样（0 未支付 1 已支付 2 已退款 3 已冻结）。
 func mapOrder(r Row, oc orderContext) (*mappedOrder, error) {
 	res := &mappedOrder{}
@@ -423,6 +434,7 @@ func mapOrder(r Row, oc orderContext) (*mappedOrder, error) {
 		ClientIP:   r.Trim("ip"),
 		Domain:     r.Trim("domain"),
 		Buyer:      r.Trim("buyer"),
+		Province:   mapProvince(r.Trim("province")),
 	}
 	res.Order = o
 	if o.TradeNo == "" {

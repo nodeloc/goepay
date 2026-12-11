@@ -68,7 +68,7 @@ func TestAdminNotice(t *testing.T) {
 	editorAdmin := e.newAdmin(model.PermMessagingEdit, model.PermMessagingView)
 	editor := e.as(editorAdmin)
 
-	if c := viewer.get("/messaging/notice/config").ok(); len(c.list("events")) != 13 || len(c.list("kinds")) != 5 {
+	if c := viewer.get("/messaging/notice/config").ok(); len(c.list("events")) != 14 || len(c.list("kinds")) != 5 {
 		t.Fatalf("通知配置不正确：%s", c.Raw)
 	}
 	const secret = "platform-webhook-secret-01"
@@ -85,8 +85,8 @@ func TestAdminNotice(t *testing.T) {
 	editor.put("/messaging/notice/subscriptions/admin_big_order", map[string]any{"enabled": true, "receiver_ids": []int64{rid}, "params": map[string]string{"min_amount": "1000"}}).ok()
 	editor.put("/messaging/notice/subscriptions/order_paid", map[string]any{"enabled": true, "receiver_ids": []int64{rid}}).fail(http.StatusBadRequest, 0) // 商户事件
 	subs := viewer.get("/messaging/notice/subscriptions").ok()
-	if n := len(subs.list("items")); n != 4 {
-		t.Fatalf("平台事件应有 4 个：%s", subs.Raw)
+	if n := len(subs.list("items")); n != 5 {
+		t.Fatalf("平台事件应有 5 个：%s", subs.Raw)
 	}
 
 	// 模板
@@ -97,7 +97,7 @@ func TestAdminNotice(t *testing.T) {
 		t.Fatalf("预览不正确：%s", pv.Raw)
 	}
 	tpls := viewer.get("/messaging/notice/templates").ok()
-	if n := len(tpls.list("items")); n != 13 || !tpls.boolean("items.0.custom") {
+	if n := len(tpls.list("items")); n != 14 || !tpls.boolean("items.0.custom") {
 		t.Fatalf("模板列表不正确：%s", tpls.Raw)
 	}
 	editor.del("/messaging/notice/templates/order_paid").ok()
