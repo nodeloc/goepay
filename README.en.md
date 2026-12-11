@@ -189,6 +189,6 @@ Please do not report vulnerabilities in public issues; see [SECURITY.md](SECURIT
 
 ## License
 
-GoePay is released under the [Apache License 2.0](LICENSE); see also [NOTICE](NOTICE).
+GoePay is released under the [Apache License 2.0](LICENSE); see also [NOTICE](NOTICE). Third-party components shipped in the binary and image, their licenses, and source availability for the MPL-2.0 component are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 Names such as "epay / 易支付" are used only to describe protocol compatibility. GoePay is an independent implementation and is not affiliated with epay or any payment provider mentioned in this repository.

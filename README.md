@@ -186,6 +186,6 @@ goepay import-epay --mysql 'user:pass@tcp(127.0.0.1:3306)/epay' --dry-run   # �
 
 ## 许可证
 
-GoePay 以 [Apache License 2.0](LICENSE) 发布，另见 [NOTICE](NOTICE)。
+GoePay 以 [Apache License 2.0](LICENSE) 发布，另见 [NOTICE](NOTICE)。二进制与镜像中包含的第三方组件及其许可证（含 MPL-2.0 组件的源码获取说明）见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
 
 「易支付」等名称仅用于说明协议兼容性。GoePay 是独立实现，与易支付及文中提到的各支付服务商均无关联。
