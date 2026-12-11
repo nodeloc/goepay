@@ -2,6 +2,7 @@ package sysconf
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,12 +42,17 @@ type Def struct {
 	Options []Option `json:"options,omitempty"` // TypeSelect 的选项
 	Secret  bool     `json:"secret"`            // 密文落库，接口不回显
 	Hidden  bool     `json:"hidden"`            // 不在设置页展示（由专门的功能维护，如平台密钥对）
-	// SuperOnly 只有超级管理员可以修改（追加字段）。用于与密钥成对使用的地址 / 账号 / 公钥类配置：
-	// 普通管理员若能改它们（如把 SMTP 服务器、Telegram API 地址指向自己的服务器，或替换支付宝网关与公钥），
-	// 就能间接截获或绕过只有超级管理员才能查看的密钥。Secret 项本身也只有超级管理员可以修改。
+	// SuperOnly 只有超级管理员可以修改（追加字段）。两类配置要标上：
+	//   - 与密钥成对使用的地址 / 账号 / 公钥：普通管理员若能改它们（如把 SMTP 服务器、Telegram API 地址指向
+	//     自己的服务器，或替换支付宝网关与公钥），就能间接截获或绕过只有超级管理员才能查看的密钥；
+	//   - 能改变钱、流量或登录凭据去向的开关与比例：站点地址（支付页、回调、邮件里的链接）、发件人地址、
+	//     操作日志保留期、代付 / 站内转账 / 密钥登录 / 测试支付的总开关与收款商户、返利与分账比例上限等。
+	// Secret 项本身也只有超级管理员可以修改。
 	SuperOnly bool   `json:"super_only,omitempty"`
 	Min       *int64 `json:"min,omitempty"` // TypeInt 的下限
 	Max       *int64 `json:"max,omitempty"` // TypeInt 的上限
+	// Validate 可选（追加字段）：类型校验通过后对非空值做的额外校验与规整，返回要保存的值；错误消息可直接展示。
+	Validate func(d Def, v string) (string, error) `json:"-"`
 }
 
 var (
@@ -96,8 +102,46 @@ func Lookup(key string) (Def, bool) {
 	return defs[i], true
 }
 
-// normalize 按类型校验并规整一个待保存的值；错误消息可直接展示。
+// normalize 按类型校验并规整一个待保存的值，再交给配置项自己的 Validate（如有）；错误消息可直接展示。
 func normalize(d Def, v string) (string, error) {
+	norm, err := normalizeType(d, v)
+	if err != nil || norm == "" || d.Validate == nil {
+		return norm, err
+	}
+	return d.Validate(d, norm)
+}
+
+// clampInt 把整数配置的值收进定义的 [Min, Max]。保存时已按范围校验，这里兜的是范围收紧之前存下的旧值
+// （例如操作日志保留期的下限调高之后，库里可能还留着更小的数）与绕过校验写入的值（导入器）。
+func clampInt(d Def, n int64) int64 {
+	if d.Min != nil && n < *d.Min {
+		return *d.Min
+	}
+	if d.Max != nil && n > *d.Max {
+		return *d.Max
+	}
+	return n
+}
+
+// validateSiteURL 校验站点地址：必须是带主机名的 http(s) 绝对地址，不能带用户名密码、查询参数或片段。
+// 支付页、异步通知、邮件里的链接都用它拼出来，格式不对或被指到别处，买家与商户就会被带到别的站点。
+// 「生产环境必须 https」依赖运行环境，由后台接口在保存前另行校验。
+func validateSiteURL(d Def, v string) (string, error) {
+	u, err := url.Parse(v)
+	switch {
+	case err != nil, u.Scheme != "http" && u.Scheme != "https", u.Opaque != "", u.Hostname() == "":
+		return "", model.BadRequest("「%s」必须是以 http:// 或 https:// 开头的完整地址", d.Title)
+	case u.User != nil:
+		return "", model.BadRequest("「%s」不能包含用户名或密码", d.Title)
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(v, "?#"):
+		return "", model.BadRequest("「%s」不能包含查询参数或 # 片段", d.Title)
+	case strings.ContainsAny(v, " \\\t") || strings.Contains(u.Path, "//"):
+		return "", model.BadRequest("「%s」格式不正确", d.Title)
+	}
+	return strings.TrimRight(v, "/"), nil
+}
+
+func normalizeType(d Def, v string) (string, error) {
 	if d.Type != TypeText {
 		v = strings.TrimSpace(v)
 	}

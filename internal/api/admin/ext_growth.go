@@ -64,7 +64,8 @@ func (h *handler) mountGrowth(r chi.Router) {
 		r.Get("/deposit-records", h.depositRecordList)
 	})
 	r.Group(func(r chi.Router) {
-		r.Use(perm(model.PermDepositOperate), h.limit("deposit-op", 30, time.Minute))
+		// 保证金的额度、退还、抵扣、扣罚都在动商户的钱：二次验证
+		r.Use(perm(model.PermDepositOperate), h.limit("deposit-op", 30, time.Minute), h.reauth)
 		r.Put("/deposits/{id}/required", h.depositRequiredSave)
 		r.Post("/deposits/{id}/{op:refund|offset|penalty}", h.depositOp)
 	})
@@ -77,7 +78,7 @@ func (h *handler) mountGrowth(r chi.Router) {
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(perm(model.PermInviteEdit))
-		r.Put("/merchants/{id}/inviter", h.inviterSave)
+		r.With(h.reauth).Put("/merchants/{id}/inviter", h.inviterSave) // 改邀请人 = 改之后返利打给谁
 		r.Post("/invite-rebates/{id}/cancel", h.rebateCancel)
 	})
 
@@ -89,7 +90,7 @@ func (h *handler) mountGrowth(r chi.Router) {
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(perm(model.PermRealnameReview), h.limit("realname-review", 120, time.Minute))
-		r.With(h.limit("realname-reveal", 20, time.Minute)).Post("/realname/{id}/reveal", h.realnameReveal)
+		r.With(h.limit("realname-reveal", 20, time.Minute), h.reauth).Post("/realname/{id}/reveal", h.realnameReveal)
 		r.Post("/realname/{id}/approve", h.realnameApprove)
 		r.Post("/realname/{id}/reject", h.realnameReject)
 		r.Post("/merchants/{id}/realname/revoke", h.realnameRevoke)

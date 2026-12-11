@@ -79,8 +79,8 @@ func init() {
 		// ---------------------------------------------------------------- 站点
 		Def{Key: KeySiteName, Group: GroupSite, Title: "站点名称", Type: TypeString, Default: "GoePay",
 			Note: "显示在收银台、商户中心与邮件中"},
-		Def{Key: KeySiteURL, Group: GroupSite, Title: "站点地址", Type: TypeString,
-			Note: "对外访问的根地址（含 https://）；留空则使用启动配置 GOEPAY_SITE_URL"},
+		Def{Key: KeySiteURL, Group: GroupSite, Title: "站点地址", Type: TypeString, SuperOnly: true, Validate: validateSiteURL,
+			Note: "对外访问的根地址（含 https://，生产环境必须是 https）；留空则使用启动配置 GOEPAY_SITE_URL。支付页、异步通知与邮件里的链接都用它"},
 
 		// ---------------------------------------------------------------- 订单与回调
 		Def{Key: KeyOrderExpireMinutes, Group: GroupOrder, Title: "订单有效期（分钟）", Type: TypeInt, Default: "30", Min: i64(1), Max: i64(1440),
@@ -109,7 +109,7 @@ func init() {
 			Note: "逗号分隔：1 支付宝、2 微信、3 QQ 钱包、4 银行卡"},
 
 		// ---------------------------------------------------------------- 代付
-		Def{Key: KeyTransferOpen, Group: GroupTransfer, Title: "开放商户代付", Type: TypeBool, Default: "0",
+		Def{Key: KeyTransferOpen, Group: GroupTransfer, Title: "开放商户代付", Type: TypeBool, SuperOnly: true, Default: "0",
 			Note: "开启后，已单独授权（代付开关）的商户可通过接口或商户中心发起代付"},
 		Def{Key: KeyTransferRateBP, Group: GroupTransfer, Title: "代付手续费率（%）", Type: TypeBP, Default: "0.00"},
 		Def{Key: KeyTransferFeeMin, Group: GroupTransfer, Title: "单笔手续费下限", Type: TypeAmount, Default: "0.00"},
@@ -123,7 +123,7 @@ func init() {
 		Def{Key: KeyRegEmailVerify, Group: GroupAccount, Title: "注册需要邮箱验证码", Type: TypeBool, Default: "0", Note: "需先配置邮件服务"},
 		Def{Key: KeyRegNeedReview, Group: GroupAccount, Title: "新商户需要审核", Type: TypeBool, Default: "0"},
 		Def{Key: KeyRegDefaultGroup, Group: GroupAccount, Title: "新商户默认用户组 ID", Type: TypeInt, Default: "0", Min: i64(0)},
-		Def{Key: KeyKeyLoginOpen, Group: GroupAccount, Title: "允许商户 ID + 密钥登录", Type: TypeBool, Default: "0",
+		Def{Key: KeyKeyLoginOpen, Group: GroupAccount, Title: "允许商户 ID + 密钥登录", Type: TypeBool, SuperOnly: true, Default: "0",
 			Note: "全局开关；开启后仍需商户自己启用密钥登录"},
 
 		// ---------------------------------------------------------------- 风控
@@ -143,18 +143,19 @@ func init() {
 		Def{Key: KeySMTPSSL, Group: GroupMail, Title: "使用 SSL/TLS", Type: TypeBool, SuperOnly: true, Default: "1"},
 		Def{Key: KeySMTPUser, Group: GroupMail, Title: "SMTP 账号", Type: TypeString, SuperOnly: true},
 		Def{Key: KeySMTPPass, Group: GroupMail, Title: "SMTP 密码", Type: TypeString, Secret: true},
-		Def{Key: KeySMTPFrom, Group: GroupMail, Title: "发件人地址", Type: TypeString, Note: "留空则使用 SMTP 账号"},
+		Def{Key: KeySMTPFrom, Group: GroupMail, Title: "发件人地址", Type: TypeString, SuperOnly: true, Note: "留空则使用 SMTP 账号"},
 
 		// ---------------------------------------------------------------- 数据清理
 		Def{Key: KeyCleanupUnpaidDays, Group: GroupCleanup, Title: "未支付订单保留天数", Type: TypeInt, Default: "7", Min: i64(1), Max: i64(3650)},
 		Def{Key: KeyCleanupNotifyDays, Group: GroupCleanup, Title: "通知记录保留天数", Type: TypeInt, Default: "90", Min: i64(1), Max: i64(3650)},
-		Def{Key: KeyCleanupLogDays, Group: GroupCleanup, Title: "操作日志保留天数", Type: TypeInt, Default: "180", Min: i64(1), Max: i64(3650)},
+		Def{Key: KeyCleanupLogDays, Group: GroupCleanup, Title: "操作日志保留天数", Type: TypeInt, SuperOnly: true, Default: "180", Min: i64(90), Max: i64(3650),
+			Note: "操作日志是事后追查的依据，至少保留 90 天；此前保存的更小的值按 90 天执行"},
 		Def{Key: KeyCleanupRiskDays, Group: GroupCleanup, Title: "风控记录保留天数", Type: TypeInt, Default: "180", Min: i64(1), Max: i64(3650)},
 
 		// ---------------------------------------------------------------- 测试支付
-		Def{Key: KeyTestPayOpen, Group: GroupTest, Title: "开放测试支付", Type: TypeBool, Default: "0",
+		Def{Key: KeyTestPayOpen, Group: GroupTest, Title: "开放测试支付", Type: TypeBool, SuperOnly: true, Default: "0",
 			Note: "开启后首页与商户中心可发起小额测试支付"},
-		Def{Key: KeyTestPayMerchantID, Group: GroupTest, Title: "测试支付收款商户 ID", Type: TypeInt, Default: "0", Min: i64(0),
+		Def{Key: KeyTestPayMerchantID, Group: GroupTest, Title: "测试支付收款商户 ID", Type: TypeInt, SuperOnly: true, Default: "0", Min: i64(0),
 			Note: "测试支付的款项计入该商户；0 表示未配置"},
 
 		// ---------------------------------------------------------------- 内部（不在设置页展示）

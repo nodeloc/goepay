@@ -13,8 +13,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -24,17 +26,47 @@ import (
 // Beijing 是上游（支付宝/微信）时间字段使用的时区，固定 UTC+8，不依赖系统 tzdata。
 var Beijing = time.FixedZone("CST", 8*3600)
 
-// BaseURL 校验并返回接口基础地址：raw 为空时取 def；只允许 http/https。
+// requireHTTPS 为 true 时，BaseURL 拒绝 http:// 的地址覆盖（见 RequireHTTPS）。
+var requireHTTPS atomic.Bool
+
+// RequireHTTPS 设置是否要求通道参数里填写的接口 / 网关地址必须使用 https。
+// 插件注册时按运行环境调用一次（plugins.RegisterAll：生产环境要求，开发 / 测试环境不要求，便于对接本地模拟上游）；
+// 没有调用过时不要求（只构造单个插件的单元测试）。
+//
+// 这些地址上跑的是带密钥、带签名的支付请求，响应也常常只靠 TLS 保证真实性：明文 http 会把它们暴露给链路上的任何人。
+func RequireHTTPS(on bool) { requireHTTPS.Store(on) }
+
+// BaseURL 校验并返回接口基础地址：raw 为空时取 def（插件内置的官方地址，不做校验）。
+// 填写的地址只允许 http/https、必须带主机名、不能带用户名密码（user:pass@host 既容易把请求伪装成发往别的主机，
+// 也会把凭据带进日志）；RequireHTTPS(true) 之后只允许 https。
 func BaseURL(raw, def string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return def, nil
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return "", channel.NewError("", "接口地址必须以 http:// 或 https:// 开头")
 	}
+	if u.User != nil {
+		return "", channel.NewError("", "接口地址不能包含用户名或密码")
+	}
+	if u.Scheme != "https" && requireHTTPS.Load() {
+		return "", channel.NewError("", "接口地址必须使用 https://")
+	}
 	return raw, nil
+}
+
+// NoRedirect 返回 c 的一个不跟随重定向的副本（共享底层连接）：收到 3xx 时把它原样交给调用方。
+// 通道插件的出站请求都用它——支付接口不会用重定向应答，而跟随重定向会把带密钥、带签名的请求
+// 重放到上游（或被篡改的上游）指定的任意地址。
+func NoRedirect(c *http.Client) *http.Client {
+	if c == nil {
+		c = &http.Client{Timeout: 15 * time.Second}
+	}
+	cp := *c
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &cp
 }
 
 // Cfg 读取通道参数并去除首尾空白。

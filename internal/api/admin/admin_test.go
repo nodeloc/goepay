@@ -164,6 +164,29 @@ type client struct {
 	e    *env
 	hc   *http.Client
 	csrf string
+	// reauth 非空时，每个请求体（nil 或 JSON 对象）都自动带上 admin_password / admin_totp（见 sudo）
+	reauth map[string]any
+}
+
+// sudo 返回共用同一会话的客户端副本：它发出的每个请求都带上本人登录密码（及动态码），
+// 相当于前端收到「需要二次验证」后弹窗重发。只用于挂了二次验证的接口（其它接口不认识这两个字段）。
+func (c *client) sudo(totp ...string) *client {
+	cp := *c
+	cp.reauth = map[string]any{"admin_password": testPassword}
+	if len(totp) > 0 {
+		cp.reauth["admin_totp"] = totp[0]
+	}
+	return &cp
+}
+
+// dropGrace 清掉全部会话的二次验证宽限期（登录后默认有 5 分钟宽限），用来测「没带密码被拒绝」。
+func (e *env) dropGrace() {
+	e.t.Helper()
+	for _, k := range e.mr.Keys() {
+		if strings.Contains(k, "admin:reauth:") {
+			e.mr.Del(k)
+		}
+	}
 }
 
 // client 返回一个带独立 Cookie 罐的客户端（相当于一个浏览器）。
@@ -187,6 +210,16 @@ type resp struct {
 func (c *client) do(method, path string, body any) *resp {
 	c.e.t.Helper()
 	var rd io.Reader
+	if m, isMap := body.(map[string]any); c.reauth != nil && method != http.MethodGet && (body == nil || isMap) {
+		merged := map[string]any{}
+		for k, v := range m {
+			merged[k] = v
+		}
+		for k, v := range c.reauth {
+			merged[k] = v
+		}
+		body = merged
+	}
 	if body != nil {
 		switch b := body.(type) {
 		case string:

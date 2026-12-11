@@ -127,3 +127,14 @@ func ErrMsg(err error, fallback string) string {
 	}
 	return fallback
 }
+
+// 管理后台敏感操作的二次验证（见 docs/CONSOLE_API_ADMIN.md「敏感操作二次验证」）。单独成段，业务码取 11xx。
+const (
+	CodeReauthRequired = 1101 // 需要二次验证（HTTP 403）：请求体带上 admin_password（及 admin_totp）后重试
+	CodeReauthFailed   = 1102 // 二次验证未通过（HTTP 422）：登录密码或动态验证码不正确
+)
+
+var (
+	ErrReauthRequired = &BizError{Code: CodeReauthRequired, Msg: "该操作需要验证你的登录密码", HTTPStatus: http.StatusForbidden}
+	ErrReauthFailed   = &BizError{Code: CodeReauthFailed, Msg: "登录密码不正确", HTTPStatus: http.StatusUnprocessableEntity}
+)

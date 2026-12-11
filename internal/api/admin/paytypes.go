@@ -472,9 +472,15 @@ func (h *handler) wxUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	oldAppID := a.AppID
 	changed, err := in.apply(h, a, false)
 	if err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	// AppSecret 是配给某个 AppID 的：换了 AppID 就不再沿用已保存的密钥，必须一并重新填写
+	if a.AppID != oldAppID && !changed {
+		httpx.Fail(w, r, model.BadRequest("修改了 AppID：请在同一次保存里重新填写 AppSecret"))
 		return
 	}
 	f := store.Fields{"kind": a.Kind, "name": a.Name, "appid": a.AppID, "status": a.Status}

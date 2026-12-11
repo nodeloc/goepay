@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nodeloc/goepay/internal/app"
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/db"
@@ -101,8 +102,8 @@ func settingValue(raw json.RawMessage) (string, error) {
 	return "", errors.New("unsupported value")
 }
 
-// settingDef 取一个允许在设置页维护的配置项定义；密文项与 SuperOnly 项（与密钥成对使用的地址、账号、公钥）
-// 只允许超级管理员修改。
+// settingDef 取一个允许在设置页维护的配置项定义；密文项与 SuperOnly 项（与密钥成对使用的地址、账号、公钥，
+// 以及站点地址、审计保留期、资金与登录方式开关等高危项）只允许超级管理员修改。
 func settingDef(r *http.Request, key string) (sysconf.Def, error) {
 	d, ok := sysconf.Lookup(key)
 	if !ok || d.Hidden {
@@ -112,7 +113,7 @@ func settingDef(r *http.Request, key string) (sysconf.Def, error) {
 		return d, model.Forbidden("密钥类配置只有超级管理员可以修改：%s", d.Title)
 	}
 	if d.SuperOnly && !me(r).IsSuper {
-		return d, model.Forbidden("该配置与密钥配套使用，只有超级管理员可以修改：%s", d.Title)
+		return d, model.Forbidden("该配置只有超级管理员可以修改：%s", d.Title)
 	}
 	return d, nil
 }
@@ -150,6 +151,10 @@ func (h *handler) settingSave(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, r, model.BadRequest("「%s」的值格式不正确", d.Title))
 			return
 		}
+		if err := h.checkSettingValue(r, d, v); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
 		kv[k] = v
 		if d.Secret {
 			if strings.TrimSpace(v) == "" {
@@ -160,6 +165,7 @@ func (h *handler) settingSave(w http.ResponseWriter, r *http.Request) {
 		}
 		keys = append(keys, k)
 	}
+	oldSite := h.a.Conf.GetString(r.Context(), sysconf.KeySiteURL)
 	if err := h.a.Conf.SetMany(r.Context(), kv); err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -167,7 +173,26 @@ func (h *handler) settingSave(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(keys)
 	// 审计只记录键名与非密文项的新值
 	h.audit(r, actConfigUpdate, "", map[string]any{"keys": keys, "values": plain})
+	// 站点地址决定支付页、回调、邮件里的链接指向哪里：变更时通知全体管理员
+	if _, ok := kv[sysconf.KeySiteURL]; ok {
+		if now := h.a.Conf.GetString(r.Context(), sysconf.KeySiteURL); now != oldSite {
+			h.a.SecurityAlert(r.Context(), app.SecurityNotice{
+				Action: "修改站点地址", Target: "系统设置", Operator: me(r).Name, IP: httpx.ClientIP(r),
+				Detail: fmt.Sprintf("站点地址由 %q 改为 %q；支付页、异步通知与邮件中的链接将使用新地址", oldSite, now),
+			})
+		}
+	}
 	h.settingList(w, r)
+}
+
+// checkSettingValue 做依赖运行环境的校验（类型与格式由 sysconf 自己校验）：生产环境的站点地址必须是 https。
+func (h *handler) checkSettingValue(r *http.Request, d sysconf.Def, v string) error {
+	if d.Key == sysconf.KeySiteURL && h.a.Cfg.IsProd() {
+		if v = strings.TrimSpace(v); v != "" && !strings.HasPrefix(strings.ToLower(v), "https://") {
+			return model.BadRequest("生产环境的「%s」必须以 https:// 开头", d.Title)
+		}
+	}
+	return nil
 }
 
 // DELETE /settings/{key} 清除配置项（恢复默认值；密文项即清空）。
@@ -528,11 +553,20 @@ func (h *handler) adminCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Status = *in.Status
 	}
-	if err := store.AdminInsert(r.Context(), h.a.Pool, a); err != nil {
-		httpx.Fail(w, r, uniqueErr(err, "用户名已存在"))
+	// 账号与审计同一事务：审计写不进去，账号也不会建出来
+	err = db.InTx(r.Context(), h.a.Pool, func(tx pgx.Tx) error {
+		if err := store.AdminInsert(r.Context(), tx, a); err != nil {
+			return uniqueErr(err, "用户名已存在")
+		}
+		return h.auditTx(r, tx, actAdminCreate, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper, "permissions": a.Permissions})
+	})
+	if err != nil {
+		httpx.Fail(w, r, err)
 		return
 	}
-	h.audit(r, actAdminCreate, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper, "permissions": a.Permissions})
+	if a.IsSuper {
+		h.adminAlert(r, "新增超级管理员", a.Username, "新建的管理员账号拥有全部权限")
+	}
 	httpx.OK(w, h.toAdminItem(r, a))
 }
 
@@ -621,7 +655,16 @@ func (h *handler) adminUpdate(w http.ResponseWriter, r *http.Request) {
 		if n == 0 {
 			return errLastSuper
 		}
-		return nil
+		// 审计与改动同一事务：审计写不进去，权限改动也不生效
+		return h.auditTx(r, tx, actAdminUpdate, after.Username, map[string]any{
+			"id": id,
+			"before": map[string]any{
+				"username": before.Username, "is_super": before.IsSuper, "status": before.Status, "permissions": before.Permissions,
+			},
+			"after": map[string]any{
+				"username": after.Username, "is_super": after.IsSuper, "status": after.Status, "permissions": after.Permissions,
+			},
+		})
 	})
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -634,16 +677,17 @@ func (h *handler) adminUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.audit(r, actAdminUpdate, after.Username, map[string]any{
-		"id": id,
-		"before": map[string]any{
-			"username": before.Username, "is_super": before.IsSuper, "status": before.Status, "permissions": before.Permissions,
-		},
-		"after": map[string]any{
-			"username": after.Username, "is_super": after.IsSuper, "status": after.Status, "permissions": after.Permissions,
-		},
-	})
+	if after.IsSuper && !before.IsSuper {
+		h.adminAlert(r, "授予超级管理员", after.Username, "该管理员账号被提升为超级管理员")
+	}
 	httpx.OK(w, h.toAdminItem(r, after))
+}
+
+// adminAlert 登记一条「安全告警」管理员通知：出现新的超级管理员时让全体管理员知道（只是通知，不影响本次操作）。
+func (h *handler) adminAlert(r *http.Request, action, username, detail string) {
+	h.a.SecurityAlert(r.Context(), app.SecurityNotice{
+		Action: action, Target: "管理员 " + username, Operator: me(r).Name, IP: httpx.ClientIP(r), Detail: detail,
+	})
 }
 
 // loadOtherAdmin 读取路径里的管理员；不允许对自己执行（自己的操作走个人中心）。
@@ -687,20 +731,20 @@ func (h *handler) adminDelete(w http.ResponseWriter, r *http.Request) {
 		if n == 0 {
 			return errLastSuper
 		}
-		return nil
+		// 审计与删除同一事务
+		return h.auditTx(r, tx, actAdminDelete, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper})
 	})
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	// 账号已删除：RequireAdmin 查不到记录，它的会话已经不能再用；这里再清掉 Redis 里的会话。
-	// 清理失败要让操作者知道（写审计并返回错误），而不是静默。
+	// 清理失败要让操作者知道（补一条审计并返回错误），而不是静默。
 	if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindAdmin, a.ID); err != nil {
 		h.audit(r, actAdminDelete, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper, "revoke_failed": true})
 		httpx.Fail(w, r, fmt.Errorf("admin: 管理员已删除，但吊销其会话失败：%w", err))
 		return
 	}
-	h.audit(r, actAdminDelete, a.Username, map[string]any{"id": a.ID, "is_super": a.IsSuper})
 	httpx.OK(w, nil)
 }
 
@@ -725,13 +769,40 @@ func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		generated = true
-	}
-	if err := h.a.Auth.AdminSetPassword(r.Context(), a.ID, in.Password); err != nil {
+	} else if err := auth.ValidatePassword(in.Password); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	// 与 auth.AdminSetPassword 相同的步骤（换口令 + 会话版本号加一），只是把审计放进同一个事务：
+	// 审计写不进去，口令就不会被换掉
+	err = db.InTx(r.Context(), h.a.Pool, func(tx pgx.Tx) error {
+		hit, err := store.AdminUpdate(r.Context(), tx, a.ID, store.Fields{"password_hash": hash})
+		if err != nil {
+			return err
+		}
+		if !hit {
+			return model.NotFound("管理员不存在")
+		}
+		if _, err := store.AdminBumpSessionVersion(r.Context(), tx, a.ID); err != nil {
+			return err
+		}
+		return h.auditTx(r, tx, actAdminPassword, a.Username, map[string]any{"id": a.ID, "generated": generated})
+	})
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindAdmin, a.ID); err != nil {
+		// 口令已改、会话版本号已变（旧会话过不了 RequireAdmin）；Redis 里的清理失败仍要让操作者知道
+		httpx.Fail(w, r, fmt.Errorf("admin: 口令已重置，但吊销其会话失败：%w", err))
+		return
+	}
 	_ = h.a.Auth.Unlock(r.Context(), auth.KindAdmin, strings.ToLower(a.Username))
-	h.audit(r, actAdminPassword, a.Username, map[string]any{"id": a.ID})
 	data := map[string]any{"generated": generated}
 	if generated {
 		data["password"] = in.Password
@@ -767,8 +838,11 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		if _, err := store.AdminUpdate(r.Context(), tx, a.ID, store.Fields{"totp_secret": nil, "totp_enabled": false}); err != nil {
 			return err
 		}
-		_, err := store.AdminBumpSessionVersion(r.Context(), tx, a.ID)
-		return err
+		if _, err := store.AdminBumpSessionVersion(r.Context(), tx, a.ID); err != nil {
+			return err
+		}
+		// 审计与改动同一事务
+		return h.auditTx(r, tx, actAdminTOTPReset, a.Username, map[string]any{"id": a.ID, "was_enabled": a.TOTPEnabled})
 	})
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -778,7 +852,6 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	h.audit(r, actAdminTOTPReset, a.Username, map[string]any{"id": a.ID})
 	httpx.OK(w, nil)
 }
 
@@ -898,7 +971,27 @@ const (
 	maxJobInterval = 30 * 24 * 3600
 )
 
-// PUT /jobs/{name} {enabled?, interval_seconds?}
+// destructiveJobs 是会删除数据的任务：手动触发它们仅超级管理员可用，并且要二次验证。
+// （保留天数本身有下限，见 sysconf 的数据清理分组；这里防的是「调低保留期后立刻手动跑一次清理」。）
+var destructiveJobs = map[string]bool{"cleanup": true, "messaging_clean": true}
+
+// destructiveJobGuard 给 POST /jobs/{name}/run 用：清理类任务走「超管 + 二次验证」，其它任务原样放行。
+func (h *handler) destructiveJobGuard(next http.Handler) http.Handler {
+	guarded := h.reauth(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !destructiveJobs[chi.URLParam(r, "name")] {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !me(r).IsSuper {
+			httpx.Fail(w, r, model.Forbidden("清理类任务只有超级管理员可以手动运行"))
+			return
+		}
+		guarded.ServeHTTP(w, r)
+	})
+}
+
+// PUT /jobs/{name} {enabled?, interval_seconds?} 仅超级管理员，需二次验证。
 func (h *handler) jobUpdate(w http.ResponseWriter, r *http.Request) {
 	name, err := jobName(r)
 	if err != nil {

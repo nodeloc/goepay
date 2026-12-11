@@ -46,21 +46,23 @@ func (h *handler) mountProfitShare(r chi.Router) {
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(perm(model.PermProfitShareManage), h.limit("ps-manage", 60, time.Minute))
-		r.Post("/profit-share/receivers", h.psReceiverCreate)
-		r.Put("/profit-share/receivers/{id}", h.psReceiverUpdate)
+		// 接收方决定分出去的钱打给谁、按什么比例；查看完整账号与姓名同样敏感：二次验证
+		r.With(h.reauth).Post("/profit-share/receivers", h.psReceiverCreate)
+		r.With(h.reauth).Put("/profit-share/receivers/{id}", h.psReceiverUpdate)
 		r.Delete("/profit-share/receivers/{id}", h.psReceiverDelete)
-		r.Post("/profit-share/receivers/{id}/reveal", h.psReceiverReveal)
+		r.With(h.reauth).Post("/profit-share/receivers/{id}/reveal", h.psReceiverReveal)
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(perm(model.PermProfitShareOperate), h.limit("ps-operate", 60, time.Minute))
-		r.Post("/profit-share/orders/{share_no}/submit", h.psOp(actPSSubmit, func(ctx context.Context, no, op string) (*model.PSOrder, error) {
+		// 人工发起分账 / 回退会让上游实际划款：二次验证；查询、取消、完结不往外划钱
+		r.With(h.reauth).Post("/profit-share/orders/{share_no}/submit", h.psOp(actPSSubmit, func(ctx context.Context, no, op string) (*model.PSOrder, error) {
 			return h.a.ProfitShare.Submit(ctx, no, true, op)
 		}))
 		r.Post("/profit-share/orders/{share_no}/query", h.psOp(actPSQuery, func(ctx context.Context, no, _ string) (*model.PSOrder, error) {
 			return h.a.ProfitShare.Query(ctx, no)
 		}))
 		r.Post("/profit-share/orders/{share_no}/cancel", h.psOp(actPSCancel, h.a.ProfitShare.Cancel))
-		r.Post("/profit-share/orders/{share_no}/return", h.psOp(actPSReturn, h.a.ProfitShare.Return))
+		r.With(h.reauth).Post("/profit-share/orders/{share_no}/return", h.psOp(actPSReturn, h.a.ProfitShare.Return))
 		r.Post("/profit-share/orders/{share_no}/finish", h.psOp(actPSFinish, func(ctx context.Context, no, _ string) (*model.PSOrder, error) {
 			return h.a.ProfitShare.Finish(ctx, no, true)
 		}))

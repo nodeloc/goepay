@@ -6,6 +6,7 @@ package plugins
 import (
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/channel/alipay"
+	"github.com/nodeloc/goepay/internal/channel/chutil"
 	"github.com/nodeloc/goepay/internal/channel/epay"
 	"github.com/nodeloc/goepay/internal/channel/mock"
 	"github.com/nodeloc/goepay/internal/channel/paypal"
@@ -21,6 +22,10 @@ import (
 // 进程启动时调用一次；重复调用会因插件重名而 panic（与 channel.Register 的约定一致）。
 func RegisterAll(deps channel.Deps, enableMock bool) {
 	deps = deps.WithDefaults()
+	// 生产环境（AllowInsecureHTTP 为 false）：通道参数里覆盖的接口 / 网关地址必须是 https
+	chutil.RequireHTTPS(!deps.AllowInsecureHTTP)
+	// 通道请求不跟随重定向：带密钥的请求只发往配置的地址
+	deps.HTTP = chutil.NoRedirect(deps.HTTP)
 	// 每个插件拿到一个按插件名记录上游耗时与错误的客户端（共享同一个连接池）
 	channel.Register(alipay.New(deps.WithMetrics("alipay")))
 	channel.Register(wxpay.New(deps.WithMetrics("wxpay")))

@@ -223,6 +223,8 @@ func (h *handler) writeChannel(w http.ResponseWriter, r *http.Request, c *model.
 		} else {
 			out["config"], out["config_masked"], out["config_set"] = maskedConfig(p.Info, cfg)
 		}
+		// 这些参数（接口地址、验签公钥 / 证书）改动时，已保存的密钥必须在同一次保存里重新填写
+		out["trust_inputs"] = trustInputKeys(p.Info.Inputs)
 	}
 	refsInfo, err := store.ChannelRefsGet(ctx, h.a.Pool, c.ID)
 	if err != nil {
@@ -246,7 +248,8 @@ func (h *handler) channelDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 // channelInput 是新增 / 编辑通道的入参；nil 字段表示不修改。
-// config 里密钥类字段留空（或原样提交掩码）表示保持不变。
+// config 里密钥类字段留空（或原样提交掩码）表示保持不变——但接口地址、验签公钥 / 证书这类信任类输入
+// 发生变化时，已保存的密钥必须在同一次提交里重新填写（见 channel_trust.go）。
 type channelInput struct {
 	PayTypeID    *int                   `json:"pay_type_id"`
 	Plugin       *string                `json:"plugin"`
@@ -282,9 +285,15 @@ func showIfMet(cond string, cfg map[string]string) bool {
 }
 
 // mergeConfig 把提交的参数合并到已有参数上并校验；返回新的参数与发生变化的密钥类字段名。
+// 编辑时若信任类输入有变化，已保存的密钥不再默认沿用：当前表单里可见的密钥项必须重新填写（否则报错并列出要填的项），
+// 当前不可见（显示条件不成立）的密钥项直接清空，免得它们日后被悄悄带到新的地址上。
 func mergeConfig(info channel.Info, old, in map[string]string, create bool) (map[string]string, []string, error) {
 	cfg := make(map[string]string, len(info.Inputs))
 	var changedSecrets []string
+	var trustChanged, reenter []channel.Input
+	if !create {
+		trustChanged, reenter = secretsToReenter(info.Inputs, storedFromPlain(info.Inputs, old), in)
+	}
 	for _, def := range info.Inputs {
 		cur := old[def.Key]
 		v, given := in[def.Key]
@@ -304,6 +313,20 @@ func mergeConfig(info channel.Info, old, in map[string]string, create bool) (map
 			return nil, nil, model.BadRequest("「%s」内容过长", def.Label)
 		}
 		cfg[def.Key] = v
+	}
+	if len(reenter) > 0 {
+		var visible []channel.Input
+		for _, def := range reenter {
+			if showIfMet(def.ShowIf, cfg) {
+				visible = append(visible, def)
+				continue
+			}
+			cfg[def.Key] = ""
+			changedSecrets = append(changedSecrets, def.Key)
+		}
+		if len(visible) > 0 {
+			return nil, nil, reentryError(trustChanged, visible)
+		}
 	}
 	for _, def := range info.Inputs {
 		v := cfg[def.Key]
@@ -452,6 +475,9 @@ func (in *channelInput) build(h *handler, r *http.Request, cur *model.Channel) (
 	if cur == nil || in.Config != nil {
 		cfg, ch, err := mergeConfig(info, old, in.Config, cur == nil)
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkEndpointValues(info.Inputs, cfg, h.a.Cfg.IsProd()); err != nil {
 			return nil, nil, err
 		}
 		changed = ch
@@ -625,7 +651,8 @@ func (h *handler) channelDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /channels/{id}/test {amount, merchant_id?, device?}
-// 用指定通道创建一笔测试订单（BizTest），返回买家支付页地址。收款商户取入参，未给时用系统设置「测试支付收款商户」。
+// 用指定通道创建一笔测试订单（BizTest），返回买家支付页地址。收款商户固定为系统设置「测试支付收款商户」；
+// 没有配置时仅超级管理员可以用 merchant_id 指定。单笔不超过 1000 元。
 func (h *handler) channelTest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	c, err := h.loadChannel(r)
@@ -649,10 +676,20 @@ func (h *handler) channelTest(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, model.BadRequest("测试金额不能超过 1000 元"))
 		return
 	}
-	if in.MerchantID == 0 {
-		in.MerchantID = h.a.Conf.GetInt(ctx, sysconf.KeyTestPayMerchantID)
-	}
-	if in.MerchantID <= 0 {
+	// 测试订单付成功后会像普通订单一样给收款商户入账，所以收款商户不能随便指定：
+	// 配置了「测试支付收款商户」（仅超管可改）时只能记到它名下；没配置时只有超级管理员可以指定商户发起
+	testMID := h.a.Conf.GetInt(ctx, sysconf.KeyTestPayMerchantID)
+	switch {
+	case testMID > 0:
+		if in.MerchantID != 0 && in.MerchantID != testMID {
+			httpx.Fail(w, r, model.Rejected("测试订单只能记到系统设置里的「测试支付收款商户」（商户 %d）名下", testMID))
+			return
+		}
+		in.MerchantID = testMID
+	case !me(r).IsSuper:
+		httpx.Fail(w, r, model.Rejected("尚未配置「测试支付收款商户」，请联系超级管理员在系统设置里配置后再测试"))
+		return
+	case in.MerchantID <= 0:
 		httpx.Fail(w, r, model.Rejected("请指定收款商户，或先在系统设置里配置「测试支付收款商户」"))
 		return
 	}

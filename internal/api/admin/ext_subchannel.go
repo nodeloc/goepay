@@ -40,14 +40,15 @@ func (h *handler) mountSubChannels(r chi.Router) {
 		r.Get("/channels/{id}/sub-inputs", h.subInputs)
 	})
 	r.Group(func(r chi.Router) {
-		r.Use(perm(model.PermSubChannelEdit), h.limit("subchannel", 120, time.Minute))
+		// 子通道是商户自己的收款参数：换成别人的参数，这个商户之后的收款就进了别人的账户。写操作都要二次验证
+		r.Use(perm(model.PermSubChannelEdit), h.limit("subchannel", 120, time.Minute), h.reauth)
 		r.Post("/sub-channels", h.subCreate)
 		r.Put("/sub-channels/{id}", h.subUpdate)
 		r.Post("/sub-channels/{id}/status", h.subSetStatus)
 		r.Post("/sub-channels/{id}/review", h.subReview)
 		r.Delete("/sub-channels/{id}", h.subDelete)
 	})
-	r.With(perm(model.PermChannelEdit)).Put("/channels/{id}/features", h.channelFeatures)
+	r.With(perm(model.PermChannelEdit), h.reauth).Put("/channels/{id}/features", h.channelFeatures)
 }
 
 // subItem 是子通道在列表 / 详情里的形状。
@@ -286,6 +287,23 @@ func (h *handler) subUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.ChannelID, in.MerchantID = 0, 0
+	if in.Config != nil {
+		// 与支付通道相同的规则：验签公钥 / 证书类参数有变化时，已保存的密钥必须重新填写（见 channel_trust.go）
+		cur, err := h.a.SubChannel.Get(r.Context(), id, 0)
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		if _, inputs, err := h.a.SubChannel.SubInputs(r.Context(), cur.ChannelID); err == nil {
+			if v := h.a.SubChannel.View(r.Context(), cur, inputs); v.ConfigError == "" {
+				old := storedConfig{plain: v.Config, set: v.ConfigSet, masked: v.ConfigMasked}
+				if err := checkSecretReentry(inputs, old, in.Config); err != nil {
+					httpx.Fail(w, r, err)
+					return
+				}
+			}
+		}
+	}
 	sc, secrets, err := h.a.SubChannel.Update(r.Context(), id, in.toService(), 0)
 	if err != nil {
 		httpx.Fail(w, r, err)

@@ -903,13 +903,16 @@ func TestAnnouncementsJobsInfoAudit(t *testing.T) {
 	if !strings.Contains(string(rawJobs), `"name":"test_job"`) || !strings.Contains(string(rawJobs), `"last_status_name":"未运行"`) {
 		t.Fatalf("任务列表不符：%s", jl.Raw)
 	}
-	j := c.put("/jobs/test_job", map[string]any{"enabled": false, "interval_seconds": 300}).ok()
+	// 启停任务、改间隔仅超级管理员（见 TestJobsSuperOnlyAndDestructiveRun）
+	c.put("/jobs/test_job", map[string]any{"enabled": false}).fail(http.StatusForbidden, 0)
+	su, _ := e.super()
+	j := su.put("/jobs/test_job", map[string]any{"enabled": false, "interval_seconds": 300}).ok()
 	if j.boolean("enabled") || j.num("interval_seconds") != 300 {
 		t.Fatalf("修改任务不符：%s", j.Raw)
 	}
-	c.put("/jobs/test_job", map[string]any{"interval_seconds": 1}).fail(http.StatusBadRequest, 0)
-	c.put("/jobs/test_job", map[string]any{}).fail(http.StatusBadRequest, 0)
-	c.put("/jobs/no_such_job", map[string]any{"enabled": true}).fail(http.StatusNotFound, 0)
+	su.put("/jobs/test_job", map[string]any{"interval_seconds": 1}).fail(http.StatusBadRequest, 0)
+	su.put("/jobs/test_job", map[string]any{}).fail(http.StatusBadRequest, 0)
+	su.put("/jobs/no_such_job", map[string]any{"enabled": true}).fail(http.StatusNotFound, 0)
 	run := c.post("/jobs/test_job/run", nil).ok()
 	if run.at("next_run_at") == nil {
 		t.Fatalf("立即运行应把下次运行时间置为现在：%s", run.Raw)
@@ -940,7 +943,8 @@ func TestAnnouncementsJobsInfoAudit(t *testing.T) {
 
 func TestAdminManagement(t *testing.T) {
 	e := setup(t)
-	c, me := e.super()
+	c0, me := e.super()
+	c := c0.sudo() // 管理员账号管理每次都要本人密码（见 TestAdminManagementReauth）
 
 	// 仅超管：即使拥有 system.admin 权限点的普通管理员也不行
 	e.as(e.newAdmin(model.PermSystemAdmin, model.PermSystemConfig)).get("/admins").fail(http.StatusForbidden, 0)
@@ -1028,7 +1032,7 @@ func TestLastSuperAdminProtected(t *testing.T) {
 	e := setup(t)
 	// 两个超管并发互相取消对方的超管身份：至少保留一个
 	a1, a2 := e.newAdmin(), e.newAdmin()
-	c1, c2 := e.as(a1), e.as(a2)
+	c1, c2 := e.as(a1).sudo(), e.as(a2).sudo()
 	var wg sync.WaitGroup
 	var s1, s2 int
 	wg.Add(2)

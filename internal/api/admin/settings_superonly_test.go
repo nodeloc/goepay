@@ -50,9 +50,9 @@ func TestSettingsSuperOnly(t *testing.T) {
 	}
 	// 普通管理员整组保存（带上未改动的超管项）不受影响
 	conf.put("/settings", map[string]any{"values": map[string]any{
-		sysconf.KeySMTPHost: "smtp.example.com", sysconf.KeySMTPPort: 465, sysconf.KeySMTPSSL: true, sysconf.KeySMTPFrom: "noreply@example.com",
+		sysconf.KeySMTPHost: "smtp.example.com", sysconf.KeySMTPPort: 465, sysconf.KeySMTPSSL: true, sysconf.KeySiteName: "示例支付",
 	}}).ok()
-	if e.a.Conf.GetString(e.ctx, sysconf.KeySMTPFrom) != "noreply@example.com" {
+	if e.a.Conf.GetString(e.ctx, sysconf.KeySiteName) != "示例支付" {
 		t.Fatal("普通项应保存")
 	}
 	// 列表里标出 super_only

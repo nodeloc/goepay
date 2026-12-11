@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nodeloc/goepay/internal/app"
 	"github.com/nodeloc/goepay/internal/db"
@@ -418,19 +421,6 @@ func (h *handler) merchantUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := store.MerchantUpdate(r.Context(), h.a.Pool, cur.ID, f); err != nil {
-		httpx.Fail(w, r, uniqueErr(err, "邮箱或手机号已被其它商户使用"))
-		return
-	}
-	h.a.Trade.InvalidateMerchant(r.Context(), cur.ID)
-	// 封禁商户：立即下线其全部会话（失败要让操作者知道：封禁已生效，但旧会话可能还能用）
-	if st, ok := f["status"].(int16); ok && st == model.MerchantBanned && cur.Status != model.MerchantBanned {
-		if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, cur.ID); err != nil {
-			h.audit(r, actMerchantUpdate, idStr(cur.ID), map[string]any{"status": st, "revoke_failed": true})
-			httpx.Fail(w, r, fmt.Errorf("admin: 商户已封禁，但下线其会话失败：%w", err))
-			return
-		}
-	}
 	keys := make([]string, 0, len(f))
 	for k := range f {
 		keys = append(keys, k)
@@ -453,12 +443,58 @@ func (h *handler) merchantUpdate(w http.ResponseWriter, r *http.Request) {
 	if st, ok := f["settle_type"].(int16); ok && st != cur.SettleType {
 		detail["settle_type"] = map[string]int16{"old": cur.SettleType, "new": st}
 	}
+	// 登录邮箱 / 手机号是找回密码、验证码登录的凭据：同样记下打码后的新旧值
+	identityChanged := false
+	for _, col := range []struct {
+		name string
+		old  *string
+	}{{"email", cur.Email}, {"phone", cur.Phone}} {
+		if slices.Contains(changed, col.name) {
+			nv, _ := f[col.name].(string)
+			detail[col.name] = map[string]string{"old": secret.Mask(strOr(col.old), 3), "new": secret.Mask(nv, 3)}
+			identityChanged = true
+		}
+	}
+	if kt, ok := f["key_type"].(int16); ok && kt != cur.KeyType {
+		detail["key_type"] = map[string]int16{"old": cur.KeyType, "new": kt}
+	}
 	if len(changed) > 0 {
 		detail["security_fields"] = changed
 	}
-	h.audit(r, actMerchantUpdate, idStr(cur.ID), detail)
+	// 改动与审计同一事务：审计写不进去，商户资料也不会被改
+	err = db.InTx(r.Context(), h.a.Pool, func(tx pgx.Tx) error {
+		if _, err := store.MerchantUpdate(r.Context(), tx, cur.ID, f); err != nil {
+			return uniqueErr(err, "邮箱或手机号已被其它商户使用")
+		}
+		return h.auditTx(r, tx, actMerchantUpdate, idStr(cur.ID), detail)
+	})
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	h.a.Trade.InvalidateMerchant(r.Context(), cur.ID)
+	// 封禁商户、或由管理员改了登录邮箱 / 手机号：立即下线其全部会话
+	// （失败要让操作者知道：改动已生效，但旧会话可能还能用）
+	banned := false
+	if st, ok := f["status"].(int16); ok {
+		banned = st == model.MerchantBanned && cur.Status != model.MerchantBanned
+	}
+	if banned || identityChanged {
+		if _, err := h.a.Auth.RevokeAll(r.Context(), auth.KindMerchant, cur.ID); err != nil {
+			h.audit(r, actMerchantUpdate, idStr(cur.ID), map[string]any{"fields": keys, "revoke_failed": true})
+			if banned {
+				httpx.Fail(w, r, fmt.Errorf("admin: 商户已封禁，但下线其会话失败：%w", err))
+			} else {
+				httpx.Fail(w, r, fmt.Errorf("admin: 商户登录邮箱 / 手机号已修改，但下线其会话失败：%w", err))
+			}
+			return
+		}
+	}
 	if on, ok := f["transfer_enabled"].(bool); ok && on && !cur.TransferEnabled {
 		h.securityAlert(r, "开启商户代付", cur.ID, "商户的代付 API 已开启，可用签名请求从商户余额向外付款")
+	}
+	if identityChanged {
+		h.securityAlert(r, "修改商户登录邮箱 / 手机号", cur.ID, "管理员修改了商户的登录邮箱或手机号（可用于找回密码、验证码登录），该商户的全部会话已下线")
 	}
 	m, err := store.MerchantGet(r.Context(), h.a.Pool, cur.ID)
 	if err != nil {
@@ -595,11 +631,21 @@ func (h *handler) unlockMerchant(r *http.Request, m *model.Merchant) {
 // ---------------------------------------------------------------- 商户安全设置（merchant.security）
 
 // securityFields 是属于「商户安全设置」的列：修改它们需要 merchant.security 权限，并再次输入本人登录密码。
+// 登录邮箱 / 手机号是找回密码与验证码登录的凭据（改成自己的就能走公开的找回密码流程接管商户），
+// 签名方式决定接口认哪种签名（从「仅 RSA」降回「不限」等于重新允许 MD5 密钥签名）；
 // 代付开关与密钥登录直接决定「谁能动商户的钱 / 登录商户后台」，结算账户决定钱打到哪里。
-var securityFields = []string{"transfer_enabled", "key_login", "settle_type", "settle_account", "settle_name"}
+var securityFields = []string{"email", "phone", "key_type", "transfer_enabled", "key_login", "settle_type", "settle_account", "settle_name"}
+
+// strOr 取可空字符串列的值，NULL 视为空串。
+func strOr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
 
 // securityChanges 返回 f 中实际改变了的安全字段。cur 为 nil 表示新建商户：只有打开代付 / 密钥登录算数
-// （新商户的结算信息由管理员代填属于正常业务）。
+// （新商户的邮箱、手机号、结算信息由管理员代填属于正常业务，不存在「接管已有商户」的问题）。
 func securityChanges(f store.Fields, cur *model.Merchant) []string {
 	var out []string
 	for _, col := range securityFields {
@@ -613,6 +659,14 @@ func securityChanges(f store.Fields, cur *model.Merchant) []string {
 			changed = isBool && b
 		} else {
 			switch col {
+			case "email":
+				nv, _ := v.(string)                                // 清空时 v 为 nil
+				changed = !strings.EqualFold(nv, strOr(cur.Email)) // 只是大小写规整不算修改
+			case "phone":
+				nv, _ := v.(string)
+				changed = nv != strOr(cur.Phone)
+			case "key_type":
+				changed = v.(int16) != cur.KeyType
 			case "transfer_enabled":
 				changed = v.(bool) != cur.TransferEnabled
 			case "key_login":
@@ -635,7 +689,7 @@ func securityChanges(f store.Fields, cur *model.Merchant) []string {
 // requireMerchantSecurity 要求当前管理员拥有 merchant.security 权限，并再次校验其登录密码。
 func (h *handler) requireMerchantSecurity(r *http.Request, password string) error {
 	if !me(r).HasPerms(model.PermMerchantSecurity) {
-		return model.Forbidden("修改代付开关、密钥登录或结算账户需要「商户安全设置」权限")
+		return model.Forbidden("修改登录邮箱 / 手机号、签名方式、代付开关、密钥登录或结算账户需要「商户安全设置」权限")
 	}
 	_, err := h.verifyMyPassword(r, password)
 	return err
