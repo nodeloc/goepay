@@ -812,8 +812,8 @@ components:
           required: [trade_no, pay_type, pay_info]
           properties:
             trade_no: { type: string }
-            pay_type: { type: string, enum: [jump, html, qrcode, urlscheme, jsapi, app, scan] }
-            pay_info: { type: string, description: 跳转地址、HTML、二维码内容，或调起参数的 JSON 字符串 }
+            pay_type: { type: string, enum: [jump, qrcode, urlscheme, jsapi, app, scan], description: 上游返回表单时与易支付一样返回 jump（平台支付页地址），不返回 html }
+            pay_info: { type: string, description: 跳转地址、二维码内容，或调起参数的 JSON 字符串 }
 
     # ---------------------------------------------------------------- V2 查询 / 退款
     V2OrderRefRequest:

@@ -315,6 +315,16 @@ func TestV2CreateVariants(t *testing.T) {
 	wantCode(t, r, 0, "")
 	wantField(t, r, "pay_type", "jump")
 
+	// 上游返回表单 HTML（如支付宝电脑网站支付）：与易支付一样返回平台支付页地址，不返回 html
+	e.exec(`UPDATE channels SET config = $1 WHERE id = $2`, `{"secret":"`+mockSecret+`","submit_result":"html"}`, e.ch.ID)
+	e.a.Trade.InvalidateChannels(e.ctx)
+	r = create(func(p map[string]string) { p["device"] = "pc" })
+	wantCode(t, r, 0, "")
+	wantField(t, r, "pay_type", "jump")
+	wantField(t, r, "pay_info", e.a.Trade.PageURL(e.ctx, "submit", r.str("trade_no")))
+	e.exec(`UPDATE channels SET config = $1 WHERE id = $2`, `{"secret":"`+mockSecret+`"}`, e.ch.ID)
+	e.a.Trade.InvalidateChannels(e.ctx)
+
 	// method=scan：付款码支付，不传 type 时按付款码前缀识别；同步支付成功并入账
 	r = create(func(p map[string]string) {
 		p["method"], p["auth_code"] = "scan", "281234567890123456"

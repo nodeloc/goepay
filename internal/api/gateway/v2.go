@@ -194,7 +194,9 @@ func (h *handler) v2Create(r *http.Request, v *verified) (obj, error) {
 	case channel.ResultJump, channel.ResultURLScheme:
 		out = append(out, kv{"pay_info", res.URL})
 	case channel.ResultHTML:
-		out = append(out, kv{"pay_info", res.HTML})
+		// 与易支付一致：接口下单不把上游表单 HTML 交给商户（易支付各插件的 mapi 在这种场景返回
+		// pay/submit 页面地址），由平台支付页渲染表单。不少商户端只认 jump / qrcode 等类型。
+		return jump()
 	case channel.ResultQRCode:
 		out = append(out, kv{"pay_info", res.QRCode})
 	case channel.ResultScan:

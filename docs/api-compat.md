@@ -185,7 +185,7 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
 
 | 项目 | 说明 |
 | --- | --- |
-| `pay_type` 为 `wxplugin`、`wxapp` | 统一下单只会返回 `jump`、`html`、`qrcode`、`urlscheme`、`jsapi`、`app`、`scan` |
+| `pay_type` 为 `html`、`wxplugin`、`wxapp` | 统一下单只会返回 `jump`、`qrcode`、`urlscheme`、`jsapi`、`app`、`scan`。上游返回表单（如支付宝电脑网站支付）时与易支付一样返回 `jump`，`pay_info` 是平台支付页地址 |
 | 订单状态 4（预授权） | 订单状态只有 0 未支付、1 已支付、2 已退款（含部分）、3 已冻结 |
 | 代付凭证接口 | `/api/transfer/proof` 不存在，返回 `No Route` |
 | 买家实名 / 年龄限制 | 见 2.8 |
