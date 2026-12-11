@@ -10,7 +10,7 @@ IPDB_DIR  ?= data
 IPDB_BASE ?= https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data
 
 .DEFAULT_GOAL := help
-.PHONY: help web all build test test-race lint fmt migrate run worker dev-up dev-down tidy ipdb
+.PHONY: help web all build test test-race lint fmt migrate run worker dev-up dev-down tidy ipdb licenses web-test
 
 help: ## 显示帮助
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-10s %s\n", $$1, $$2}'
@@ -51,6 +51,12 @@ dev-up: ## 启动本地依赖（PostgreSQL、Redis，仅绑定 127.0.0.1）
 
 dev-down: ## 停止本地依赖（保留数据卷）
 	$(COMPOSE) down
+
+licenses: ## 重新生成 THIRD_PARTY_LICENSES.md（需要已执行 pnpm -C web install；新增 / 升级依赖后运行并提交）
+	scripts/gen-third-party-licenses.sh
+
+web-test: ## 运行前端单元测试（vitest）
+	pnpm -C web test
 
 tidy: ## 整理 go.mod（-e：模块缓存不完整或离线时不中断）
 	$(GO) mod tidy -e

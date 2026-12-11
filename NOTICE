@@ -2,3 +2,12 @@ GoePay
 Copyright 2026 The GoePay Authors
 
 This product is licensed under the Apache License, Version 2.0.
+
+This product includes third-party software, statically linked into the
+goepay binary and bundled into the embedded web UI, which is licensed under
+its own terms (MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0 and MPL-2.0).
+The complete list of components, versions and license texts, together with
+source code availability for the MPL-2.0 component
+(github.com/go-sql-driver/mysql, used unmodified), is in
+THIRD_PARTY_LICENSES.md. Docker images ship these files under
+/usr/share/doc/goepay/.
