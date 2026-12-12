@@ -35,7 +35,8 @@ func TestVerifyErrors(t *testing.T) {
 	// 签名
 	wantCode(t, e.post("/api/pay/query", map[string]string{"pid": pidOf(e.m), "trade_no": "1", "sign": "x"}), -3, "时间戳(timestamp)字段不能为空")
 	wantCode(t, e.post("/api/pay/query", map[string]string{"pid": pidOf(e.m), "trade_no": "1", "timestamp": "abc", "sign": "x"}), -3, "时间戳字段不正确")
-	for _, skew := range []int64{-301, 301} {
+	// 明显超出 ±300 秒的窗口：用 ±301 时，签名与请求跨过一个整秒就会落回窗口边界（相差恰好 300 秒）而被接受
+	for _, skew := range []int64{-360, 360} {
 		p := map[string]string{"pid": pidOf(e.m), "trade_no": "1", "timestamp": strconv.FormatInt(time.Now().Unix()+skew, 10)}
 		p["sign"] = merchantRSASign(t, p, e.priv)
 		wantCode(t, e.post("/api/pay/query", p), -3, "时间戳字段不正确")
