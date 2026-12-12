@@ -20,7 +20,7 @@ func TestRegisterAll(t *testing.T) {
 	t.Cleanup(channel.Reset)
 
 	RegisterAll(channel.Deps{}, false)
-	if got := names(); got != "alipay,epay,paypal,stripe,wxpay,wxpayn" {
+	if got := names(); got != "alipay,bepusdt,epay,paypal,stripe,wxpay,wxpayn" {
 		t.Fatalf("未开启 mock 时注册了 %s", got)
 	}
 	if _, ok := channel.Get("mock"); ok {
@@ -29,7 +29,7 @@ func TestRegisterAll(t *testing.T) {
 
 	channel.Reset()
 	RegisterAll(channel.Deps{}, true)
-	if got := names(); got != "alipay,epay,mock,paypal,stripe,wxpay,wxpayn" {
+	if got := names(); got != "alipay,bepusdt,epay,mock,paypal,stripe,wxpay,wxpayn" {
 		t.Fatalf("开启 mock 时注册了 %s", got)
 	}
 
@@ -85,7 +85,7 @@ func TestSubIdentWhitelist(t *testing.T) {
 		"wxpay":  "sub_mch_id,sub_appid",
 		"wxpayn": "sub_mchid,sub_appid",
 		"mock":   "refund_result,sub_mchid,app_auth_token",
-		"epay":   "", "paypal": "", "stripe": "",
+		"epay":   "", "paypal": "", "stripe": "", "bepusdt": "",
 	}
 	// 这些键是验签 / 签名所用的凭证，任何时候都不能进白名单
 	credentials := map[string]bool{

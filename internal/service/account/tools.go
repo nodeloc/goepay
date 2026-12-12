@@ -17,7 +17,7 @@ import (
 // TestPayMaxAmount 是商户中心单笔测试支付的金额上限（测试支付只用于验证收款链路）。
 const TestPayMaxAmount money.Amount = 100_00
 
-var payTypeNameRe = regexp.MustCompile(`^[a-z0-9_]{1,20}$`)
+var payTypeNameRe = regexp.MustCompile(`^[a-z0-9_.]{1,32}$`)
 
 // ToolOrderInput 是测试支付 / 余额充值的下单入参。
 type ToolOrderInput struct {

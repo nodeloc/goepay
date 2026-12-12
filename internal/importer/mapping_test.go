@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/channel/bepusdt"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/service/auth"
@@ -729,6 +730,20 @@ func TestMapChannelConfig(t *testing.T) {
 		t.Errorf("不对：%+v", res)
 	}
 
+	// BEpusdt：接口地址与令牌改名，其余同名带入（用真实插件的参数定义，改名时这里会失败）
+	bep := bepusdt.New(channel.Deps{}).Info()
+	res = mapChannelConfig(map[string]string{"appurl": "https://usdt.example.com/", "appkey": "tok", "address": "", "timeout": "1200",
+		"rate": "~1.02", "fiat": "CNY"}, &bep, read)
+	want = map[string]string{"apiurl": "https://usdt.example.com/", "token": "tok", "timeout": "1200", "rate": "~1.02", "fiat": "CNY"}
+	for k, v := range want {
+		if res.Config[k] != v {
+			t.Errorf("bepusdt：%s = %q，期望 %q", k, res.Config[k], v)
+		}
+	}
+	if len(res.Unmapped) != 0 || len(res.Missing) != 0 {
+		t.Errorf("bepusdt：不应有无法映射或缺失的参数：%+v", res)
+	}
+
 	// GoePay 没有的插件：参数原样保留
 	src := map[string]string{"a": "1", "b": "2"}
 	res = mapChannelConfig(src, nil, read)
@@ -753,7 +768,8 @@ func TestFilterAppTypes(t *testing.T) {
 
 // 内置插件的参数名变更时提醒同步更新映射表：映射的目标 key 必须是插件真实存在的参数。
 func TestPluginKeyMapsTargetsAreConsistent(t *testing.T) {
-	for name, info := range map[string]channel.Info{"alipay": fakeAlipay, "wxpay": fakeWxpay, "epay": fakeEpay} {
+	for name, info := range map[string]channel.Info{"alipay": fakeAlipay, "wxpay": fakeWxpay, "epay": fakeEpay,
+		"bepusdt": bepusdt.New(channel.Deps{}).Info()} {
 		inputs := map[string]bool{}
 		for _, in := range info.Inputs {
 			inputs[in.Key] = true

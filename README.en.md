@@ -24,6 +24,7 @@ Most of the documentation is written in Chinese, because the primary audience is
 >
 > - **Tested with live merchant accounts:** small payments, callbacks and refunds through Alipay (public-key mode) and WeChat Pay APIv2; payment, callback, return redirect, query and refund through the epay upstream plugin (`epay`) against a live epay site.
 > - **Tested in the providers' sandbox / test mode:** PayPal (sandbox) order creation, capture, webhook verification, query and refund; Stripe (test mode) card payment, webhook verification, query, close and refund.
+> - **Tested against a real gateway, without an on-chain transfer:** `bepusdt` has run order creation, callback verification, query and cancel against a live BEpusdt instance (v1.24.4); the payment itself was triggered with BEpusdt's manual "mark as paid" function, not a real on-chain transfer.
 > - **Tested only against simulated servers:** WeChat Pay APIv3 (`wxpayn`), payouts / profit sharing / complaints in the Alipay and WeChat Pay plugins, and service-provider mode plus the onboarding plugins (WeChat Pay sub-merchant applyments, Alipay third-party app authorisation). Request signing, response verification and callback parsing follow each provider's public documentation and are checked independently by fake upstreams in the tests, but real-world behaviour may still differ.
 > - Before taking real payments, run the full flow — payment, callback, refund, and any payout / profit-sharing / complaint features you rely on — with small amounts on your own merchant account.
 > - If you find a mismatch with a real provider, please open an issue or a pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
@@ -36,7 +37,7 @@ Most of the documentation is written in Chinese, because the primary audience is
 | --- | --- |
 | Merchant API | **V1** (MD5): `/submit.php`, `/mapi.php`, `/api.php` (query, settlements, orders, refund); **V2** (RSA-SHA256): `/api/pay/submit\|create\|query\|refund\|refundquery\|close`, `/api/merchant/info\|orders`, `/api/transfer/submit\|query\|balance`. Compatible with the epay protocol; differences are listed in [api-compat.md](docs/api-compat.md) (Chinese) |
 | Payment pages | Cashier (buyer picks a method), QR page (server-side QR code + status polling), redirect / H5, WeChat in-app JSAPI (OAuth for openid), Alipay in-app JSAPI, return and result pages, merchant pay codes, developer docs at `/doc` |
-| Channel plugins | `alipay`, `wxpay` (WeChat Pay APIv2), `wxpayn` (WeChat Pay APIv3), `epay` (an upstream epay site), `paypal`, `stripe`; `mock` test channel (only registered when explicitly enabled). See the capability matrix below |
+| Channel plugins | `alipay`, `wxpay` (WeChat Pay APIv2), `wxpayn` (WeChat Pay APIv3), `epay` (an upstream epay site), `paypal`, `stripe`, `bepusdt` (USDT and other crypto through a BEpusdt gateway); `mock` test channel (only registered when explicitly enabled). See the capability matrix below |
 | Service-provider mode | The platform collects payments on behalf of sub-merchants as a service provider / third-party app: `wxpayn` `sp_mode` + `sub_mchid` / `sub_appid` (partner APIs), `wxpay` `sub_mch_id` / `sub_appid`, `alipay` app authorisation token `app_auth_token`. The platform channel holds the provider credentials; sub-channels only carry the sub-merchant identifiers (see [plugin-development.md](docs/plugin-development.md), Chinese) |
 | Routing | Payment types, channels (amount range, time window, daily amount / count limits, rate, cost), channel rotations (sequential / weighted), merchant group rules (per payment type: fixed channel / rotation / disabled, group rate) |
 | Funds | Fee borne by merchant or buyer, platform-collected funds credited to balance or direct-to-merchant channels charged a service fee, balance records, balance top-up |
@@ -82,6 +83,7 @@ Most of the documentation is written in Chinese, because the primary audience is
 | `epay` | ✓ | ✓ | ✓ | | ✓ | | | | |
 | `paypal` | ✓ | ✓ | ✓ | | ✓ | ✓ | | | |
 | `stripe` | ✓ | | ✓ | ✓ | ✓ | ✓ | | | |
+| `bepusdt` | ✓ | | ✓ | ✓ | | | | | |
 | `mock` (testing only) | ✓ | | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 Which of these capabilities have been verified against live or sandbox environments, and which only against simulated servers, is listed under [Project status](#project-status).

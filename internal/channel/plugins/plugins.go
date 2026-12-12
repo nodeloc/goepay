@@ -6,6 +6,7 @@ package plugins
 import (
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/channel/alipay"
+	"github.com/nodeloc/goepay/internal/channel/bepusdt"
 	"github.com/nodeloc/goepay/internal/channel/chutil"
 	"github.com/nodeloc/goepay/internal/channel/epay"
 	"github.com/nodeloc/goepay/internal/channel/mock"
@@ -15,7 +16,7 @@ import (
 	"github.com/nodeloc/goepay/internal/channel/wxpayn"
 )
 
-// RegisterAll 注册全部内置插件：alipay、wxpay（APIv2）、wxpayn（APIv3）、epay、paypal、stripe；
+// RegisterAll 注册全部内置插件：alipay、wxpay（APIv2）、wxpayn（APIv3）、epay、paypal、stripe、bepusdt；
 // enableMock 为 true 时额外注册测试通道 mock。
 // mock 通道能在没有真实付款的情况下把订单标记为已支付，生产环境必须保持关闭。
 //
@@ -33,6 +34,7 @@ func RegisterAll(deps channel.Deps, enableMock bool) {
 	channel.Register(epay.New(deps.WithMetrics("epay")))
 	channel.Register(paypal.New(deps.WithMetrics("paypal")))
 	channel.Register(stripe.New(deps.WithMetrics("stripe")))
+	channel.Register(bepusdt.New(deps.WithMetrics("bepusdt")))
 	if enableMock {
 		channel.Register(mock.New(deps.WithMetrics("mock")))
 	}

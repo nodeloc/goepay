@@ -39,6 +39,10 @@ var pluginKeyMaps = map[string]pluginKeyMap{
 		Rename: map[string]string{"appurl": "apiurl", "appid": "pid", "appkey": "key"},
 		Ignore: map[string]bool{"appswitch": true},
 	},
+	// BEpusdt（易支付的 bepusdt 插件）：接口地址与对接令牌的参数名不同，其余（收款地址、超时、汇率、法币）同名带入
+	"bepusdt": {
+		Rename: map[string]string{"appurl": "apiurl", "appkey": "token"},
+	},
 }
 
 // legacyChannelColumns 是很早期的易支付把通道参数直接放在列里的那几个字段（没有 config JSON 时回退使用）。

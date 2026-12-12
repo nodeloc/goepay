@@ -9,6 +9,7 @@ import (
 	"github.com/nodeloc/goepay/internal/applyment/wxpaysp"
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/channel/alipay"
+	"github.com/nodeloc/goepay/internal/channel/bepusdt"
 	"github.com/nodeloc/goepay/internal/channel/epay"
 	"github.com/nodeloc/goepay/internal/channel/mock"
 	"github.com/nodeloc/goepay/internal/channel/paypal"
@@ -34,6 +35,7 @@ func TestTrustInputs(t *testing.T) {
 		{"epay", epay.New(d).Info().Inputs, []string{"apiurl"}, []string{"apiurl"}},
 		{"paypal", paypal.New(d).Info().Inputs, []string{"api_base"}, []string{"mode", "webhook_id", "api_base"}},
 		{"stripe", stripe.New(d).Info().Inputs, []string{"api_base"}, []string{"api_base"}},
+		{"bepusdt", bepusdt.New(d).Info().Inputs, []string{"apiurl"}, []string{"apiurl"}},
 		{"mock", mock.New(d).Info().Inputs, nil, nil},
 		{"applyment/wxpay_sp", wxpaysp.New(d, nil).Info().Inputs, nil, nil},
 		{"applyment/alipay_auth", alipayauth.New(d, nil).Info().Inputs, []string{"auth_url"}, []string{"auth_url"}},

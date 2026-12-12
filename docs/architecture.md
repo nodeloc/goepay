@@ -67,7 +67,7 @@ api/*  （HTTP 适配：解析参数、鉴权、序列化）
 | `internal/model` | 领域结构体、状态枚举、业务错误、权限点 |
 | `internal/store` | 全部 SQL，按表分文件；接受连接池或事务 |
 | `internal/httpx` | 中间件（请求 ID、恢复、访问日志、限流、真实 IP、安全头、请求体上限）、响应助手、防 SSRF 的 HTTP 客户端 |
-| `internal/channel` | 通道插件接口与注册表；`alipay`、`wxpay`（APIv2）、`wxpayn`（APIv3）、`epay`、`paypal`、`stripe`、`mock`；公共工具 `chutil` |
+| `internal/channel` | 通道插件接口与注册表；`alipay`、`wxpay`（APIv2）、`wxpayn`（APIv3）、`epay`、`paypal`、`stripe`、`bepusdt`、`mock`；公共工具 `chutil` |
 | `internal/applyment` | 进件插件接口、注册表与动态表单（schema、校验、脱敏、GB/T 2260 省市）；`wxpaysp`（微信支付特约商户进件）、`alipayauth`（支付宝第三方应用授权）、`mock`；签名、验签与加密复用 `channel/wxpayn`、`channel/alipay` 导出的 `API`（`extapi.go`） |
 | `internal/service/*` | `trade`（下单、选路、入账、退款、关单、补单、商户回调）、`payout`（结算、代付）、`risk`、`stats`、`complaint`、`account`（商户注册、资料、密钥、域名）、`auth`（口令、会话、TOTP、CSRF、审计）、`sysconf`、`ledger`、`subchannel`、`profitshare`、`growth`（站内转账、用户组、保证金、邀请返利、实名审核）、`notice`（消息通知）、`smssend`、`oauthlogin`、`applyment`（商户进件） |
 | `internal/api/*` | `gateway`（商户接口与上游回调）、`paypage`（买家页面，`html/template`）、`admin`、`merchant` |

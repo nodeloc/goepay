@@ -116,8 +116,8 @@ func TestPayTypes(t *testing.T) {
 	ctx := testutil.Ctx(t)
 
 	all, err := store.PayTypeList(ctx, pool, false)
-	if err != nil || len(all) != 6 || all[0].Name != "alipay" {
-		t.Fatalf("初始 6 种支付方式（含默认关闭的 paypal / stripe）：%+v %v", all, err)
+	if err != nil || len(all) != 7 || all[0].Name != "alipay" || all[6].Name != "usdt" {
+		t.Fatalf("初始 7 种支付方式（含默认关闭的 paypal / stripe / usdt）：%+v %v", all, err)
 	}
 	enabled, _ := store.PayTypeList(ctx, pool, true)
 	if len(enabled) != 2 {

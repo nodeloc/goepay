@@ -1094,7 +1094,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | DELETE | `/wx-accounts/{id}` | `channel.edit` | 删除 |
 
 **支付方式**：`{"id": 1, "name": "alipay", "show_name": "支付宝", "device": 0, "sort": 1, "status": 1, "channel_count": 2}`
-（`channel_count` 只在列表里有）。字段：`name`（调用值：小写字母开头，小写字母 / 数字 / 下划线，2 ~ 32 位，唯一）、
+（`channel_count` 只在列表里有）。字段：`name`（调用值：小写字母开头，小写字母 / 数字 / 下划线 / 点号，2 ~ 32 位，唯一）、
 `show_name`（必填，最长 32）、`device`（见 `pay_device`）、`sort`、`status`。其下还有通道或仍被引用时不能删除（422）。
 
 **轮询组**：`GET /rolls?pay_type_id=`。

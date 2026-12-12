@@ -24,7 +24,8 @@ const (
 
 // ---------------------------------------------------------------- 支付方式
 
-var payTypeNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{1,31}$`)
+// 允许点号：易支付的 BEpusdt 插件用「币种.网络」（如 usdt.trc20）作调用值，迁移过来的支付方式要能照常编辑。
+var payTypeNameRe = regexp.MustCompile(`^[a-z][a-z0-9_.]{1,31}$`)
 
 type payTypeItem struct {
 	model.PayType
@@ -79,7 +80,7 @@ func (in *payTypeInput) apply(p *model.PayType) error {
 	if in.Status != nil {
 		p.Status = *in.Status
 	}
-	v.Check(payTypeNameRe.MatchString(p.Name), "调用值只能由小写字母、数字、下划线组成，以字母开头，2 ~ 32 位").
+	v.Check(payTypeNameRe.MatchString(p.Name), "调用值只能由小写字母、数字、下划线、点号组成，以字母开头，2 ~ 32 位").
 		Required("显示名称", p.ShowName).MaxLen("显示名称", p.ShowName, 32).
 		In("适用设备", p.Device, model.PayDeviceAll, model.PayDevicePC, model.PayDeviceMobile).
 		Check(validStatus(p.Status), "状态取值不正确")

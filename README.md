@@ -22,6 +22,7 @@ GoePay 是一个用 **Go + PostgreSQL + Redis** 实现的聚合支付系统。�
 >
 > - **已用真实商户号验证**：支付宝（公钥模式）与微信支付 APIv2 的小额支付、回调与退款；易支付上游（`epay`）对接真实易支付站点的支付、回调、同步跳转、查单与退款。
 > - **已在服务商的沙箱 / 测试模式下验证**：PayPal（沙箱）的下单、扣款、Webhook 验签、查单与退款；Stripe（测试模式）的银行卡支付、Webhook 验签、查单、关单与退款。
+> - **已对接真实网关、未做链上转账**：`bepusdt` 在一套真实运行的 BEpusdt（v1.24.4）上完成下单、回调验签、查单与取消，支付成功由 BEpusdt 后台的补单功能触发，没有做真实的链上转账。
 > - **只经过模拟服务器的自动化测试**：微信支付 APIv3（`wxpayn`）、支付宝与微信支付插件里的代付 / 分账 / 投诉能力，以及服务商模式与进件插件（微信支付特约商户进件、支付宝第三方应用授权）。请求签名、应答验签、回调解析都按各服务商的公开文档实现，并由测试里的「假上游」独立校验，但与真实环境之间仍可能存在差异。
 > - 上线收款前，请务必在你自己的商户号上用小额订单完整走一遍支付、回调、退款（以及你会用到的代付、分账、投诉）流程。
 > - 发现与真实上游行为不一致的地方，欢迎提交 Issue 或 PR（见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
@@ -34,7 +35,7 @@ GoePay 是一个用 **Go + PostgreSQL + Redis** 实现的聚合支付系统。�
 | --- | --- |
 | 商户接口 | **V1**（MD5）：`/submit.php`、`/mapi.php`、`/api.php`（查询、结算记录、订单、退款）；**V2**（RSA-SHA256）：`/api/pay/submit\|create\|query\|refund\|refundquery\|close`、`/api/merchant/info\|orders`、`/api/transfer/submit\|query\|balance`。签名、返回、通知与易支付协议兼容，差异见 [api-compat.md](docs/api-compat.md) |
 | 支付页面 | 收银台（未指定支付方式时由买家选择）、扫码页（服务端生成二维码 + 状态轮询）、跳转 / H5、微信内 JSAPI（公众号授权取 openid）、支付宝内 JSAPI、同步跳转与结果页、商户收款码、平台开发文档页 `/doc` |
-| 通道插件 | `alipay` 支付宝、`wxpay` 微信支付 APIv2、`wxpayn` 微信支付 APIv3、`epay` 易支付上游、`paypal`、`stripe`；`mock` 测试通道（仅在显式开启时注册）。能力矩阵见下表 |
+| 通道插件 | `alipay` 支付宝、`wxpay` 微信支付 APIv2、`wxpayn` 微信支付 APIv3、`epay` 易支付上游、`paypal`、`stripe`、`bepusdt`（经 BEpusdt 收 USDT 等加密货币）；`mock` 测试通道（仅在显式开启时注册）。能力矩阵见下表 |
 | 服务商模式 | 平台以服务商 / 第三方应用身份替特约商户收款：`wxpayn` 的 `sp_mode` + `sub_mchid` / `sub_appid`（partner 接口），`wxpay` 的 `sub_mch_id` / `sub_appid`，`alipay` 的商户授权令牌 `app_auth_token`；平台通道填服务商凭据，子通道只填子商户标识（见 [插件开发指南](docs/plugin-development.md)） |
 | 选路 | 支付方式、通道（金额区间、可用时段、日限额、日笔数、费率、成本）、轮询组（顺序 / 权重）、商户组规则（按支付方式指定通道 / 轮询组 / 关闭，组费率） |
 | 资金 | 手续费（商户承担 / 买家承担）、平台代收入余额与商户直清扣服务费、余额流水、余额充值 |
@@ -79,6 +80,7 @@ GoePay 是一个用 **Go + PostgreSQL + Redis** 实现的聚合支付系统。�
 | `epay` | ✓ | ✓ | ✓ | | ✓ | | | | |
 | `paypal` | ✓ | ✓ | ✓ | | ✓ | ✓ | | | |
 | `stripe` | ✓ | | ✓ | ✓ | ✓ | ✓ | | | |
+| `bepusdt` | ✓ | | ✓ | ✓ | | | | | |
 | `mock`（仅测试） | ✓ | | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 上表中哪些能力已在真实或沙箱环境验证、哪些只经过模拟服务器测试，见[项目状态](#项目状态)。

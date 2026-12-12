@@ -239,6 +239,7 @@ GoePay 预置了几种支付方式。与源库 ID 相同的会被源库的定义
 | `alipay` | `app_cert_path` / `alipay_cert_path` / `root_cert_path`（文件名）→ `app_cert` / `alipay_cert` / `root_cert`（文件内容），其余同名参数原样带入 |
 | `wxpay` | `sslcert_path` / `sslkey_path`（文件名）→ `sslcert` / `sslkey`（文件内容），其余同名参数原样带入 |
 | `epay`（对接上游易支付） | `appurl` → `apiurl`，`appid` → `pid`，`appkey` → `key` |
+| `bepusdt`（BEpusdt 加密货币收款） | `appurl` → `apiurl`，`appkey` → `token`；收款地址、订单超时、订单汇率、交易法币同名带入。易支付里以交易类型（如 `usdt.trc20`）作调用值的支付方式原样导入，通道按它决定交易类型，商户的 `type` 参数不用改 |
 | 其它插件 | 与目标插件同名的参数原样带入；不同名的无法自动对应，名称列在报告里，需要在后台补填 |
 
 **会被导入为关闭的情况**（报告里逐条说明）

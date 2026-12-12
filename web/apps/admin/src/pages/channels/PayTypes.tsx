@@ -11,7 +11,7 @@ const T = {
   add: '添加支付方式',
   id: 'ID',
   name: '调用值',
-  nameHelp: '商户 API 的 type 参数：小写字母开头，小写字母 / 数字 / 下划线，2 ~ 32 位，创建后尽量不要修改',
+  nameHelp: '商户 API 的 type 参数：小写字母开头，小写字母 / 数字 / 下划线 / 点号，2 ~ 32 位，创建后尽量不要修改',
   show: '显示名称',
   device: '适用设备',
   devices: [
@@ -42,7 +42,7 @@ const T = {
   total: (n: number) => `共 ${n} 个支付方式`,
 };
 
-const NAME_RE = /^[a-z][a-z0-9_]{1,31}$/;
+const NAME_RE = /^[a-z][a-z0-9_.]{1,31}$/;
 
 export default function PayTypes() {
   const api = useApi();

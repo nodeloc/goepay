@@ -104,7 +104,12 @@ var payIcons = map[string]bool{
 
 func payIconURL(name string) string {
 	if !payIcons[name] {
-		name = "generic"
+		// 「币种.网络」形式的调用值（如 usdt.trc20）按币种取图标
+		if base, _, ok := strings.Cut(name, "."); ok && payIcons[base] {
+			name = base
+		} else {
+			name = "generic"
+		}
 	}
 	return assetURL("icons/" + name + ".svg")
 }
