@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
+新增 BEpusdt 加密货币收款通道，已在一套真实运行的 BEpusdt（v1.24.4）上完成下单、回调验签、查单与取消的联调（支付成功由它后台的补单功能触发，没有做真实的链上转账）。升级后需要执行 `goepay migrate`（迁移 `0018`）。
+
 ### 新增
 
 - 通道插件 `bepusdt`：对接自建的 [BEpusdt](https://github.com/v03413/bepusdt) 网关，收 USDT、USDC、TRX 等加密货币。支持下单（跳转到 BEpusdt 收银台）、回调验签、查单与关单（取消上游交易）；加密货币收款不可撤销，不支持退款。可配置交易类型、计价法币、汇率、指定收款钱包与支付超时。
@@ -174,6 +178,7 @@
 - 商户 SDK：Go、PHP、Python、Node.js；商户接口 OpenAPI 3.1 描述。
 - CI：Go 构建 / vet / 测试、前端类型检查 / lint / 构建、四种 SDK 测试、Docker 镜像构建与冒烟测试。
 
-[Unreleased]: https://github.com/nodeloc/goepay/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/nodeloc/goepay/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/nodeloc/goepay/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nodeloc/goepay/compare/v0.1.0-rc.1...v0.1.0
 [0.1.0-rc.1]: https://github.com/nodeloc/goepay/releases/tag/v0.1.0-rc.1

@@ -18,7 +18,7 @@ GoePay 是一个用 **Go + PostgreSQL + Redis** 实现的聚合支付系统。�
 ## 项目状态
 
 > [!IMPORTANT]
-> **GoePay 当前版本为 [v0.1.0](https://github.com/nodeloc/goepay/releases/tag/v0.1.0)，是第一个正式版本，尚未经过大规模生产环境验证。**
+> **GoePay 当前版本为 [v0.1.1](https://github.com/nodeloc/goepay/releases/tag/v0.1.1)，尚未经过大规模生产环境验证。**
 >
 > - **已用真实商户号验证**：支付宝（公钥模式）与微信支付 APIv2 的小额支付、回调与退款；易支付上游（`epay`）对接真实易支付站点的支付、回调、同步跳转、查单与退款。
 > - **已在服务商的沙箱 / 测试模式下验证**：PayPal（沙箱）的下单、扣款、Webhook 验签、查单与退款；Stripe（测试模式）的银行卡支付、Webhook 验签、查单、关单与退款。
