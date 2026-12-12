@@ -2,9 +2,11 @@
 
 本文件记录 GoePay 各版本的重要变化，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.1.0] - Unreleased
+## [Unreleased]
 
-首个公开版本。上游通道插件只经过模拟服务器测试，尚未与真实服务商联调，详见 README 的「项目状态」。
+## [0.1.0-rc.1] - 2026-12-12
+
+首个公开预发布版本。支付宝（公钥模式）与微信支付 APIv2 已用真实商户号完成小额支付、回调与退款；其余上游通道插件、服务商模式与进件插件只经过模拟服务器测试，详见 README 的「项目状态」。
 
 ### 安全专项审查修复
 
@@ -151,4 +153,5 @@
 - 商户 SDK：Go、PHP、Python、Node.js；商户接口 OpenAPI 3.1 描述。
 - CI：Go 构建 / vet / 测试、前端类型检查 / lint / 构建、四种 SDK 测试、Docker 镜像构建与冒烟测试。
 
-[0.1.0]: https://github.com/nodeloc/goepay/releases/tag/v0.1.0
+[Unreleased]: https://github.com/nodeloc/goepay/compare/v0.1.0-rc.1...HEAD
+[0.1.0-rc.1]: https://github.com/nodeloc/goepay/releases/tag/v0.1.0-rc.1

@@ -20,9 +20,10 @@ Most of the documentation is written in Chinese, because the primary audience is
 ## Project status
 
 > [!IMPORTANT]
-> **GoePay has not had a stable release yet (0.1.0 is in development) and has not been proven in production.**
+> **GoePay is at a pre-release ([v0.1.0-rc.1](https://github.com/nodeloc/goepay/releases/tag/v0.1.0-rc.1)). There is no stable release yet, and it has not been proven in production at scale.**
 >
-> - All upstream channel plugins (Alipay, WeChat Pay v2/v3, epay upstream, PayPal, Stripe), as well as service-provider mode and the merchant onboarding plugins (WeChat Pay sub-merchant applyments, Alipay third-party app authorisation), **have only been tested against simulated servers in automated tests; none has been exercised against the real providers yet.** Request signing, response verification and callback parsing follow each provider's public documentation and are checked independently by fake upstreams in the tests, but real-world behaviour may still differ.
+> - **Tested with live merchant accounts:** small payments, callbacks and refunds through Alipay (public-key mode) and WeChat Pay APIv2.
+> - **Tested only against simulated servers:** the other channel plugins (WeChat Pay APIv3, epay upstream, PayPal, Stripe), payouts / profit sharing / complaints in the two plugins above, and service-provider mode plus the onboarding plugins (WeChat Pay sub-merchant applyments, Alipay third-party app authorisation). Request signing, response verification and callback parsing follow each provider's public documentation and are checked independently by fake upstreams in the tests, but real-world behaviour may still differ.
 > - Before taking real payments, run the full flow — payment, callback, refund, and any payout / profit-sharing / complaint features you rely on — with small amounts on your own merchant account.
 > - If you find a mismatch with a real provider, please open an issue or a pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
