@@ -123,12 +123,14 @@ cd deploy
 cp .env.example .env && chmod 600 .env
 # edit .env: GOEPAY_MASTER_KEY (openssl rand -base64 32), GOEPAY_SITE_URL, POSTGRES_PASSWORD, REDIS_PASSWORD
 
-docker compose build
+docker compose build                                                # or use the published image, see below
 docker compose up -d postgres redis
 docker compose run --rm app migrate                                 # create tables
 docker compose run --rm app admin create --username admin --super   # first administrator (there is no default account)
 docker compose up -d
 ```
+
+To skip building locally, use the published image: set `GOEPAY_IMAGE` in `.env` to `ghcr.io/nodeloc/goepay:<version>` (versions are listed under [Releases](https://github.com/nodeloc/goepay/releases)) and run `docker compose pull` instead of `docker compose build`.
 
 `app` only listens on the host's `127.0.0.1:8190` by default; put an HTTPS reverse proxy in front of it (examples in `deploy/caddy/` and `deploy/nginx/`). See the [deployment guide](docs/deployment.md) (Chinese) for backups, upgrades and the go-live checklist.
 

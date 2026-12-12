@@ -99,7 +99,18 @@ REDIS_PASSWORD=             # openssl rand -hex 24
 
 两个口令会被拼进连接串，请只用字母和数字。缺少任何一项，`docker compose` 都会直接报错，不会带着空口令启动。
 
-### 3.2 构建镜像
+### 3.2 获取镜像
+
+**使用发布的镜像（推荐）**：每个版本都会发布 `linux/amd64` 与 `linux/arm64` 镜像到 GitHub Container Registry，版本号见 [Releases](https://github.com/nodeloc/goepay/releases)。把 `.env` 里的 `GOEPAY_IMAGE` 改成对应版本后拉取：
+
+```sh
+sed -i 's|^GOEPAY_IMAGE=.*|GOEPAY_IMAGE=ghcr.io/nodeloc/goepay:0.1.0-rc.1|' .env
+docker compose pull
+```
+
+请固定到具体版本号，不要用 `latest`（预发布版本不会更新 `latest`，正式版之间的升级也应当先读发布说明再改版本号）。
+
+**自己构建**：
 
 ```sh
 docker compose build
@@ -109,7 +120,7 @@ docker build -t goepay:1.0.0 --build-arg VERSION=1.0.0 ..
 
 镜像分三个阶段构建：编译前端 → 静态编译 Go 二进制（内嵌前端）→ 拷贝进一个只带 CA 证书和时区数据的最小运行镜像。运行时使用非 root 用户（UID 10001）。
 
-如果你在别处构建并推送了镜像，把 `.env` 里的 `GOEPAY_IMAGE` 指向它，然后 `docker compose pull`。
+如果你在别处构建并推送了自己的镜像，同样把 `.env` 里的 `GOEPAY_IMAGE` 指向它，然后 `docker compose pull`。
 
 ### 3.3 初始化并启动
 

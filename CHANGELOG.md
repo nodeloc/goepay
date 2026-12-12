@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 文档
+
+- README、部署指南与 `deploy/.env.example` 说明如何直接使用发布的镜像 `ghcr.io/nodeloc/goepay:<版本号>`（`docker compose pull` 代替本机构建）。
+
 ## [0.1.0-rc.1] - 2026-12-12
 
 首个公开预发布版本。支付宝（公钥模式）与微信支付 APIv2 已用真实商户号完成小额支付、回调与退款；其余上游通道插件、服务商模式与进件插件只经过模拟服务器测试，详见 README 的「项目状态」。

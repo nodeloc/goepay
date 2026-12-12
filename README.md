@@ -120,12 +120,14 @@ cd deploy
 cp .env.example .env && chmod 600 .env
 # 编辑 .env：填写 GOEPAY_MASTER_KEY（openssl rand -base64 32）、GOEPAY_SITE_URL、POSTGRES_PASSWORD、REDIS_PASSWORD
 
-docker compose build
+docker compose build                                                # 或使用发布的镜像，见下方说明
 docker compose up -d postgres redis
 docker compose run --rm app migrate                                 # 建表
 docker compose run --rm app admin create --username admin --super   # 创建第一个管理员（没有默认账号）
 docker compose up -d
 ```
+
+不想在本机构建时，可以直接用发布的镜像：把 `.env` 里的 `GOEPAY_IMAGE` 改为 `ghcr.io/nodeloc/goepay:<版本号>`（版本号见 [Releases](https://github.com/nodeloc/goepay/releases)），再用 `docker compose pull` 代替 `docker compose build`。
 
 `app` 默认只监听宿主机的 `127.0.0.1:8190`，请在前面配置 HTTPS 反向代理（示例见 `deploy/caddy/`、`deploy/nginx/`）。完整步骤、备份、升级与上线检查清单见 [部署指南](docs/deployment.md)。
 
