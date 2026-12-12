@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+首个正式版本。与 0.1.0-rc.1 相比没有代码改动，补充了以下真实环境验证与文档。
+
+### 验证
+
+- 易支付上游（`epay`）：对接一个真实运行的易支付站点，完成小额支付、异步通知、同步跳转、查单与退款。
+- PayPal（`paypal`）：沙箱环境下完成下单、买家确认后扣款、Webhook 验签、查单与退款。
+- Stripe（`stripe`）：测试模式下完成 Checkout 银行卡支付、Webhook 验签、查单、关单（同时让 Stripe 收银会话过期）与退款。
+- PayPal、Stripe 按通道汇率换算的外币金额（四舍五入到最小货币单位）与上游实际收款金额一致。
+
 ### 文档
 
 - README、部署指南与 `deploy/.env.example` 说明如何直接使用发布的镜像 `ghcr.io/nodeloc/goepay:<版本号>`（`docker compose pull` 代替本机构建）。
@@ -157,5 +168,6 @@
 - 商户 SDK：Go、PHP、Python、Node.js；商户接口 OpenAPI 3.1 描述。
 - CI：Go 构建 / vet / 测试、前端类型检查 / lint / 构建、四种 SDK 测试、Docker 镜像构建与冒烟测试。
 
-[Unreleased]: https://github.com/nodeloc/goepay/compare/v0.1.0-rc.1...HEAD
+[Unreleased]: https://github.com/nodeloc/goepay/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/nodeloc/goepay/compare/v0.1.0-rc.1...v0.1.0
 [0.1.0-rc.1]: https://github.com/nodeloc/goepay/releases/tag/v0.1.0-rc.1

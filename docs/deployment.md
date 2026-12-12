@@ -104,7 +104,7 @@ REDIS_PASSWORD=             # openssl rand -hex 24
 **使用发布的镜像（推荐）**：每个版本都会发布 `linux/amd64` 与 `linux/arm64` 镜像到 GitHub Container Registry，版本号见 [Releases](https://github.com/nodeloc/goepay/releases)。把 `.env` 里的 `GOEPAY_IMAGE` 改成对应版本后拉取：
 
 ```sh
-sed -i 's|^GOEPAY_IMAGE=.*|GOEPAY_IMAGE=ghcr.io/nodeloc/goepay:0.1.0-rc.1|' .env
+sed -i 's|^GOEPAY_IMAGE=.*|GOEPAY_IMAGE=ghcr.io/nodeloc/goepay:0.1.0|' .env
 docker compose pull
 ```
 

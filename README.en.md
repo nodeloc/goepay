@@ -20,10 +20,11 @@ Most of the documentation is written in Chinese, because the primary audience is
 ## Project status
 
 > [!IMPORTANT]
-> **GoePay is at a pre-release ([v0.1.0-rc.1](https://github.com/nodeloc/goepay/releases/tag/v0.1.0-rc.1)). There is no stable release yet, and it has not been proven in production at scale.**
+> **The current version is [v0.1.0](https://github.com/nodeloc/goepay/releases/tag/v0.1.0), the first stable release. It has not been proven in production at scale.**
 >
-> - **Tested with live merchant accounts:** small payments, callbacks and refunds through Alipay (public-key mode) and WeChat Pay APIv2.
-> - **Tested only against simulated servers:** the other channel plugins (WeChat Pay APIv3, epay upstream, PayPal, Stripe), payouts / profit sharing / complaints in the two plugins above, and service-provider mode plus the onboarding plugins (WeChat Pay sub-merchant applyments, Alipay third-party app authorisation). Request signing, response verification and callback parsing follow each provider's public documentation and are checked independently by fake upstreams in the tests, but real-world behaviour may still differ.
+> - **Tested with live merchant accounts:** small payments, callbacks and refunds through Alipay (public-key mode) and WeChat Pay APIv2; payment, callback, return redirect, query and refund through the epay upstream plugin (`epay`) against a live epay site.
+> - **Tested in the providers' sandbox / test mode:** PayPal (sandbox) order creation, capture, webhook verification, query and refund; Stripe (test mode) card payment, webhook verification, query, close and refund.
+> - **Tested only against simulated servers:** WeChat Pay APIv3 (`wxpayn`), payouts / profit sharing / complaints in the Alipay and WeChat Pay plugins, and service-provider mode plus the onboarding plugins (WeChat Pay sub-merchant applyments, Alipay third-party app authorisation). Request signing, response verification and callback parsing follow each provider's public documentation and are checked independently by fake upstreams in the tests, but real-world behaviour may still differ.
 > - Before taking real payments, run the full flow — payment, callback, refund, and any payout / profit-sharing / complaint features you rely on — with small amounts on your own merchant account.
 > - If you find a mismatch with a real provider, please open an issue or a pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
@@ -83,7 +84,7 @@ Most of the documentation is written in Chinese, because the primary audience is
 | `stripe` | ✓ | | ✓ | ✓ | ✓ | ✓ | | | |
 | `mock` (testing only) | ✓ | | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-Again: apart from `mock`, everything in this table has only been tested against simulated servers — see [Project status](#project-status).
+Which of these capabilities have been verified against live or sandbox environments, and which only against simulated servers, is listed under [Project status](#project-status).
 
 ## Architecture
 
