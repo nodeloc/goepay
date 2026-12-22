@@ -131,3 +131,29 @@ func TestReloadAndFailures(t *testing.T) {
 		t.Fatal("从未加载成功时 ok 应为 false")
 	}
 }
+
+// 后台刷新里的 panic 按一次加载失败处理：继续用旧值，之后还能恢复。
+func TestBackgroundPanicKeepsOldValue(t *testing.T) {
+	var boom atomic.Bool
+	s := New(Options{Name: "t-panic", TTL: time.Minute}, func(context.Context) (int64, error) {
+		if boom.Load() {
+			panic("加载炸了")
+		}
+		return 7, nil
+	})
+	ctx := context.Background()
+	s.Get(ctx)
+	boom.Store(true)
+	s.Invalidate()
+	s.Wait()
+	if v, ok := s.Get(ctx); !ok || v != 7 {
+		t.Fatal("应继续使用旧值", v, ok)
+	}
+	if err := s.Reload(ctx); err == nil {
+		t.Fatal("panic 应作为错误返回")
+	}
+	boom.Store(false)
+	if err := s.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

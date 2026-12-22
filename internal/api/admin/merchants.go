@@ -974,6 +974,7 @@ func (h *handler) merchantResetTOTP(w http.ResponseWriter, r *http.Request) {
 
 // POST /merchants/{id}/impersonate {password}
 // 以商户身份登录商户中心（排查问题用）：仅超级管理员，需二次验证本人登录密码，写强审计。
+// 会话 30 分钟无操作或满 1 小时失效，管理员被停用、降权或改密后立即失效；期间的审计都标明该管理员。
 // 成功后在浏览器里种下商户会话 Cookie，前端跳转到返回的 redirect。
 func (h *handler) merchantImpersonate(w http.ResponseWriter, r *http.Request) {
 	m, err := h.loadMerchant(r)
@@ -996,16 +997,18 @@ func (h *handler) merchantImpersonate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, model.Rejected("商户状态不是「正常」，无法登录商户中心"))
 		return
 	}
+	admin := me(r)
 	token, _, err := h.a.Auth.CreateSession(r.Context(), auth.Session{
 		Kind: auth.KindMerchant, SubjectID: m.ID, Name: account.DisplayName(m), IP: httpx.ClientIP(r), UA: r.UserAgent(),
+		Impersonator: &auth.Impersonator{AdminID: admin.SubjectID, Name: admin.Name, Ver: admin.Ver},
 	})
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	h.audit(r, actMerchantImpersonate, idStr(m.ID), map[string]any{"admin": me(r).Name})
+	h.audit(r, actMerchantImpersonate, idStr(m.ID), map[string]any{"admin": admin.Name})
 	// 在商户自己的日志里也留一条，商户能看到这次登录来自管理员
-	h.a.Auth.AuditAs(r.Context(), model.ActorMerchant, m.ID, httpx.ClientIP(r), auth.ActionLogin, idStr(m.ID), map[string]any{"via": "admin_impersonate", "admin_id": me(r).SubjectID})
+	h.a.Auth.AuditAs(r.Context(), model.ActorMerchant, m.ID, httpx.ClientIP(r), auth.ActionLogin, idStr(m.ID), map[string]any{"via": "admin_impersonate", "admin_id": admin.SubjectID})
 	h.a.Auth.SetCookie(w, auth.KindMerchant, token)
 	httpx.OK(w, map[string]any{"redirect": "/merchant/"})
 }

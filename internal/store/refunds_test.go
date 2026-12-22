@@ -119,10 +119,10 @@ func TestRefunds(t *testing.T) {
 	old := testutil.NewRefund(t, pool, o2, 10, func(r *model.Refund) { r.CreatedAt = time.Now().Add(-10 * time.Minute) })
 	fresh := testutil.NewRefund(t, pool, o2, 20)
 	pend, err := store.RefundsProcessing(ctx, pool, time.Now().Add(-time.Minute), 10)
-	if err != nil || len(pend) != 1 || pend[0].RefundNo != old.RefundNo {
+	if err != nil || len(pend) != 1 || pend[0].No != old.RefundNo {
 		t.Fatalf("%+v %v", pend, err)
 	}
-	if pend, _ := store.RefundsProcessing(ctx, pool, time.Now().Add(time.Minute), 0); len(pend) != 2 || pend[1].RefundNo != fresh.RefundNo {
+	if pend, _ := store.RefundsProcessing(ctx, pool, time.Now().Add(time.Minute), 0); len(pend) != 2 || pend[1].No != fresh.RefundNo {
 		t.Fatalf("%d", len(pend))
 	}
 

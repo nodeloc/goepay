@@ -39,17 +39,10 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*model.
 	if err != nil {
 		return nil, err
 	}
-	switch m.Status {
-	case model.MerchantNormal:
-	case model.MerchantPending:
-		return nil, model.Rejected("商户未通过审核，无法支付！")
-	default:
-		return nil, model.Rejected("商户已被封禁，无法支付！")
-	}
 	// 测试支付的收款方是发起商户自己时与真实收款无异（见 selfTestPay），同样受收款开关与风控约束
 	external := in.BizType == model.BizAPI || in.BizType == model.BizQRCode || selfTestPay(&in)
-	if external && m.PayStatus != model.StatusOn {
-		return nil, model.Rejected("商户未开启收款功能，无法支付！")
+	if err := merchantCanPay(m, external); err != nil {
+		return nil, err
 	}
 
 	// 金额范围：全站 → 商户（通道的范围在选路时过滤）
@@ -77,7 +70,7 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*model.
 	}
 	if external && s.d.Risk != nil {
 		if err := s.d.Risk.CheckOrder(ctx, risk.OrderCheck{
-			MerchantID: in.MerchantID, Name: in.Name, ClientIP: in.ClientIP, Domain: domain, URL: in.NotifyURL,
+			MerchantID: in.MerchantID, Name: in.Name, ClientIP: in.ClientIP, ClientIPReported: in.ClientIPReported, Domain: domain, URL: in.NotifyURL,
 		}); err != nil {
 			return nil, err
 		}

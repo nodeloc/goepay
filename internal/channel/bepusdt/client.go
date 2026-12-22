@@ -98,7 +98,7 @@ func (p *Plugin) loadConfig(ch *channel.Channel) (*config, error) {
 		okFiat = okFiat || f.Value == c.fiat
 	}
 	if !okFiat {
-		return nil, channel.NewError("", "计价法币不在支持范围内")
+		return nil, channel.NewError("", "计价法币只支持人民币 (CNY)：平台订单金额是人民币，请把通道参数「计价法币」改为 CNY")
 	}
 	if c.rate != "" && !rateRe.MatchString(c.rate) {
 		return nil, channel.NewError("", "订单汇率格式不正确，示例：7.4、~1.02、+0.3")

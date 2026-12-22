@@ -108,6 +108,7 @@ func Mount(r chi.Router, a *app.App) {
 				_, err := a.Trade.SyncUpstream(ctx, no)
 				return err
 			}))
+			r.With(h.reauth).Post("/orders/{trade_no}/settle-foreign", h.orderSettleForeign)
 			r.Post("/orders/{trade_no}/renotify", h.orderOp(actOrderRenotify, a.Trade.Renotify))
 			r.Post("/orders/{trade_no}/freeze", h.orderOp(actOrderFreeze, a.Trade.Freeze))
 			// 解冻把冻结的货款加回商户余额（冻结是保护性操作，不需要）

@@ -509,8 +509,18 @@ func TestSettleBatches(t *testing.T) {
 	if strings.Count(body, "\n") != 3 || !strings.Contains(body, m1.SettleAccount) || !strings.Contains(body, no) {
 		t.Fatalf("批次导出不符：%s", body)
 	}
+	// 已归批的结算单不能再在线打款
+	sid := id(int64(d.num("items.0.id")))
+	if det := c.get("/settlements/" + sid).ok(); det.boolean("actions.pay") {
+		t.Fatalf("已归批的结算单不应提供在线打款：%s", det.Raw)
+	}
+	c.post("/settlements/"+sid+"/pay", nil).fail(http.StatusUnprocessableEntity, 0)
 	if n := c.post("/settle-batches/"+no+"/complete", nil).ok().num("completed"); n != 2 {
 		t.Fatalf("应完成 2 张结算单：%v", n)
+	}
+	// 已完成的不再出现在导出文件里（否则重复导出会重复打款）
+	if body := c.get("/settle-batches/" + no + "/export").csv(); strings.Count(body, "\n") != 1 || strings.Contains(body, m1.SettleAccount) {
+		t.Fatalf("完成后导出不应再包含结算单：%s", body)
 	}
 	// 再次完成：幂等，不再有可完成的
 	if n := c.post("/settle-batches/"+no+"/complete", nil).ok().num("completed"); n != 0 {
@@ -603,6 +613,15 @@ func TestTransfers(t *testing.T) {
 		t.Fatalf("上游仍在处理时应保持处理中：%s", st.Raw)
 	}
 	c.post("/transfers/"+hangNo+"/fail", map[string]any{}).fail(http.StatusBadRequest, 0)
+	// 上游仍在处理：不能作废，勾选「已核实」也不行
+	c.post("/transfers/"+hangNo+"/fail", map[string]any{"reason": "上游确认未出款", "force": true}).fail(http.StatusConflict, 0)
+	if e.merchant(m.ID).Balance != 827_00 {
+		t.Fatalf("拒绝作废时不应退款：%s", e.merchant(m.ID).Balance)
+	}
+	// 上游关单后再作废：按上游结果收敛为失败
+	if _, err := e.a.Pool.Exec(e.ctx, `UPDATE transfers SET account = 'pendingfail@example.com' WHERE biz_no = $1`, hangNo); err != nil {
+		t.Fatal(err)
+	}
 	fl := c.post("/transfers/"+hangNo+"/fail", map[string]any{"reason": "上游确认未出款"}).ok()
 	if int16(fl.num("transfer.status")) != model.TransferFailed || e.merchant(m.ID).Balance != 868_00 {
 		t.Fatalf("作废后应退回扣款：%s 余额 %s", fl.Raw, e.merchant(m.ID).Balance)
@@ -1090,7 +1109,7 @@ func TestProfile(t *testing.T) {
 		t.Fatalf("被下线的会话应失效、另一个仍有效：%d", alive)
 	}
 	// 修改密码：旧密码错误被拒绝；成功后全部会话失效
-	c.post("/profile/password", map[string]any{"old_password": "wrong-password", "new_password": "Brand-New-Passw0rd"}).fail(http.StatusUnprocessableEntity, 0)
+	c.post("/profile/password", map[string]any{"old_password": "wrong-password", "new_password": "Brand-New-Passw0rd"}).fail(http.StatusUnprocessableEntity, model.CodeReauthFailed)
 	c.post("/profile/password", map[string]any{"old_password": testPassword, "new_password": "short"}).fail(http.StatusBadRequest, 0)
 	r := c.post("/profile/password", map[string]any{"old_password": testPassword, "new_password": "Brand-New-Passw0rd"}).ok()
 	if !r.boolean("relogin") {

@@ -14,10 +14,12 @@ import (
 //	待签名串：     ...&name=X&out_trade_no=A&param=Z&out_trade_no=B&param=P&...
 //	买家改写的请求：name = "X"，out_trade_no = A，param = "Z&out_trade_no=B&param=P"      （同一个串，签名照样通过）
 //
+// 同一个签名还能被拿到别的接口上用（签名不包含接口路径）：把下单请求切分成退款请求，或者原样转发给商户信息 / 订单列表接口。
+//
 // 结果是用一笔订单的金额给另一个商户订单号付了款。平台发给商户的 V1 通知用同样的规则签名，同一个手法
 // 也能把一条真实通知改写成另一笔订单的通知。
 //
-// 这是协议本身的性质，签名算法不能改（改了就不兼容）。这里做的是保守的拒绝：下单类接口里，
+// 这是协议本身的性质，签名算法不能改（改了就不兼容）。这里做的是保守的拒绝：所有验签的接口里，
 //   - 参数名含有 & 或 = 的请求一律拒绝（被吞掉的参数也可以藏在参数名里）；
 //   - 任何参数的值里出现「&<协议参数名>=」的请求一律拒绝。
 //
@@ -33,6 +35,9 @@ import (
 // 两者都只是在相邻字段之间挪动商户自己签过的文本，换不出新的订单号、金额或地址；要彻底消除只能拒绝一切未知参数，
 // 那会破坏与易支付商户代码的兼容（它们常带着平台不读取的扩展参数）。
 //
+// 下单以外的接口另外拒绝带 notify_url / return_url 的请求（见 foreignOrderParams）：下单请求必有 notify_url，而按上面两条
+// 它不可能被藏进别的参数里，所以买家在浏览器里拿到的下单签名用不到查询、退款、关单、代付接口上。
+//
 // 普通的带查询串的回调地址（?a=b&c=d）不受影响，只有查询参数恰好与接口参数同名（如 &type=、&name=）时才会被拒绝。
 // sign、sign_type 不参与签名，无法被利用，不在名单内（回调地址里自带 &sign= 的写法因此不受影响）。
 
@@ -43,6 +48,8 @@ var resplitNames = []string{
 	"timestamp", "method", "auth_code", "sub_openid", "sub_appid", "is_applet", "fee_mode",
 	// 支付结果通知（name、param 会原样出现在通知的待签名串里）
 	"trade_no", "trade_status", "api_trade_no", "buyer", "addtime", "endtime",
+	// 退款、代付的单号：下单请求里的值不能被切分出一个退款 / 代付单号
+	"out_refund_no", "refund_no", "out_biz_no", "biz_no",
 }
 
 var resplitSet = func() map[string]struct{} {
@@ -68,6 +75,25 @@ func resplitRisk(p map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// foreignOrderParams 判断一个非下单接口的请求是不是带着下单参数（即拿下单请求的签名来调用别的接口）。
+func foreignOrderParams(p map[string]string) bool {
+	return p["notify_url"] != "" || p["return_url"] != ""
+}
+
+// signableResponse 判断响应字段能否用平台私钥签名：任何值里都不能带「&trade_status=」。
+//
+// 平台的响应与支付通知用同一把私钥、同一种不转义的待签名串。响应会带回商户提供的内容（退款单号、结算账号、备注……），
+// 如果其中能出现「&trade_status=TRADE_SUCCESS」，这份响应重新切分后就是一条签名有效的支付成功通知，可以拿去骗别的商户发货。
+// 支付通知必有 trade_status，而平台响应没有这个字段，所以只看它就够了；pay_info 里的支付链接可以正常带 &out_trade_no= 等参数。
+func signableResponse(m map[string]string) bool {
+	for k, v := range m {
+		if k == "trade_status" || strings.Contains("&"+v, "&trade_status=") {
+			return false
+		}
+	}
+	return true
 }
 
 // embeddedParam 在 v 中查找「&<协议参数名>=」，返回找到的参数名；没有返回空串。

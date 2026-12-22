@@ -98,6 +98,10 @@ class NotifyVectorTest(unittest.TestCase):
     def test_notify(self):
         both = goepay.Client(BASE, 1000, key=MD5_KEY, platform_public_key=PLATFORM["public_key"])
         rsa_only = goepay.Client(BASE, 1000, platform_public_key=PLATFORM["public_key"])
+        # 平台密钥由所有商户共用：发给别的商户的真实通知不能通过
+        other = goepay.Client(BASE, 1001, key=MD5_KEY, platform_public_key=PLATFORM["public_key"])
+        for c in VECTORS["notify_cases"]:
+            self.assertFalse(other.verify_notify(goepay.params_from_query(c["query"])), c["name"])
         for c in VECTORS["notify_cases"]:
             p = goepay.params_from_query(c["query"])
             self.assertEqual(both.verify_notify(p), c["valid"], c["name"])

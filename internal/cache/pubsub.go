@@ -2,8 +2,11 @@ package cache
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/nodeloc/goepay/internal/safego"
 )
 
 // 约定的广播频道（逻辑名，实际频道会加前缀）。
@@ -41,7 +44,9 @@ func (c *Cache) Subscribe(ctx context.Context, channel string, fn func(payload s
 				if !ok {
 					return
 				}
-				fn(msg.Payload)
+				if err := safego.Do(func() error { fn(msg.Payload); return nil }); err != nil {
+					slog.Error("cache: 处理订阅消息时发生 panic，已恢复", "channel", channel, "err", err)
+				}
 			}
 		}
 	}()

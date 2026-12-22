@@ -44,7 +44,7 @@ const T = {
   totpSubmit: '验证并登录',
   back: '返回上一步',
   // 第三方账号未绑定
-  bindBanner: (p: string, nick: string) => `登录成功后将自动绑定${p}${nick ? `（${nick}）` : ''}。`,
+  bindBanner: (p: string, nick: string) => `用「账号 + 登录密码」登录成功后将自动绑定${p}${nick ? `（${nick}）` : ''}；其它登录方式不会绑定。`,
   bindCancel: '不绑定',
   bound: (p: string) => `已绑定${p}，下次可以直接用${p}登录`,
   unboundTitle: (p: string) => `该${p}尚未绑定商户账号`,

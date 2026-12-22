@@ -115,7 +115,7 @@ func (s *Service) Reconcile(ctx context.Context, trigger, operator string) (*mod
 				Msg: fmt.Sprintf("%s：业务表应为 %s 元，账本为 %s 元", d.Name, d.Expected, d.Actual)}
 			if d.Code == model.AcctPSPayable {
 				p.Kind = ProblemWarn
-				p.Msg = fmt.Sprintf("分账待付：分账单预扣合计 %s 元，账本为 %s 元（退款未完成时冲回的分账回退款需人工重新分账）", d.Expected, d.Actual)
+				p.Msg = fmt.Sprintf("分账待付：分账单预扣与欠付合计 %s 元，账本为 %s 元（差额可能是升级前退款失败时挂账、尚未核对的分账款）", d.Expected, d.Actual)
 			}
 			add(p)
 		}

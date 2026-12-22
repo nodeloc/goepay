@@ -408,6 +408,12 @@ func TestRefund(t *testing.T) {
 	}{
 		{name: "成功", body: `{"code":0,"msg":"退款成功"}`, want: channel.StatusSuccess, wantMsg: "退款成功"},
 		{name: "失败", body: `{"code":-1,"msg":"商户余额不足"}`, want: channel.StatusFailed, wantMsg: "商户余额不足"},
+		{name: "已受理仍在处理", body: `{"code":0,"msg":"退款已受理，正在处理中，退款金额¥5.00"}`, want: channel.StatusProcessing, wantMsg: "退款已受理，正在处理中，退款金额¥5.00"},
+		{name: "密钥错误→失败", body: `{"code":-3,"msg":"商户密钥错误"}`, want: channel.StatusFailed, wantMsg: "商户密钥错误"},
+		{name: "未开启退款→失败", body: `{"code":"-4","msg":"未开启商户后台自助退款"}`, want: channel.StatusFailed, wantMsg: "未开启商户后台自助退款"},
+		{name: "没有约定的返回码→未知", body: `{"code":1,"msg":"ok"}`, unknown: true},
+		{name: "没有约定的失败码→未知", body: `{"code":-99,"msg":"系统繁忙"}`, unknown: true},
+		{name: "失败码但说明是超时→未知", body: `{"code":-1,"msg":"请求上游超时"}`, unknown: true},
 		{name: "非 JSON→未知", body: `<html>error</html>`, unknown: true},
 		{name: "缺 code→未知", body: `{"error":"x"}`, unknown: true},
 		{name: "5xx→未知", body: `{"code":0}`, status: http.StatusBadGateway, unknown: true},

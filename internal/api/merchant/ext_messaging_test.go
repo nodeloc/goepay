@@ -170,10 +170,27 @@ func TestNoticeHTTP(t *testing.T) {
 		t.Fatal("不应看到其它商户的接收地址")
 	}
 	o.post("/notice/receivers/"+itoa(id)+"/test", nil).fail(http.StatusNotFound, 0)
-	o.del("/notice/receivers/"+itoa(id)).fail(http.StatusNotFound, 0)
+	o.do(http.MethodDelete, "/notice/receivers/"+itoa(id), map[string]any{"password": testPassword}).fail(http.StatusNotFound, 0)
 	o.put("/notice/subscriptions/order_paid", map[string]any{"enabled": true, "receiver_ids": []int64{id}}).fail(http.StatusBadRequest, 0)
 
-	c.del("/notice/receivers/" + itoa(id)).ok()
+	// 回归（控制台审查 8）：停用订阅、删除接收地址要登录密码，否则被盗用的会话可以先关掉提醒
+	off := map[string]any{"enabled": false, "receiver_ids": []int64{id}}
+	c.put("/notice/subscriptions/order_paid", off).fail(http.StatusBadRequest, 0)
+	c.put("/notice/subscriptions/order_paid", map[string]any{"enabled": true, "receiver_ids": []int64{id}, "params": map[string]string{"min_amount": "999999"}}).
+		fail(http.StatusBadRequest, 0)
+	c.do(http.MethodDelete, "/notice/receivers/"+itoa(id), map[string]any{"password": ""}).fail(http.StatusBadRequest, 0)
+	c.do(http.MethodDelete, "/notice/receivers/"+itoa(id), map[string]any{"password": "wrong-password-1"}).fail(http.StatusUnprocessableEntity, account.CodeBadPassword)
+	if n := len(c.get("/notice/receivers").ok().list("items")); n != 1 {
+		t.Fatalf("没有密码不应删除接收地址：%d", n)
+	}
+	off["password"] = testPassword
+	if r := c.put("/notice/subscriptions/order_paid", off).ok(); r.boolean("enabled") {
+		t.Fatalf("带密码应能停用：%s", r.Raw)
+	}
+	delete(off, "password")
+	off["enabled"] = true
+	c.put("/notice/subscriptions/order_paid", off).ok() // 重新启用不需要密码
+	c.do(http.MethodDelete, "/notice/receivers/"+itoa(id), map[string]any{"password": testPassword}).ok()
 	if n := len(c.get("/notice/receivers").ok().list("items")); n != 0 {
 		t.Fatal("删除后列表应为空")
 	}

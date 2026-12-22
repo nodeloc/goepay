@@ -228,6 +228,11 @@ func TestMarkPaidBlacklistedBuyerAutoRefund(t *testing.T) {
 	if e.balance() != 0 {
 		t.Fatalf("入账后又全额退款，余额应回到 0，得到 %s", e.balance())
 	}
+	// 回归：同步跳转与手动重发都不能再给出签名的支付成功参数
+	if u, err := e.a.Trade.MerchantReturnURL(e.ctx, p); err != nil || u != "" {
+		t.Fatalf("被拦截的订单不应生成带签名的跳转地址：%q %v", u, err)
+	}
+	wantBiz(t, e.a.Trade.Renotify(e.ctx, o.TradeNo), 422)
 	e.verifyLedger()
 }
 

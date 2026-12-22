@@ -92,6 +92,8 @@ const (
 	statusLimitPerMinute = 90
 	submitLimitPerMinute = 40
 	payCodeLimitPerMin   = 12
+
+	returnConfirmPerMinute = 10 // 同一订单每分钟最多处理几次带参数的同步跳转
 )
 
 // Routes 注册全部路由。

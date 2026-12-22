@@ -20,16 +20,25 @@ import (
 type v2Func func(r *http.Request, v *verified) (obj, error)
 
 // v2 包装 V2 接口的公共流程：读参数（表单或 JSON）→ 验签 → 处理 → 成功响应附加平台 RSA 签名。
-func (h *handler) v2(fn v2Func) http.HandlerFunc { return h.v2With(fn, false, false) }
+func (h *handler) v2(fn v2Func) http.HandlerFunc { return h.v2With(fn, v2Opt{}) }
 
 // v2Once 与 v2 相同，另加写操作的防重放：同一签名再次到达时原样返回首次的响应（见 onceBegin）。
-func (h *handler) v2Once(fn v2Func) http.HandlerFunc { return h.v2With(fn, true, false) }
+func (h *handler) v2Once(fn v2Func) http.HandlerFunc { return h.v2With(fn, v2Opt{once: true}) }
+
+// v2OnceOrder 用于下单接口：与 v2Once 相同，但接受下单参数（其它接口见到下单参数一律拒绝，见 foreignOrderParams）。
+func (h *handler) v2OnceOrder(fn v2Func) http.HandlerFunc {
+	return h.v2With(fn, v2Opt{once: true, order: true})
+}
 
 // v2Funds / v2OnceFunds 用于资金接口（退款、代付）：默认只接受 RSA 签名（见 fundsForceRSA）。
-func (h *handler) v2Funds(fn v2Func) http.HandlerFunc     { return h.v2With(fn, false, true) }
-func (h *handler) v2OnceFunds(fn v2Func) http.HandlerFunc { return h.v2With(fn, true, true) }
+func (h *handler) v2Funds(fn v2Func) http.HandlerFunc { return h.v2With(fn, v2Opt{funds: true}) }
+func (h *handler) v2OnceFunds(fn v2Func) http.HandlerFunc {
+	return h.v2With(fn, v2Opt{once: true, funds: true})
+}
 
-func (h *handler) v2With(fn v2Func, once, funds bool) http.HandlerFunc {
+type v2Opt struct{ once, funds, order bool }
+
+func (h *handler) v2With(fn v2Func, opt v2Opt) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			// 与易支付一致：这些接口只读 POST 参数，其它方法等同于没有传参
@@ -41,14 +50,16 @@ func (h *handler) v2With(fn v2Func, once, funds bool) http.HandlerFunc {
 			fail(w, -1, model.ErrMsg(err, msgInternal))
 			return
 		}
-		v, aerr := h.verify(r, p, sign.TypeRSA, funds && h.fundsForceRSA(r.Context()))
+		v, aerr := h.verify(r, p, verifyOpt{
+			DefaultType: sign.TypeRSA, ForceRSA: opt.funds && h.fundsForceRSA(r.Context()), Order: opt.order,
+		})
 		if aerr != nil {
 			fail(w, aerr.Code, aerr.Msg)
 			return
 		}
 		out := w
 		transient := false
-		if once {
+		if opt.once {
 			bw, done := h.onceBegin(w, r, v)
 			if done {
 				return
@@ -82,6 +93,11 @@ func (h *handler) okV2(w http.ResponseWriter, r *http.Request, fields obj) {
 	ts := strconv.FormatInt(h.a.Now().Unix(), 10)
 	m := res.signMap()
 	m["timestamp"] = ts
+	if !signableResponse(m) {
+		h.log().WarnContext(r.Context(), "gateway: 响应内容带有支付通知的字段名，拒绝签名", "path", r.URL.Path)
+		fail(w, -1, "返回内容中含有「&trade_status=」，会造成签名歧义，无法返回")
+		return
+	}
 	priv, err := h.a.Conf.PlatformPrivateKey(r.Context())
 	if err != nil {
 		h.log().ErrorContext(r.Context(), "gateway: 读取平台私钥失败", "err", err)
@@ -162,7 +178,7 @@ func (h *handler) v2Create(r *http.Request, v *verified) (obj, error) {
 	o, err := h.a.Trade.CreateOrder(ctx, trade.CreateOrderInput{
 		MerchantID: v.PID, BizType: model.BizAPI, PayType: op.Type, OutTradeNo: op.OutTradeNo, Name: op.Name,
 		Amount: op.Amount, NotifyURL: op.NotifyURL, ReturnURL: op.ReturnURL, Param: op.Param,
-		SignVersion: v.SignVersion, ClientIP: clientIP, Device: device, FeeMode: op.FeeMode,
+		SignVersion: v.SignVersion, ClientIP: clientIP, ClientIPReported: true, Device: device, FeeMode: op.FeeMode,
 	})
 	if err != nil {
 		return nil, err
@@ -279,12 +295,17 @@ func (h *handler) v2Refund(r *http.Request, v *verified) (obj, error) {
 		return nil, apiErr(-1, "金额输入错误")
 	}
 	// V2 强制商户退款单号：重试（含网络超时后的重发）才能按单号幂等，不会退两次
-	if trim(v.Params, "out_refund_no") == "" {
+	outRefundNo := trim(v.Params, "out_refund_no")
+	if outRefundNo == "" {
 		return nil, apiErr(-1, "商户退款单号(out_refund_no)不能为空")
+	}
+	// 退款单号会原样出现在平台签名的响应里，字符集与商户订单号一致（见 signableResponse）
+	if !outTradeNoRe.MatchString(outRefundNo) || len(outRefundNo) > 64 {
+		return nil, apiErr(-1, "商户退款单号(out_refund_no)格式不正确")
 	}
 	rf, err := h.a.Trade.Refund(r.Context(), trade.RefundInput{
 		MerchantID: v.PID, TradeNo: tradeNo, OutTradeNo: outTradeNo,
-		OutRefundNo: trim(v.Params, "out_refund_no"), Amount: amt, Source: model.RefundSourceAPI,
+		OutRefundNo: outRefundNo, Amount: amt, Source: model.RefundSourceAPI,
 	})
 	if err != nil {
 		return nil, err
@@ -408,7 +429,7 @@ func transferFields(t *model.Transfer) obj {
 	if t.PaidAt != nil {
 		paid = trade.FormatTime(*t.PaidAt)
 	}
-	return obj{
+	out := obj{
 		{"biz_no", t.BizNo},
 		{"out_biz_no", t.OutBizNo},
 		{"orderid", nullable(t.APIOrderNo)},
@@ -418,6 +439,11 @@ func transferFields(t *model.Transfer) obj {
 		{"paydate", paid},
 		{"remark", t.Remark},
 	}
+	if t.ConfirmPackage != "" {
+		// 微信商家转账：收款人要在微信内确认收款，商户用它调起确认页（requestMerchantTransfer）
+		out = append(out, kv{"confirm_package", t.ConfirmPackage})
+	}
+	return out
 }
 
 func (h *handler) v2TransferSubmit(r *http.Request, v *verified) (obj, error) {

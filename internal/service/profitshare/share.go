@@ -473,6 +473,11 @@ func (s *Service) dropBlockedMerchantItems(ctx context.Context, tx pgx.Tx, ps *m
 		return all, nil
 	}
 	msg := truncate("商户自建接收方不予分账："+why, 200)
+	if err := s.forgiveOwedTx(ctx, tx, ps, all, func(it *model.PSOrderItem) bool {
+		return it.Owner == model.PSOwnerMerchant && (it.Status == model.PSItemPending || it.Status == model.PSItemFailed)
+	}, "商户自建接收方不予分账，退回分账欠付 "+ps.ShareNo); err != nil {
+		return nil, err
+	}
 	var release, total, reserved money.Amount
 	for i := range all {
 		it := &all[i]
@@ -531,13 +536,25 @@ func (s *Service) Cancel(ctx context.Context, shareNo, operator string) (*model.
 		}
 		var release money.Amount
 		for _, it := range items {
+			if it.Status == model.PSItemCancelled && it.ErrMsg == "" {
+				// 已因退款调低为 0：同样标明不再分账，退款失败时不恢复
+				if _, err := store.PSOrderItemUpdate(ctx, tx, it.ID, store.Fields{"err_msg": cancelledByAdmin}); err != nil {
+					return err
+				}
+			}
 			if it.Status != model.PSItemPending && it.Status != model.PSItemFailed {
 				continue
 			}
 			release += it.Reserved
-			if _, err := store.PSOrderItemUpdate(ctx, tx, it.ID, store.Fields{"status": model.PSItemCancelled, "reserved": 0}); err != nil {
+			if _, err := store.PSOrderItemUpdate(ctx, tx, it.ID, store.Fields{
+				"status": model.PSItemCancelled, "reserved": 0, "err_msg": cancelledByAdmin,
+			}); err != nil {
 				return err
 			}
+		}
+		// 取消后不欠任何接收方：处理中的退款之后失败也不再恢复，之前挂账的欠付一并退回
+		if err := s.forgiveOwedTx(ctx, tx, ps, items, func(*model.PSOrderItem) bool { return true }, "取消分账，退回分账欠付 "+shareNo); err != nil {
+			return err
 		}
 		finish := int16(model.PSFinishPending)
 		switch {
@@ -549,7 +566,7 @@ func (s *Service) Cancel(ctx context.Context, shareNo, operator string) (*model.
 		}
 		if _, err := store.PSOrderUpdate(ctx, tx, shareNo, store.Fields{
 			"status": model.PSCancelled, "reserved": 0, "finish_status": finish, "finished_at": now,
-			"operator": operator, "err_msg": "已取消分账",
+			"operator": operator, "err_msg": cancelledByAdmin,
 		}); err != nil {
 			return err
 		}

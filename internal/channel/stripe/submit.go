@@ -51,7 +51,7 @@ func (p *Plugin) Submit(ctx context.Context, req *channel.PayRequest) (*channel.
 	if u, err := url.Parse(s.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, channel.NewError("", "Stripe 下单失败：返回的支付链接不合法")
 	}
-	fx, err := c.quote(req.Order.Amount)
+	fx, err := c.orderQuote(req.Order)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func sessionParams(c *config, req *channel.PayRequest) (url.Values, error) {
 	if req.ReturnURL == "" {
 		return nil, channel.NewError("", "Stripe 支付需要同步跳转地址")
 	}
-	amount, err := c.toMinor(o.Amount)
+	fx, err := c.orderQuote(o)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func sessionParams(c *config, req *channel.PayRequest) (url.Values, error) {
 	form.Set("cancel_url", req.ReturnURL)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("line_items[0][price_data][currency]", c.currency)
-	form.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(amount, 10))
+	form.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(fx.Minor, 10))
 	form.Set("line_items[0][price_data][product_data][name]", productName(o))
 	for i, m := range paymentMethods(c, req.Channel.PayType) {
 		form.Set("payment_method_types["+strconv.Itoa(i)+"]", m)

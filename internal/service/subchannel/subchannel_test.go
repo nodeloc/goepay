@@ -3,11 +3,13 @@ package subchannel_test
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nodeloc/goepay/internal/app"
 	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/channel/alipay"
 	"github.com/nodeloc/goepay/internal/channel/epay"
 	"github.com/nodeloc/goepay/internal/channel/mock"
 	"github.com/nodeloc/goepay/internal/model"
@@ -276,7 +278,7 @@ func TestDeleteRules(t *testing.T) {
 	ctx := testutil.Ctx(t)
 	mk := func(name string) *model.SubChannel {
 		sc, err := e.s.Create(ctx, subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str(name),
-			Config: map[string]string{"sub_mchid": "1900000001"}}, false)
+			Config: map[string]string{"refund_result": "fail"}}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -372,7 +374,7 @@ func TestPlatformChannelSubOnlyIdentifiers(t *testing.T) {
 	// 新增：带凭证的一律拒绝（单独提交，或与标识一起提交）
 	for _, cfg := range []map[string]string{
 		{"secret": longSecret},
-		{"sub_mchid": "1900000001", "secret": longSecret},
+		{"refund_result": "fail", "secret": longSecret},
 	} {
 		in := base
 		in.Config = cfg
@@ -381,7 +383,7 @@ func TestPlatformChannelSubOnlyIdentifiers(t *testing.T) {
 	}
 	// 只有标识：可以；表单原样带回的空凭证项不算
 	in := base
-	in.Config = map[string]string{"sub_mchid": "1900000001", "secret": ""}
+	in.Config = map[string]string{"refund_result": "fail", "secret": ""}
 	sc, err := e.s.Create(ctx, in, false)
 	if err != nil {
 		t.Fatal(err)
@@ -390,12 +392,12 @@ func TestPlatformChannelSubOnlyIdentifiers(t *testing.T) {
 	_, _, err = e.s.Update(ctx, sc.ID, subchannel.Input{Config: map[string]string{"secret": longSecret}}, 0)
 	wantStatus(t, err, http.StatusBadRequest)
 	cfg := map[string]string{}
-	if cur, _ := store.SubChannelGet(ctx, e.a.Pool, sc.ID); e.a.Secret.OpenJSON(cur.Config, &cfg) != nil || cfg["secret"] != "" || cfg["sub_mchid"] != "1900000001" {
+	if cur, _ := store.SubChannelGet(ctx, e.a.Pool, sc.ID); e.a.Secret.OpenJSON(cur.Config, &cfg) != nil || cfg["secret"] != "" || cfg["refund_result"] != "fail" {
 		t.Fatalf("被拒绝的修改不应落库：%v", cfg)
 	}
 	// 叠加后验签仍用平台通道自己的密钥
 	_, _, ch, err := e.a.Trade.ChannelWithSub(ctx, e.ch.ID, sc.ID)
-	if err != nil || ch.Config["secret"] != "platform-secret-0123456789" || ch.Config["sub_mchid"] != "1900000001" {
+	if err != nil || ch.Config["secret"] != "platform-secret-0123456789" || ch.Config["refund_result"] != "fail" {
 		t.Fatalf("叠加结果不符：%v", err)
 	}
 
@@ -412,7 +414,7 @@ func TestPlatformChannelSubOnlyIdentifiers(t *testing.T) {
 func TestPlatformChannelExistingCredentialSub(t *testing.T) {
 	e := newEnv(t, func(c *model.Channel) { c.Config = `{"secret":"platform-secret-0123456789"}` })
 	ctx := testutil.Ctx(t)
-	sealed, err := e.a.Secret.SealJSON(map[string]string{"sub_mchid": "1900000001", "secret": longSecret})
+	sealed, err := e.a.Secret.SealJSON(map[string]string{"refund_result": "fail", "secret": longSecret})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,12 +441,12 @@ func TestPlatformChannelExistingCredentialSub(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 重新保存参数（哪怕标识没有变化）：凭证被清掉
-	got, _, err := e.s.Update(ctx, sc.ID, subchannel.Input{Config: map[string]string{"sub_mchid": "1900000001"}}, 0)
+	got, _, err := e.s.Update(ctx, sc.ID, subchannel.Input{Config: map[string]string{"refund_result": "fail"}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := map[string]string{}
-	if err := e.a.Secret.OpenJSON(got.Config, &cfg); err != nil || len(cfg) != 1 || cfg["sub_mchid"] != "1900000001" {
+	if err := e.a.Secret.OpenJSON(got.Config, &cfg); err != nil || len(cfg) != 1 || cfg["refund_result"] != "fail" {
 		t.Fatalf("重新保存后应只剩标识：%v %v", cfg, err)
 	}
 	if v := e.s.View(ctx, got, nil); v.ConfigError != "" {
@@ -452,5 +454,73 @@ func TestPlatformChannelExistingCredentialSub(t *testing.T) {
 	}
 	if _, _, ch, err := e.a.Trade.ChannelWithSub(ctx, e.ch.ID, sc.ID); err != nil || ch.Config["secret"] != "platform-secret-0123456789" {
 		t.Fatalf("清掉凭证后应恢复可用并使用平台密钥：%v", err)
+	}
+}
+
+// 平台代收通道的子通道不能改变收款方（对管理员同样适用）：保存、启用、审核都拒绝；库里已有的给出提示，仍可停用。
+func TestPlatformChannelRejectsPayeeOverride(t *testing.T) {
+	e := newEnv(t)
+	ctx := testutil.Ctx(t)
+	for _, k := range []string{"sub_mchid", "app_auth_token"} {
+		_, err := e.s.Create(ctx, subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str(k),
+			Config: map[string]string{k: "x1900000001"}}, false)
+		wantStatus(t, err, http.StatusBadRequest)
+	}
+	sealed, err := e.a.Secret.SealJSON(map[string]string{"sub_mchid": "1900000001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := &model.SubChannel{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: "旧数据", Status: model.SubChannelPending, Weight: 1,
+		Config: sealed, Source: model.SubSourceAdmin}
+	if err := store.SubChannelInsert(ctx, e.a.Pool, sc); err != nil {
+		t.Fatal(err)
+	}
+	if v := e.s.View(ctx, sc, nil); !strings.Contains(v.ConfigError, "子商户号") {
+		t.Fatalf("应提示原因：%q", v.ConfigError)
+	}
+	_, err = e.s.Review(ctx, sc.ID, true, "")
+	wantStatus(t, err, http.StatusBadRequest)
+	_, err = e.s.SetStatus(ctx, sc.ID, true, 0)
+	wantStatus(t, err, http.StatusBadRequest)
+	on := int16(model.SubChannelOn)
+	_, _, err = e.s.Update(ctx, sc.ID, subchannel.Input{Status: &on}, 0)
+	wantStatus(t, err, http.StatusBadRequest)
+	if got, err := e.s.SetStatus(ctx, sc.ID, false, 0); err != nil || got.Status != model.SubChannelOff {
+		t.Fatalf("应可停用：%+v %v", got, err)
+	}
+}
+
+// 收款凭证必须成套填写，错误里说明缺哪些；只填标识的服务商模式不受影响。
+func TestCredentialsAllOrNothing(t *testing.T) {
+	if _, ok := channel.Get("alipay"); !ok {
+		channel.Register(alipay.New(channel.Deps{}))
+	}
+	e := newEnv(t, direct, func(c *model.Channel) {
+		c.Plugin, c.Config = "alipay", `{"sign_type":"0","appid":"2021000000000001","appsecret":"platform-private","appkey":"platform-public"}`
+	})
+	ctx := testutil.Ctx(t)
+	n := 0
+	create := func(cfg map[string]string) error {
+		n++
+		_, err := e.s.Create(ctx, subchannel.Input{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: str("子" + strings.Repeat("x", n)), Config: cfg}, false)
+		return err
+	}
+	err := create(map[string]string{"appkey": "merchant-public"})
+	wantStatus(t, err, http.StatusBadRequest)
+	if !strings.Contains(err.Error(), "应用APPID") || !strings.Contains(err.Error(), "应用私钥") || strings.Contains(err.Error(), "证书") {
+		t.Fatalf("应说明缺少的参数：%v", err)
+	}
+	// 改用证书模式：缺的是证书，不是公钥
+	err = create(map[string]string{"sign_type": "1", "appid": "2021000000000002", "appsecret": "p"})
+	wantStatus(t, err, http.StatusBadRequest)
+	if !strings.Contains(err.Error(), "支付宝根证书") || strings.Contains(err.Error(), "「支付宝公钥」") {
+		t.Fatalf("应说明缺少的参数：%v", err)
+	}
+	if err := create(map[string]string{"appid": "2021000000000002", "appsecret": "p", "appkey": "k"}); err != nil {
+		t.Fatalf("成套的凭证应可保存：%v", err)
+	}
+	// 服务商模式：只有授权令牌（表单会带上与平台相同的加签方式）
+	if err := create(map[string]string{"app_auth_token": "tok", "sign_type": "0"}); err != nil {
+		t.Fatalf("只填标识应可保存：%v", err)
 	}
 }

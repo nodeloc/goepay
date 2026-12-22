@@ -185,6 +185,21 @@ export interface ApplyOperation {
   confirm?: string;
 }
 
+/** 敏感操作的确认框内容。 */
+export interface ApplyConfirm {
+  title: string;
+  content: string;
+  confirmText: string;
+  tone?: 'primary' | 'danger';
+}
+
+/**
+ * 需要在请求体里带登录密码的一端（商户中心）提供的确认方式：弹窗收集密码，把要并入请求体的字段交给 `send`。
+ * 返回 false 表示用户取消；密码不对时由弹窗自己提示并允许重输，其余错误原样抛出。
+ * 管理后台不需要传：它的请求客户端会在后端要求二次验证时自动弹窗重发。
+ */
+export type ApplyAuthorize = (ask: ApplyConfirm, send: (extra: Record<string, unknown>) => Promise<void>) => Promise<boolean>;
+
 /** `GET /applyments/{id}` 的返回。 */
 export interface ApplymentDetail {
   applyment: Applyment;

@@ -261,6 +261,17 @@ type Order struct {
 	UpstreamNo string `db:"upstream_no" json:"upstream_no"`
 }
 
+// Intercepted 表示这笔订单支付成功后被风控拦截（黑名单买家自动退款）：不通知商户，也不给出签名的支付成功参数。
+func (o *Order) Intercepted() bool {
+	if len(o.Ext) == 0 {
+		return false
+	}
+	var m struct {
+		Intercepted bool `json:"intercepted"`
+	}
+	return json.Unmarshal(o.Ext, &m) == nil && m.Intercepted
+}
+
 // UpstreamTradeNo 返回这笔订单在上游通道那边的商户订单号（out_trade_no）：下单、查单、关单、退款、分账都用它，
 // 上游通知 / 查单结果里的商户订单号也必须与它一致。商户接口、商户回调与买家页面仍然只使用 TradeNo。
 func (o *Order) UpstreamTradeNo() string {
@@ -309,8 +320,10 @@ type Refund struct {
 	Source       int16        `db:"source" json:"source"`
 	Operator     string       `db:"operator" json:"operator"`
 	ErrMsg       string       `db:"err_msg" json:"err_msg"`
+	Reason       string       `db:"reason" json:"reason"` // 发给上游的退款原因；重发时必须与首次一致
 	CreatedAt    time.Time    `db:"created_at" json:"created_at"`
 	FinishedAt   *time.Time   `db:"finished_at" json:"finished_at"`
+	CheckedAt    *time.Time   `db:"checked_at" json:"checked_at"` // 任务最近一次向上游查询的时间（轮转用）
 }
 
 // NotifyTask 对应 notify_tasks（商户回调 outbox）。
@@ -390,6 +403,9 @@ type Transfer struct {
 	Result     string       `db:"result" json:"result"`
 	CreatedAt  time.Time    `db:"created_at" json:"created_at"`
 	PaidAt     *time.Time   `db:"paid_at" json:"paid_at"`
+	CheckedAt  *time.Time   `db:"checked_at" json:"checked_at"` // 任务最近一次向上游查询的时间（轮转用）
+	// ConfirmPackage 是需要收款人确认才能到账的转账（微信商家转账）上游返回的确认凭据，只在处理中时有值。
+	ConfirmPackage string `db:"confirm_package" json:"confirm_package"`
 }
 
 // ---------------------------------------------------------------- 风控 / 投诉

@@ -7,8 +7,14 @@
 pay.example.com {
 	encode zstd gzip
 
-	# 请求体上限：GoePay 自身的上限是 1MB（证书等内容以文本形式提交），这里略放宽，超限的请求在入口就被拒绝
-	request_body {
+	# 请求体上限：GoePay 自身的上限是 1MB（证书等内容以文本形式提交），这里略放宽，超限的请求在入口就被拒绝。
+	# 例外是进件材料上传：GoePay 在这两个地址上接受 5MB 的文件（请求体上限 6MB）
+	@upload path /admin/api/applyments/upload /merchant/api/applyments/upload
+	request_body @upload {
+		max_size 7MB
+	}
+	@not_upload not path /admin/api/applyments/upload /merchant/api/applyments/upload
+	request_body @not_upload {
 		max_size 2MB
 	}
 

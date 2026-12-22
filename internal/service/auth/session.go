@@ -17,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/store"
 )
 
 // Kind 是会话主体类型。
@@ -65,7 +66,24 @@ type Session struct {
 	UA        string    `json:"ua"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"` // 绝对过期时间，滑动续期不会超过它
+
+	// 管理员以商户身份登录时非空（仅商户会话）：是哪位管理员、签发时该管理员的会话版本号。
+	// 有效期更短；每次请求都重新核对该管理员仍是启用的超级管理员且版本号没有变化（见 GetSession）。
+	Impersonator *Impersonator `json:"impersonator,omitempty"`
 }
+
+// Impersonator 是以商户身份登录的管理员。
+type Impersonator struct {
+	AdminID int64  `json:"admin_id"`
+	Name    string `json:"name"`
+	Ver     int64  `json:"ver"`
+}
+
+// 以商户身份登录的会话有效期：够排查一次问题，不长期留在浏览器里。
+const (
+	impersonateIdle = 30 * time.Minute
+	impersonateMax  = time.Hour
+)
 
 // HasPerms 判断会话是否拥有全部指定权限（超管恒为 true；商户会话恒为 false）。
 func (s *Session) HasPerms(need ...string) bool {
@@ -99,11 +117,30 @@ func (s *Service) idxKey(kind Kind, subjectID int64) string {
 	return s.d.Cache.Key("sessidx:" + string(kind) + ":" + strconv.FormatInt(subjectID, 10))
 }
 
-func (s *Service) idleTTL(kind Kind) time.Duration {
-	if kind == KindAdmin {
+func (s *Service) idleTTL(sess *Session) time.Duration {
+	if sess.Kind == KindAdmin {
 		return s.opts.AdminIdle
 	}
+	if sess.Impersonator != nil {
+		return min(impersonateIdle, s.opts.MerchantIdle)
+	}
 	return s.opts.MerchantIdle
+}
+
+// impersonatorLive 核对以商户身份登录的管理员：仍存在、启用、是超级管理员，且会话版本号没有变化
+// （改密、停用、改权限、重置二次验证后立即失效）。没有配置数据库时一律视为失效。
+func (s *Service) impersonatorLive(ctx context.Context, im *Impersonator) (bool, error) {
+	if s.d.Pool == nil {
+		return false, nil
+	}
+	st, err := store.AdminAuthState(ctx, s.d.Pool, im.AdminID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("auth: 读取管理员状态失败：%w", err)
+	}
+	return st.Status == model.StatusOn && st.IsSuper && st.SessionVersion == im.Ver, nil
 }
 
 // CreateSession 创建会话并返回令牌（256 bit 随机数的 base64url）。调用方只需填 Kind / SubjectID / Name / IsSuper / Perms / IP / UA。
@@ -123,6 +160,12 @@ func (s *Service) CreateSession(ctx context.Context, in Session) (token string, 
 	now := s.d.Now()
 	in.CreatedAt = now
 	in.ExpiresAt = now.Add(s.opts.AbsoluteMax)
+	if in.Impersonator != nil {
+		if in.Kind != KindMerchant || in.Impersonator.AdminID <= 0 {
+			return "", nil, errors.New("auth: 以商户身份登录的会话缺少管理员信息")
+		}
+		in.ExpiresAt = now.Add(min(impersonateMax, s.opts.AbsoluteMax))
+	}
 	if len(in.UA) > 200 {
 		in.UA = in.UA[:200]
 	}
@@ -133,7 +176,7 @@ func (s *Service) CreateSession(ctx context.Context, in Session) (token string, 
 	hash := tokenHash(token)
 	rdb := s.d.Cache.Client()
 	pipe := rdb.TxPipeline()
-	pipe.Set(ctx, s.sessKey(in.Kind, hash), data, s.idleTTL(in.Kind))
+	pipe.Set(ctx, s.sessKey(in.Kind, hash), data, s.idleTTL(&in))
 	pipe.SAdd(ctx, s.idxKey(in.Kind, in.SubjectID), hash)
 	pipe.Expire(ctx, s.idxKey(in.Kind, in.SubjectID), s.opts.AbsoluteMax+time.Hour)
 	if _, err := pipe.Exec(ctx); err != nil {
@@ -168,8 +211,19 @@ func (s *Service) GetSession(ctx context.Context, kind Kind, token string) (*Ses
 		_ = rdb.SRem(ctx, s.idxKey(kind, sess.SubjectID), hash).Err()
 		return nil, ErrNoSession
 	}
+	if sess.Impersonator != nil {
+		live, err := s.impersonatorLive(ctx, sess.Impersonator)
+		if err != nil {
+			return nil, err
+		}
+		if !live {
+			_ = rdb.Del(ctx, key).Err()
+			_ = rdb.SRem(ctx, s.idxKey(kind, sess.SubjectID), hash).Err()
+			return nil, ErrNoSession
+		}
+	}
 	// 滑动续期：不超过绝对过期时间。续期失败不影响本次请求。
-	ttl := min(s.idleTTL(kind), remain)
+	ttl := min(s.idleTTL(&sess), remain)
 	_ = rdb.PExpire(ctx, key, ttl).Err()
 	return &sess, nil
 }
@@ -209,6 +263,9 @@ func (s *Service) RevokeAll(ctx context.Context, kind Kind, subjectID int64) (in
 	}
 	return len(hashes), nil
 }
+
+// CookieSecure 报告 Cookie 是否应带 Secure 属性（生产环境为 true）。
+func (s *Service) CookieSecure() bool { return s.opts.CookieSecure }
 
 // SetCookie 把会话令牌写入 Cookie：HttpOnly、SameSite=Lax、生产环境 Secure。
 func (s *Service) SetCookie(w http.ResponseWriter, kind Kind, token string) {

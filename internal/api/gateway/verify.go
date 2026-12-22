@@ -42,6 +42,14 @@ type verified struct {
 // 时间戳允许的最大偏差（秒）。
 const timestampSkew = 300
 
+// verifyOpt 是各接口的验签要求。
+type verifyOpt struct {
+	DefaultType string // 没有传 sign_type 时的签名类型
+	ForceRSA    bool   // 只接受 RSA（资金接口）
+	Order       bool   // 下单接口：允许出现 notify_url / return_url
+	Browser     bool   // 请求来自买家浏览器（页面跳转支付），限速单独计数
+}
+
 // verify 校验商户请求的签名（docs/architecture.md 4.1 第 1 步）。
 //
 // 检查顺序与错误码兼容易支付：
@@ -59,7 +67,11 @@ const timestampSkew = 300
 // 「商户已被封禁」在验签通过之后才返回：封禁与否不是公开信息，验签之前就返回会让任何人凭商户号探测出哪些商户被封禁。
 // 被封禁的商户与正常商户走完全相同的验签步骤（同样的查库、同样的签名计算），签名不对时得到的是同样的签名错误，
 // 响应内容与耗时都不区分两者。（「商户不存在」沿用易支付的行为，仍在验签前返回。）
-func (h *handler) verify(r *http.Request, p map[string]string, defaultType string, forceRSA bool) (*verified, *apiError) {
+//
+// 签名只覆盖参数、不覆盖接口路径，待签名串又不转义，所以验签通过后还要排除两种「签名有效但不是商户本意」的请求：
+// 重新切分的参数（resplitRisk），以及拿下单请求的签名来调用别的接口（foreignOrderParams）。
+func (h *handler) verify(r *http.Request, p map[string]string, opt verifyOpt) (*verified, *apiError) {
+	defaultType := opt.DefaultType
 	if len(p) == 0 {
 		return nil, apiErr(-4, "未传入任何参数")
 	}
@@ -88,7 +100,7 @@ func (h *handler) verify(r *http.Request, p map[string]string, defaultType strin
 	if signType != sign.TypeMD5 && signType != sign.TypeRSA {
 		return nil, apiErr(-3, "不支持的签名类型(sign_type)")
 	}
-	if forceRSA && signType != sign.TypeRSA {
+	if opt.ForceRSA && signType != sign.TypeRSA {
 		// 与商户无关的接口级规则（文案同易支付的 forceRsa 分支），在验签前返回不泄露任何商户信息
 		return nil, apiErr(-3, "该接口只能使用RSA签名类型")
 	}
@@ -135,7 +147,14 @@ func (h *handler) verify(r *http.Request, p map[string]string, defaultType strin
 	if m.Status == model.MerchantBanned {
 		return nil, apiErr(-1, "商户已被封禁")
 	}
-	if !h.allowPID(r, pid) {
+	if msg := resplitRisk(p); msg != "" {
+		return nil, apiErr(-1, msg)
+	}
+	if !opt.Order && foreignOrderParams(p) {
+		return nil, apiErr(-1, "该接口不接受下单参数(notify_url / return_url)")
+	}
+	// 下单参数里没有 clientip 的，是页面跳转支付的签名（接口下单必传 clientip）：不论打到哪个入口都按浏览器请求计数
+	if !h.allowPID(r, pid, opt.Browser || opt.Order && trim(p, "clientip") == "") {
 		return nil, apiErr(-1, msgTooMany)
 	}
 	return v, nil
@@ -294,7 +313,7 @@ func (h *handler) checkKey(r *http.Request, p map[string]string) (*trade.Merchan
 	if cred.Merchant.Status == model.MerchantBanned {
 		return nil, apiErr(-1, "商户已被封禁")
 	}
-	if !h.allowPID(r, pid) {
+	if !h.allowPID(r, pid, false) {
 		return nil, apiErr(-1, msgTooMany)
 	}
 	return cred, nil

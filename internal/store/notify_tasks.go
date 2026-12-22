@@ -107,9 +107,14 @@ func NotifyTaskDefer(ctx context.Context, q db.Querier, id int64, lease, nextAt 
 }
 
 // NotifyTaskReset 手动重发：把任务重新置为待投递并立即到期（不清 attempts，便于看累计次数）。返回是否命中。
+// 同时清空 last_error：「待投递、投递过、没有错误信息」只会出现在手动重发之后，见 NotifyTaskResent。
 func NotifyTaskReset(ctx context.Context, q db.Querier, tradeNo string, now time.Time) (bool, error) {
-	return hit(ctx, q, `UPDATE notify_tasks SET status = 0, next_at = $2 WHERE trade_no = $1`, tradeNo, now)
+	return hit(ctx, q, `UPDATE notify_tasks SET status = 0, next_at = $2, last_error = '' WHERE trade_no = $1`, tradeNo, now)
 }
+
+// NotifyTaskResent 判断一个待投递任务是否刚被手动重发、还没有投递过。
+// 失败的投递（NotifyTaskRetry / Abandon / Defer）都会写下非空的错误信息，已结束的任务 attempts 至少为 1。
+func NotifyTaskResent(t model.NotifyTask) bool { return t.Attempts > 0 && t.LastError == "" }
 
 // NotifyTaskFilter 是通知记录的过滤条件；零值字段不参与过滤。
 type NotifyTaskFilter struct {

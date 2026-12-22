@@ -68,17 +68,18 @@ func (h *handler) mountApplyments(r chi.Router) {
 		r.With(h.reauth).Post("/apply-channels/{id}/status", h.applyChannelStatus)
 		r.Post("/apply-channels/{id}/action", h.applyChannelAction)
 		r.With(h.reauth).Delete("/apply-channels/{id}", h.applyChannelDelete)
-		r.Post("/applyments", h.applyCreate)
+		r.With(h.auditGuard).Post("/applyments", h.applyCreate)
 		r.With(h.limit("applyment-upload", 60, time.Minute)).Post("/applyments/upload", h.applyUpload)
-		r.Put("/applyments/{id}", h.applyUpdate)
-		r.Post("/applyments/{id}/submit", h.applySubmit)
+		r.With(h.auditGuard).Put("/applyments/{id}", h.applyUpdate)
+		// 提交、签约 / 授权、启停收款、换商户、改状态都会决定货款进谁的账户：二次验证（新建 / 修改时带 submit 的见 applyReauth）
+		r.With(h.reauth).Post("/applyments/{id}/submit", h.applySubmit)
 		r.Post("/applyments/{id}/query", h.applyQuery)
-		r.Post("/applyments/{id}/op", h.applyOp)
-		r.Post("/applyments/{id}/pay-status", h.applyPayStatus)
+		r.With(h.reauth).Post("/applyments/{id}/op", h.applyOp)
+		r.With(h.reauth).Post("/applyments/{id}/pay-status", h.applyPayStatus)
 		r.Delete("/applyments/{id}", h.applyDelete)
 		r.Put("/applyments/{id}/remark", h.applyRemark)
-		r.Put("/applyments/{id}/merchant", h.applyMerchant)
-		r.Put("/applyments/{id}/status", h.applyStatus)
+		r.With(h.reauth).Put("/applyments/{id}/merchant", h.applyMerchant)
+		r.With(h.reauth).Put("/applyments/{id}/status", h.applyStatus)
 		r.Post("/mch-risks/{id}/status", h.mchRiskStatus)
 	})
 }
@@ -306,6 +307,21 @@ func (h *handler) applyChannelDelete(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- 进件申请
 
+// canOperateApply 判断当前管理员能否看到签约 / 授权链接：打开链接就能完成签约，只读权限看不到。
+func canOperateApply(r *http.Request) bool { return me(r).HasPerms(model.PermApplymentOperate) }
+
+// applyView 组装详情，没有操作权限时去掉链接与操作按钮。
+func (h *handler) applyView(r *http.Request, a *model.ApplyMerchant) (*applyment.DetailView, error) {
+	v, err := h.a.Applyment.View(r.Context(), a, false)
+	if err != nil {
+		return nil, err
+	}
+	if !canOperateApply(r) {
+		v.HideLinks()
+	}
+	return v, nil
+}
+
 // applyItems 转换列表项并补上商户名称。
 func (h *handler) applyItems(r *http.Request, rows []model.ApplyMerchant) ([]applyment.Item, error) {
 	items, err := h.a.Applyment.Items(r.Context(), rows, false)
@@ -322,6 +338,9 @@ func (h *handler) applyItems(r *http.Request, rows []model.ApplyMerchant) ([]app
 	}
 	for i := range items {
 		items[i].MerchantName = rf.merchantName(items[i].MerchantID)
+		if !canOperateApply(r) {
+			items[i].HideLinks()
+		}
 	}
 	return items, nil
 }
@@ -350,7 +369,7 @@ func (h *handler) applyList(w http.ResponseWriter, r *http.Request) {
 
 // applyOut 输出详情。
 func (h *handler) applyOut(w http.ResponseWriter, r *http.Request, a *model.ApplyMerchant) {
-	v, err := h.a.Applyment.View(r.Context(), a, false)
+	v, err := h.applyView(r, a)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -517,6 +536,22 @@ type applyBody struct {
 	MchType        string         `json:"mch_type"`
 	Info           map[string]any `json:"info"`
 	Submit         bool           `json:"submit"`
+
+	// 保存后立即提交时的二次验证（字段名与 h.reauth 相同）；只存草稿不需要
+	AdminPassword string `json:"admin_password"`
+	AdminTOTP     string `json:"admin_totp"`
+}
+
+// applyReauth 对「保存并提交」做与 /submit 相同的二次验证，在保存之前调用；不通过时输出响应并返回 false。
+func (h *handler) applyReauth(w http.ResponseWriter, r *http.Request, in *applyBody) bool {
+	if !in.Submit {
+		return true
+	}
+	if data, err := h.checkReauth(r, false, in.AdminPassword, in.AdminTOTP); err != nil {
+		httpx.FailData(w, r, err, data)
+		return false
+	}
+	return true
 }
 
 // applySaved 输出保存 / 提交的结果：失败但申请已保存时，失败信封带上 {id, field}。
@@ -537,6 +572,9 @@ func (h *handler) applyCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.MerchantID <= 0 {
 		httpx.Fail(w, r, model.BadRequest("请先选择商户"))
+		return
+	}
+	if !h.applyReauth(w, r, &in) {
 		return
 	}
 	a, err := h.a.Applyment.Create(r.Context(), applyment.SaveInput{
@@ -560,6 +598,9 @@ func (h *handler) applyUpdate(w http.ResponseWriter, r *http.Request) {
 	var in applyBody
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if !h.applyReauth(w, r, &in) {
 		return
 	}
 	a, err := h.a.Applyment.Update(r.Context(), id, 0, applyment.SaveInput{MchType: in.MchType, Info: in.Info, Submit: in.Submit}, nil)
@@ -611,18 +652,18 @@ func (h *handler) applyOp(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	a, msg, err := h.a.Applyment.Operate(r.Context(), id, 0, in.Op)
+	res, err := h.a.Applyment.Operate(r.Context(), id, 0, in.Op)
 	h.audit(r, actApplyOp, idStr(id), map[string]any{"op": in.Op, "ok": err == nil})
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	v, err := h.a.Applyment.View(r.Context(), a, false)
+	v, err := h.applyView(r, res.Row)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.OK(w, map[string]any{"msg": msg, "applyment": v.Applyment, "form": v.Form, "info": v.Info, "operations": v.Operations})
+	httpx.OK(w, map[string]any{"msg": res.Msg, "url": res.URL, "applyment": v.Applyment, "form": v.Form, "info": v.Info, "operations": v.Operations})
 }
 
 // POST /applyments/{id}/pay-status {enabled}

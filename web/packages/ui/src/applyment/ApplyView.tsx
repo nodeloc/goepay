@@ -3,14 +3,14 @@ import { type ApiClient, errorMessage } from '../api/client';
 import { useApi } from '../api/query';
 import { Button, ButtonAnchor } from '../components/Button';
 import { Alert, CopyButton, Descriptions, Tag, type DescriptionItem } from '../components/Display';
-import { confirm } from '../components/Modal';
+import { Modal, confirm } from '../components/Modal';
 import { QRCode } from '../components/QRCode';
 import { Table, type Column } from '../components/Table';
 import { toast } from '../components/Toast';
 import { Icon } from '../icons/Icon';
 import { useApplyFileUrl } from './fields';
 import { allFields, applyStatusTone, displayValue, fieldVisible, fileIds, indexFields, isDecor } from './schema';
-import type { ApplyAuditDetail, ApplyFormSchema, ApplyInfo, ApplyOperation, Applyment } from './types';
+import type { ApplyAuditDetail, ApplyAuthorize, ApplyConfirm, ApplyFormSchema, ApplyInfo, ApplyOperation, Applyment } from './types';
 
 /** 进件状态标签；提交结果确认中时显示「确认中」。 */
 export function ApplyStatusTag({ a }: { a: Pick<Applyment, 'status' | 'status_text' | 'submitting'> }) {
@@ -157,6 +157,22 @@ async function run(fn: () => Promise<unknown>, success: string | ((r: unknown) =
   }
 }
 
+/** 确认后执行敏感操作：有 authorize 时由它收集密码，否则普通确认。取消或失败返回 false（失败已弹出提示）。 */
+async function guarded(ask: ApplyConfirm, authorize: ApplyAuthorize | undefined, call: (extra: Record<string, unknown>) => Promise<unknown>, success: string | ((r: unknown) => string)): Promise<boolean> {
+  if (!authorize) return (await confirm(ask)) && run(() => call({}), success);
+  try {
+    let res: unknown;
+    const done = await authorize(ask, async (extra) => {
+      res = await call(extra);
+    });
+    if (done) toast.success(typeof success === 'function' ? success(res) : success);
+    return done;
+  } catch (err) {
+    toast.error(errorMessage(err));
+    return false;
+  }
+}
+
 function msgOf(r: unknown, fallback: string): string {
   const m = r && typeof r === 'object' ? (r as { msg?: unknown }).msg : undefined;
   return typeof m === 'string' && m ? m : fallback;
@@ -165,10 +181,14 @@ function msgOf(r: unknown, fallback: string): string {
 /** 进件申请的通用写操作（后台与商户端路径相同）。全部返回是否成功；失败已弹出提示。 */
 export const applyActions = {
   /** 提交上游（草稿 / 已驳回）。 */
-  async submit(api: ApiClient, a: Applyment): Promise<boolean> {
+  async submit(api: ApiClient, a: Applyment, authorize?: ApplyAuthorize): Promise<boolean> {
     const fee = !a.paid && Number(a.price) > 0 ? `提交时将从余额扣除进件费 ¥${a.price}（驳回后重新提交不再收费）。` : '';
-    if (!(await confirm({ title: '提交审核？', content: `${fee}提交后在审核结果出来前不能修改。`, confirmText: '提交' }))) return false;
-    return run(() => api.post(`/applyments/${a.id}/submit`), '已提交，等待上游审核');
+    return guarded(
+      { title: '提交审核？', content: `${fee}提交后在审核结果出来前不能修改。`, confirmText: '提交' },
+      authorize,
+      (extra) => api.post(`/applyments/${a.id}/submit`, extra),
+      '已提交，等待上游审核',
+    );
   },
   /** 向上游查询进度。 */
   query(api: ApiClient, a: Applyment): Promise<boolean> {
@@ -181,15 +201,18 @@ export const applyActions = {
     );
   },
   /** 开关支付（已完成且已关联子通道）。 */
-  async payStatus(api: ApiClient, a: Applyment, enabled: boolean): Promise<boolean> {
-    const ok = await confirm({
-      title: enabled ? '开启支付？' : '关闭支付？',
-      content: enabled ? '开启后该进件对应的子通道恢复收款。' : '关闭后该进件对应的子通道停止收款，已下的订单不受影响。',
-      tone: enabled ? 'primary' : 'danger',
-      confirmText: enabled ? '开启' : '关闭',
-    });
-    if (!ok) return false;
-    return run(() => api.post(`/applyments/${a.id}/pay-status`, { enabled }), enabled ? '已开启支付' : '已关闭支付');
+  async payStatus(api: ApiClient, a: Applyment, enabled: boolean, authorize?: ApplyAuthorize): Promise<boolean> {
+    return guarded(
+      {
+        title: enabled ? '开启支付？' : '关闭支付？',
+        content: enabled ? '开启后该进件对应的子通道恢复收款。' : '关闭后该进件对应的子通道停止收款，已下的订单不受影响。',
+        tone: enabled ? 'primary' : 'danger',
+        confirmText: enabled ? '开启' : '关闭',
+      },
+      authorize,
+      (extra) => api.post(`/applyments/${a.id}/pay-status`, { ...extra, enabled }),
+      enabled ? '已开启支付' : '已关闭支付',
+    );
   },
   /** 删除。 */
   async remove(api: ApiClient, a: Applyment): Promise<boolean> {
@@ -197,24 +220,31 @@ export const applyActions = {
     if (!ok) return false;
     return run(() => api.delete(`/applyments/${a.id}`), '已删除');
   },
-  /** 执行插件操作按钮（type = action）。 */
-  async op(api: ApiClient, a: Applyment, op: ApplyOperation): Promise<boolean> {
-    if (op.confirm && !(await confirm({ title: `${op.label}？`, content: op.confirm, confirmText: op.label }))) return false;
-    return run(
-      () => api.post(`/applyments/${a.id}/op`, { op: op.key }),
-      (r) => msgOf(r, `已执行：${op.label}`),
-    );
+  /** 执行插件操作按钮（type = action）。`url` 是本次新生成的签约 / 授权链接，只返回这一次，需要当场展示。 */
+  async op(api: ApiClient, a: Applyment, op: ApplyOperation, authorize?: ApplyAuthorize): Promise<{ ok: boolean; url?: string }> {
+    let url: string | undefined;
+    const call = async (extra: Record<string, unknown>) => {
+      const r = await api.post<{ url?: string } | null>(`/applyments/${a.id}/op`, { ...extra, op: op.key });
+      url = r?.url || undefined;
+      return r;
+    };
+    const success = (r: unknown) => msgOf(r, `已执行：${op.label}`);
+    const ok = op.confirm || authorize ? await guarded({ title: `${op.label}？`, content: op.confirm ?? '', confirmText: op.label }, authorize, call, success) : await run(() => call({}), success);
+    return { ok, url };
   },
 };
 
-/** 插件给出的操作按钮（link 打开新窗口；action 调接口后回调 onDone）。 */
-export function ApplyOperations({ a, operations, onDone, size = 'md' }: { a: Applyment; operations: ApplyOperation[] | null | undefined; onDone: () => void; size?: 'sm' | 'md' }) {
+/** 插件给出的操作按钮（link 打开新窗口；action 调接口后回调 onDone，返回了新链接时弹窗展示）。 */
+export function ApplyOperations({ a, operations, onDone, authorize, size = 'md' }: { a: Applyment; operations: ApplyOperation[] | null | undefined; onDone: () => void; authorize?: ApplyAuthorize; size?: 'sm' | 'md' }) {
   const api = useApi();
   const [busy, setBusy] = useState<string | null>(null);
-  if (!operations?.length) return null;
+  const [link, setLink] = useState<string | null>(null);
   return (
     <>
-      {operations.map((op) =>
+      <Modal open={link !== null} onClose={() => setLink(null)} title="签约 / 授权链接" footer={<Button onClick={() => setLink(null)}>关闭</Button>}>
+        {link && <SignLink url={link} title="签约 / 授权链接" note="请用对应 App 扫码，或打开链接完成。链接有有效期且只能使用一次，请勿转发给他人。" />}
+      </Modal>
+      {(operations ?? []).map((op) =>
         op.type === 'link' ? (
           op.url ? (
             <ButtonAnchor key={op.key} size={size} icon="external" href={op.url} target="_blank" rel="noopener noreferrer">
@@ -229,8 +259,9 @@ export function ApplyOperations({ a, operations, onDone, size = 'md' }: { a: App
             disabled={busy !== null}
             onClick={() => {
               setBusy(op.key);
-              void applyActions.op(api, a, op).then((ok) => {
+              void applyActions.op(api, a, op, authorize).then(({ ok, url }) => {
                 setBusy(null);
+                if (url) setLink(url);
                 if (ok) onDone();
               });
             }}

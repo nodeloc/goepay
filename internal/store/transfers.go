@@ -9,7 +9,7 @@ import (
 )
 
 // transferUpdatable 是 TransferUpdate 的白名单：不含金额与状态。
-var transferUpdatable = map[string]bool{"api_order_no": true, "result": true, "remark": true}
+var transferUpdatable = map[string]bool{"api_order_no": true, "result": true, "remark": true, "confirm_package": true}
 
 // TransferGet 按平台转账单号查询。
 func TransferGet(ctx context.Context, q db.Querier, bizNo string) (*model.Transfer, error) {
@@ -50,7 +50,7 @@ func TransferInsert(ctx context.Context, q db.Querier, t *model.Transfer) error 
 // TransferMarkSuccess 把处理中的转账置为成功。仅 status=0 时命中；apiOrderNo / result 为空时保留原值。
 func TransferMarkSuccess(ctx context.Context, q db.Querier, bizNo, apiOrderNo, result string, paidAt time.Time) (bool, error) {
 	return hit(ctx, q, `
-		UPDATE transfers SET status = 1, paid_at = $4,
+		UPDATE transfers SET status = 1, paid_at = $4, confirm_package = '',
 			api_order_no = CASE WHEN $2 <> '' THEN $2 ELSE api_order_no END,
 			result = CASE WHEN $3 <> '' THEN $3 ELSE result END
 		WHERE biz_no = $1 AND status = 0`, bizNo, apiOrderNo, truncate(result, 500), paidAt)
@@ -58,20 +58,34 @@ func TransferMarkSuccess(ctx context.Context, q db.Querier, bizNo, apiOrderNo, r
 
 // TransferMarkFailed 把处理中的转账置为失败并记录原因。仅 status=0 时命中（退回余额由调用方在同一事务内完成）。
 func TransferMarkFailed(ctx context.Context, q db.Querier, bizNo, result string) (bool, error) {
-	return hit(ctx, q, `UPDATE transfers SET status = 2, result = $2 WHERE biz_no = $1 AND status = 0`, bizNo, truncate(result, 500))
+	return hit(ctx, q, `UPDATE transfers SET status = 2, result = $2, confirm_package = '' WHERE biz_no = $1 AND status = 0`, bizNo, truncate(result, 500))
 }
 
-// TransferUpdate 更新转账单的非资金列（api_order_no / result / remark）。返回是否命中。
+// TransferUpdate 更新转账单的非资金列（api_order_no / result / remark / confirm_package）。返回是否命中。
 func TransferUpdate(ctx context.Context, q db.Querier, bizNo string, f Fields) (bool, error) {
 	return updateFields(ctx, q, "transfers", transferUpdatable, f, "", "biz_no = ?", bizNo)
 }
 
-// TransfersProcessing 返回 olderThan 之前创建、仍在处理中的转账（transfer_query 任务用，走 transfers_pending_idx），按创建时间升序。
-func TransfersProcessing(ctx context.Context, q db.Querier, olderThan time.Time, limit int) ([]model.Transfer, error) {
-	return getAll[model.Transfer](ctx, q, `
-		SELECT `+cols[model.Transfer]()+` FROM transfers
-		WHERE status = 0 AND created_at < $1
-		ORDER BY created_at LIMIT $2`, olderThan, maxLimit(limit))
+// TransferUpdateProcessing 同 TransferUpdate，但只在转账仍处理中时命中：查询到「处理中」的答复可能晚于终态写入，不能覆盖终态的结果。
+func TransferUpdateProcessing(ctx context.Context, q db.Querier, bizNo string, f Fields) (bool, error) {
+	return updateFields(ctx, q, "transfers", transferUpdatable, f, "", "biz_no = ? AND status = 0", bizNo)
+}
+
+// TransfersProcessing 返回 olderThan 之前创建、仍在处理中的转账（transfer_query 任务用，走 transfers_pending_idx）。
+// 各通道轮流取、同一通道内最久没查过的在前，理由同 RefundsProcessing；查询前用 TransferTouchChecked 记下时间。
+func TransfersProcessing(ctx context.Context, q db.Querier, olderThan time.Time, limit int) ([]PendingRef, error) {
+	return getAll[PendingRef](ctx, q, `
+		SELECT no, channel_id FROM (
+			SELECT biz_no AS no, channel_id, COALESCE(checked_at, created_at) AS seen,
+			       row_number() OVER (PARTITION BY channel_id ORDER BY COALESCE(checked_at, created_at), biz_no) AS rn
+			FROM transfers WHERE status = 0 AND created_at < $1
+		) x ORDER BY rn, seen, no LIMIT $2`, olderThan, maxLimit(limit))
+}
+
+// TransferTouchChecked 记录开始向上游查询一笔转账的时间（轮转用）。
+func TransferTouchChecked(ctx context.Context, q db.Querier, bizNo string, at time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE transfers SET checked_at = $2 WHERE biz_no = $1 AND status = 0`, bizNo, at)
+	return err
 }
 
 // TransferFilter 是代付记录的过滤条件；零值字段不参与过滤。

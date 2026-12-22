@@ -46,6 +46,15 @@ func JobClaim(ctx context.Context, q db.Querier, name string) (*model.Job, bool,
 	return j, true, nil
 }
 
+// JobPostpone 记录一次没能执行的运行（上一轮的锁还没释放）：把下次运行提前到 delay 之后（不晚于原定时间），
+// 并把原因写进 last_error 供后台查看；不改动上次运行的状态与时间。
+func JobPostpone(ctx context.Context, q db.Querier, name string, delay time.Duration, reason string) error {
+	_, err := q.Exec(ctx, `
+		UPDATE jobs SET next_run_at = LEAST(next_run_at, now() + make_interval(secs => $2::float8)), last_error = $3
+		WHERE name = $1`, name, delay.Seconds(), reason)
+	return err
+}
+
 // JobFinish 写回一次运行的结果。
 func JobFinish(ctx context.Context, q db.Querier, name string, startedAt time.Time, duration time.Duration, status int16, errMsg string) error {
 	if len(errMsg) > 2000 {

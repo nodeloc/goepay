@@ -2,7 +2,7 @@ import { Alert, AuthHead, AuthLayout, Button, ButtonLink, FormField, Icon, Passw
 import { useState, type FormEvent } from 'react';
 import { SMS_TEXT, SmsCodeFields } from '../components/SmsCodeFields';
 import { CODE, isCode, isMobile } from '../lib/format';
-import { BRAND_TEXT, EMAIL_TEXT, EmailCodeFields, PASSWORD_MIN, brandFooter, emailCodeLength, isEmail, useAuthConfig } from './auth/shared';
+import { BRAND_TEXT, EMAIL_TEXT, EmailCodeFields, PASSWORD_MIN, brandFooter, isEmail, useAuthConfig, validEmailCode } from './auth/shared';
 
 const T = {
   title: '找回密码',
@@ -17,7 +17,7 @@ const T = {
   passwordHelp: `${PASSWORD_MIN}–128 个字符，建议同时包含字母和数字`,
   mailOff: '平台尚未配置邮件服务，暂时无法通过邮箱找回密码。请联系平台重置登录密码。',
   confirm: '确认新密码',
-  codeRequired: `请输入 ${emailCodeLength('reset')} 位邮箱验证码`,
+  codeRequired: '请完整输入邮件中的验证码',
   passwordShort: `密码至少 ${PASSWORD_MIN} 位`,
   confirmMismatch: '两次输入的密码不一致',
   submit: '重设密码',
@@ -74,7 +74,7 @@ export default function Forgot() {
     const fe: Errors = {};
     if (mode === 'email') {
       if (!isEmail(email)) fe.email = EMAIL_TEXT.emailInvalid;
-      if (code.length !== emailCodeLength('reset')) fe.code = T.codeRequired;
+      if (!validEmailCode('reset', code)) fe.code = T.codeRequired;
     } else {
       if (!isMobile(phone)) fe.phone = SMS_TEXT.phoneInvalid;
       if (code.length !== 6) fe.code = T.smsCodeRequired;

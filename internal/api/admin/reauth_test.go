@@ -31,6 +31,7 @@ var reauthRoutes = []route{
 	// 退款、解冻
 	{"POST", "/orders/2026010112000000001/refund"},
 	{"POST", "/orders/2026010112000000001/unfreeze"},
+	{"POST", "/orders/2026010112000000001/settle-foreign"},
 	{"POST", "/refunds/R2026010112000000001/resolve"},
 	// 调账
 	{"POST", "/merchants/1/balance"},
@@ -68,12 +69,19 @@ var reauthRoutes = []route{
 	{"POST", "/profit-share/receivers/1/reveal"},
 	{"POST", "/profit-share/orders/PS2026010112000000001/submit"},
 	{"POST", "/profit-share/orders/PS2026010112000000001/return"},
+	{"POST", "/profit-share/orders/PS2026010112000000001/resolve-owed"},
 	// 保证金、邀请人（实名证件号的查看由处理函数自己每次校验密码，见 realnameReveal）
 	{"PUT", "/deposits/1/required"},
 	{"POST", "/deposits/1/refund"},
 	{"POST", "/deposits/1/offset"},
 	{"POST", "/deposits/1/penalty"},
 	{"PUT", "/merchants/1/inviter"},
+	// 商户进件：决定货款进谁的账户的操作
+	{"POST", "/applyments/999999/submit"},
+	{"POST", "/applyments/999999/op"},
+	{"POST", "/applyments/999999/pay-status"},
+	{"PUT", "/applyments/999999/merchant"},
+	{"PUT", "/applyments/999999/status"},
 	// 系统设置、定时任务
 	{"PUT", "/settings"},
 	{"DELETE", "/settings/site_name"},

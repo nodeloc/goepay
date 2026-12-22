@@ -37,6 +37,9 @@ func registerPlugins() {
 	})
 }
 
+// directMode：进件只能关联商户直清的通道。
+func directMode(c *model.Channel) { c.Mode = model.ChannelModeDirect }
+
 type env struct {
 	t   *testing.T
 	ctx context.Context
@@ -54,7 +57,7 @@ func newEnv(t *testing.T) *env {
 	registerPlugins()
 	a := apptest.New(t)
 	e := &env{t: t, ctx: testutil.Ctx(t), a: a, s: a.Applyment, m: testutil.NewMerchant(t, a.Pool)}
-	e.ch = testutil.NewChannel(t, a.Pool)
+	e.ch = testutil.NewChannel(t, a.Pool, directMode)
 	name, p, on := "测试进件", price, int16(model.ApplyChannelOn)
 	ac, _, err := e.s.CreateChannel(e.ctx, applyment.ChannelInput{
 		Plugin: "mock", ChannelID: &e.ch.ID, Name: &name, Price: &p, Status: &on,
@@ -275,13 +278,14 @@ func TestHappyPathChargesFeeAndCreatesSubChannel(t *testing.T) {
 		t.Fatalf("待签约应给出签约链接与操作：%+v", v.Operations)
 	}
 	// 不在按钮列表里的操作被拒绝
-	if _, _, err := e.s.Operate(e.ctx, a.ID, e.m.ID, "sign_link"); err == nil {
+	if _, err := e.s.Operate(e.ctx, a.ID, e.m.ID, "sign_link"); err == nil {
 		t.Fatal("link 类型不能当作 action 执行")
 	}
-	a, msg, err := e.s.Operate(e.ctx, a.ID, e.m.ID, "sign")
-	if err != nil || msg == "" {
+	op, err := e.s.Operate(e.ctx, a.ID, e.m.ID, "sign")
+	if err != nil || op.Msg == "" {
 		t.Fatal(err)
 	}
+	a = op.Row
 	if a.Status != model.ApplyFinished || a.SubChannelID == nil || a.SubMchID == "" {
 		t.Fatalf("签约后应完成并创建子通道：%+v", a)
 	}
@@ -491,10 +495,11 @@ func TestNotifyRecordsRisk(t *testing.T) {
 	a := e.create(e.m, "示例小店")
 	a, _ = e.s.Submit(e.ctx, a.ID, e.m.ID)
 	a, _ = e.s.Query(e.ctx, a.ID, 0)
-	a, _, err := e.s.Operate(e.ctx, a.ID, 0, "sign")
-	if err != nil || a.SubMchID == "" {
+	op, err := e.s.Operate(e.ctx, a.ID, 0, "sign")
+	if err != nil || op.Row.SubMchID == "" {
 		t.Fatal(err)
 	}
+	a = op.Row
 	body := []byte(`{"record_id":"RC1","sub_mchid":"` + a.SubMchID + `","mch_name":"示例小店","risk_type":"欺诈","punish_type":"关闭支付"}`)
 	req := func(token string) *channel.NotifyRequest {
 		h := http.Header{}

@@ -4,7 +4,7 @@
 //   - 任务在代码里注册（Register），开关、间隔与运行结果存 jobs 表，后台可改；
 //   - 每次运行先在 PostgreSQL 里原子认领（store.JobClaim：推进 next_run_at），再取 Redis 锁防止上一轮尚未结束时重入，
 //     因此多个 worker 实例同时运行时每个周期只有一个实例执行；Redis 不可用时仅靠 PG 认领（仍然每周期一次，只是失去长任务防重入）；
-//   - 运行结果（耗时、成功/失败、错误信息）写回 jobs 表；任务 panic 会被捕获并记为失败；
+//   - 运行结果（耗时、成功/失败、错误信息）写回 jobs 表；任务 panic 会被捕获并记为失败（任务自己启动的 goroutine 要用 safego 包住）；
 //   - 后台「立即运行」= store.JobTrigger + 向 cache.ChanJobWake 发布任务名。
 //
 // 常驻循环（如商户回调投递）：Run 应一直阻塞到 ctx 取消；异常返回或 panic 后按退避自动重启。
@@ -19,7 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
+	"math"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -31,6 +31,7 @@ import (
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/metrics"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/store"
 )
 
@@ -63,6 +64,7 @@ type Deps struct {
 type Options struct {
 	Tick        time.Duration // 调度循环的轮询间隔，默认 1 秒
 	Refresh     time.Duration // 重新读取 jobs 表（开关/间隔/下次运行时间）的间隔，默认 5 秒
+	LockTTL     time.Duration // 任务与单例循环的 Redis 锁有效期，运行期间自动续期，默认 30 秒
 	LoopBackoff time.Duration // 常驻循环异常退出后的初始重启间隔，默认 1 秒（指数退避，上限 1 分钟）
 }
 
@@ -86,7 +88,7 @@ type Scheduler struct {
 
 var (
 	mJobRuns = metrics.NewCounter("goepay_worker_job_runs_total",
-		"后台周期任务的执行次数（result: ok / error）。", "job", "result")
+		"后台周期任务的执行次数（result: ok / error / skipped，skipped 表示上一轮的锁未释放而推迟）。", "job", "result")
 	mJobDuration = metrics.NewHistogram("goepay_worker_job_duration_seconds",
 		"后台周期任务单次执行耗时（秒）。", []float64{0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 600}, "job")
 	mLoopRestarts = metrics.NewCounter("goepay_worker_loop_restarts_total",
@@ -112,6 +114,9 @@ func New(d Deps, opts Options) *Scheduler {
 	}
 	if opts.Refresh <= 0 {
 		opts.Refresh = 5 * time.Second
+	}
+	if opts.LockTTL <= 0 {
+		opts.LockTTL = defaultLockTTL
 	}
 	if opts.LoopBackoff <= 0 {
 		opts.LoopBackoff = time.Second
@@ -229,7 +234,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 
 	for _, l := range loops {
 		s.wg.Add(1)
-		go s.superviseLoop(ctx, l)
+		safego.Go(s.d.Logger, "worker: 常驻循环 "+l.Name, func() { s.superviseLoop(ctx, l) })
 	}
 	s.d.Logger.InfoContext(ctx, "worker: 调度器已启动", "jobs", len(jobs), "loops", len(loops))
 
@@ -303,7 +308,7 @@ func (s *Scheduler) dispatch(ctx context.Context) {
 
 	for _, j := range due {
 		s.wg.Add(1)
-		go func(j Job) {
+		safego.Go(s.d.Logger, "worker: 任务 "+j.Name, func() {
 			defer s.wg.Done()
 			defer func() {
 				s.mu.Lock()
@@ -311,7 +316,7 @@ func (s *Scheduler) dispatch(ctx context.Context) {
 				s.mu.Unlock()
 			}()
 			s.claimAndRun(ctx, j)
-		}(j)
+		})
 	}
 }
 
@@ -338,29 +343,92 @@ func (s *Scheduler) claimAndRun(ctx context.Context, j Job) {
 	s.state[j.Name] = *row
 	s.mu.Unlock()
 
-	// Redis 锁：防止上一轮（可能在别的实例上）尚未结束时重入
-	var lock *cache.Lock
+	// Redis 锁：防止上一轮（可能在别的实例上）尚未结束时重入。有效期很短、运行期间续期：
+	// 进程异常退出时锁最多留存一个有效期，不会把之后的运行挡住很久。
 	if s.d.Cache != nil {
-		l, lerr := s.d.Cache.TryLock(ctx, "job:"+j.Name, j.Timeout+time.Minute)
+		l, lerr := s.d.Cache.TryLock(ctx, "job:"+j.Name, s.opts.LockTTL)
 		switch {
 		case lerr == nil:
-			lock = l
+			runCtx, release := s.holdLock(ctx, l, "job:"+j.Name)
+			defer release()
+			ctx = runCtx
 		case errors.Is(lerr, cache.ErrLockNotAcquired):
-			s.d.Logger.InfoContext(ctx, "worker: 上一轮仍在运行，跳过本次", "job", j.Name)
+			s.postpone(ctx, j)
 			return
 		default:
 			s.d.Logger.WarnContext(ctx, "worker: Redis 锁不可用，仅依赖数据库认领", "job", j.Name, "err", lerr)
 		}
 	}
-	defer func() {
-		if lock != nil {
-			uctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = lock.Unlock(uctx)
-		}
-	}()
+	_ = s.execute(ctx, j)
+}
 
-	s.execute(ctx, j)
+// postpone 处理「上一轮的锁还在」：别的实例仍在运行，或上一个进程刚异常退出、锁还没过期。
+// 记下原因并在一个锁有效期之后重试，而不是等到下一个周期。
+func (s *Scheduler) postpone(ctx context.Context, j Job) {
+	delay := s.opts.LockTTL
+	mJobRuns.Inc(j.Name, "skipped")
+	s.d.Logger.WarnContext(ctx, "worker: 上一轮仍在运行（或刚异常退出、锁未过期），稍后重试", "job", j.Name, "retry_in", delay.String())
+	reason := fmt.Sprintf("上一轮仍在运行（或刚异常退出），约 %d 秒后重试", int(math.Ceil(delay.Seconds())))
+	if err := store.JobPostpone(ctx, s.d.Pool, j.Name, delay, reason); err != nil {
+		if ctx.Err() == nil {
+			s.d.Logger.WarnContext(ctx, "worker: 推迟任务失败", "job", j.Name, "err", err)
+		}
+		return
+	}
+	if cur, err := store.JobGet(ctx, s.d.Pool, j.Name); err == nil {
+		s.mu.Lock()
+		s.state[j.Name] = *cur
+		s.mu.Unlock()
+	}
+}
+
+// defaultLockTTL 是任务锁与单例循环锁的默认有效期。
+const defaultLockTTL = 30 * time.Second
+
+var errLockLost = errors.New("worker: 运行锁已丢失，为避免与其它实例重复运行已中止")
+
+// holdLock 在后台为 lock 续期，返回运行用的 ctx 与释放函数。
+//
+// 锁已被别人获得，或 Redis 持续故障、在锁到期之前一直没能续期时，取消返回的 ctx（原因为 errLockLost）：
+// 此后别的实例可能获得同一把锁，继续跑就会重叠。偶尔一两次续期失败不影响运行。
+func (s *Scheduler) holdLock(ctx context.Context, lock *cache.Lock, what string) (context.Context, func()) {
+	ttl := s.opts.LockTTL
+	runCtx, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	renewed := time.Now()
+	safego.Go(s.d.Logger, "worker: 续期 "+what, func() {
+		defer close(done)
+		defer cancel(errLockLost) // 正常释放时 ctx 已先取消，这里不起作用；续期 goroutine 异常退出时必须停下任务
+		t := time.NewTicker(ttl / 6)
+		defer t.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-t.C:
+			}
+			start := time.Now()
+			err := lock.Extend(runCtx, ttl)
+			if err == nil {
+				renewed = start
+				continue
+			}
+			if runCtx.Err() != nil {
+				return
+			}
+			if errors.Is(err, cache.ErrLockLost) || time.Since(renewed) >= ttl*2/3 {
+				s.d.Logger.WarnContext(ctx, "worker: 运行锁续期失败，中止本次运行", "lock", what, "err", err)
+				return
+			}
+		}
+	})
+	return runCtx, func() {
+		cancel(nil)
+		<-done
+		uctx, ucancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer ucancel()
+		_ = lock.Unlock(uctx)
+	}
 }
 
 // execute 运行任务并写回结果。
@@ -372,6 +440,9 @@ func (s *Scheduler) execute(ctx context.Context, j Job) error {
 	runCtx = db.WithSessionTimeouts(runCtx, j.Timeout, j.Timeout)
 	err := safeRun(runCtx, j.Run)
 	cancel()
+	if err != nil && errors.Is(context.Cause(ctx), errLockLost) {
+		err = fmt.Errorf("%w（%v）", errLockLost, err)
+	}
 	dur := time.Since(t0)
 	mJobDuration.Observe(dur.Seconds(), j.Name)
 	if err != nil {
@@ -412,13 +483,8 @@ func (s *Scheduler) RunNow(ctx context.Context, name string) error {
 }
 
 // safeRun 执行 fn 并把 panic 转成 error。
-func safeRun(ctx context.Context, fn func(context.Context) error) (err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
-		}
-	}()
-	return fn(ctx)
+func safeRun(ctx context.Context, fn func(context.Context) error) error {
+	return safego.Do(func() error { return fn(ctx) })
 }
 
 // superviseLoop 运行常驻循环，异常退出后按指数退避重启，直到 ctx 取消。
@@ -454,47 +520,20 @@ func (s *Scheduler) superviseLoop(ctx context.Context, l Loop) {
 
 var errNotLeader = errors.New("worker: 其它实例正在运行该循环")
 
-// loopLockTTL 是单例循环的锁有效期；每 TTL/3 续期一次，续期失败即停止本实例的循环。
-const loopLockTTL = 30 * time.Second
-
 func (s *Scheduler) runLoopOnce(ctx context.Context, l Loop) error {
 	if !l.Singleton || s.d.Cache == nil {
 		return safeRun(ctx, l.Run)
 	}
-	lock, err := s.d.Cache.TryLock(ctx, "loop:"+l.Name, loopLockTTL)
+	lock, err := s.d.Cache.TryLock(ctx, "loop:"+l.Name, s.opts.LockTTL)
 	if errors.Is(err, cache.ErrLockNotAcquired) {
 		return errNotLeader
 	}
 	if err != nil {
 		return fmt.Errorf("获取循环锁失败：%w", err)
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	renewDone := make(chan struct{})
-	go func() {
-		defer close(renewDone)
-		t := time.NewTicker(loopLockTTL / 3)
-		defer t.Stop()
-		for {
-			select {
-			case <-runCtx.Done():
-				return
-			case <-t.C:
-				if err := lock.Extend(runCtx, loopLockTTL); err != nil && runCtx.Err() == nil {
-					s.d.Logger.WarnContext(ctx, "worker: 循环锁续期失败，停止本实例的循环", "loop", l.Name, "err", err)
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	err = safeRun(runCtx, l.Run)
-	cancel()
-	<-renewDone
-	uctx, ucancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer ucancel()
-	_ = lock.Unlock(uctx)
-	return err
+	runCtx, release := s.holdLock(ctx, lock, "loop:"+l.Name)
+	defer release()
+	return safeRun(runCtx, l.Run)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {

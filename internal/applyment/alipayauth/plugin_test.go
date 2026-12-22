@@ -175,7 +175,8 @@ func newEnv(g *gateway) *applyment.Env {
 		}},
 		NotifyURL: "https://pay.example.com/applyment/notify/8",
 		SiteURL:   "https://pay.example.com/",
-		State:     func(no string) string { return no + ".sig" },
+		State:     func(no string) (string, error) { return no + ".sig", nil },
+		StateTTL:  30 * time.Minute,
 		CheckState: func(s string) (string, bool) {
 			no, ok := strings.CutSuffix(s, ".sig")
 			return no, ok && no != ""
@@ -312,5 +313,62 @@ func TestQueryTokenStatus(t *testing.T) {
 	var ce *channel.Error
 	if err == nil || errors.As(err, &ce) {
 		t.Fatalf("系统异常应按结果未知处理：%v", err)
+	}
+}
+
+// 授权链接会过期：待授权时可以重新获取；已完成的申请只能明确发起重新授权；已冻结的没有任何入口。
+func TestAuthorizeOperations(t *testing.T) {
+	g := newGateway(t)
+	p := newPlugin()
+	keys := func(a *applyment.Application) string {
+		var out []string
+		for _, o := range p.Operations(a) {
+			out = append(out, o.Key+":"+o.Type)
+		}
+		return strings.Join(out, ",")
+	}
+	a := app(nil)
+	a.Status = 3
+	res, err := p.Submit(context.Background(), &applyment.SubmitRequest{Env: newEnv(g), App: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Ext = map[string]any{"sign_url": res.SignURL}
+	if got := keys(a); got != "auth_link:action" {
+		t.Fatalf("没有失效时间的旧链接不应再展示：%s", got)
+	}
+	a.Ext[applyment.ExtSignURLExpires] = res.Ext[applyment.ExtSignURLExpires]
+	if got := keys(a); got != "authorize:link,auth_link:action" {
+		t.Fatalf("待授权的操作不对：%s", got)
+	}
+	a.Ext[applyment.ExtSignURLExpires] = "2000-01-01T00:00:00Z"
+	if got := keys(a); got != "auth_link:action" {
+		t.Fatalf("过期的链接不应再展示：%s", got)
+	}
+	a.Status = 4
+	if got := keys(a); got != "reauthorize:action" {
+		t.Fatalf("已完成的操作不对：%s", got)
+	}
+	a.Status = 7
+	if got := keys(a); got != "" {
+		t.Fatalf("已冻结的申请不应有授权入口：%s", got)
+	}
+
+	a.Status = 4
+	out, _, err := p.Operate(context.Background(), &applyment.QueryRequest{Env: newEnv(g), App: a}, "reauthorize")
+	if err != nil || out.Status != 0 || out.SignURL == "" {
+		t.Fatalf("重新授权应只返回链接：%+v %v", out, err)
+	}
+	// 签发不了 state 时没有链接
+	env := newEnv(g)
+	env.State = func(string) (string, error) { return "", errors.New("redis down") }
+	if _, _, err := p.Operate(context.Background(), &applyment.QueryRequest{Env: env, App: a}, "auth_link"); err == nil {
+		t.Fatal("签发 state 失败时应报错")
+	}
+	// 参数不对的回调不消耗 state
+	env = newEnv(g)
+	env.CheckState = func(string) (string, bool) { t.Error("app_id 不一致时不应核销 state"); return "", false }
+	if res, err := p.Notify(context.Background(), env, redirect("CODE123", "AP2026121100000002.sig", "2021000000000777")); err == nil || res.Update != nil {
+		t.Fatal("app_id 不一致必须拒绝")
 	}
 }

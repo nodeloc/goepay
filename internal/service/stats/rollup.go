@@ -39,24 +39,27 @@ func (s *Service) Rollup(ctx context.Context) (*RollupResult, error) {
 	if s.d.Now().Sub(today.Time()) < CalibrateGrace {
 		return res, nil
 	}
-	// 每个业务日只校准一次：用 Redis 标记去重；没有 Redis 时每次都校准（结果幂等，只是多一次聚合查询）
+	// 每个业务日只校准一次：用 Redis 标记去重；没有 Redis 时每次都校准（结果幂等，只是多一次聚合查询）。
+	// 标记在校准成功之后才写：中途失败、超时或进程被杀，下一轮会重试（同时跑两次也由 Recalc 的 advisory lock 串行，结果一致）。
 	marker := "stats:calibrated:" + yesterday.String()
 	if s.d.Cache != nil {
-		ok, err := s.d.Cache.SetNX(ctx, marker, "1", 48*time.Hour)
+		_, done, err := s.d.Cache.Get(ctx, marker)
 		if err != nil {
 			s.d.Logger.Warn("stats: 读取校准标记失败，本轮跳过校准", "err", err)
 			return res, nil
 		}
-		if !ok {
+		if done {
 			return res, nil
 		}
 	}
 	rows, err := s.Recalc(ctx, yesterday)
 	if err != nil {
-		if s.d.Cache != nil {
-			_ = s.d.Cache.Del(ctx, marker) // 下一轮重试
-		}
 		return res, fmt.Errorf("stats: 校准 %s 失败：%w", yesterday, err)
+	}
+	if s.d.Cache != nil {
+		if err := s.d.Cache.Set(context.WithoutCancel(ctx), marker, "1", 48*time.Hour); err != nil {
+			s.d.Logger.Warn("stats: 写入校准标记失败，下一轮会重复校准一次", "err", err)
+		}
 	}
 	res.Calibrated, res.CalibratedRows = true, rows
 	if rows > 0 {

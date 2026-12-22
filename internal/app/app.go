@@ -38,6 +38,10 @@ import (
 	"github.com/nodeloc/goepay/internal/service/trade"
 )
 
+// notifyHTTPTimeout 是 NotifyHTTP 的总超时上限。实际超时由调用方的 context 决定（商户回调按系统设置，最长 30 秒；
+// 消息通知固定 10 秒），这里只兜底，必须大于「回调超时」允许的最大值，否则后台把超时调大也不会生效。
+const notifyHTTPTimeout = 35 * time.Second
+
 // App 持有进程内的全部共享依赖与服务。
 type App struct {
 	Cfg    *config.Config
@@ -158,7 +162,7 @@ func NewWith(ctx context.Context, cfg *config.Config, o Options) (_ *App, err er
 			ResponseHeaderTimeout: 15 * time.Second,
 		},
 	}
-	a.NotifyHTTP = httpx.NewSafeClient(httpx.SafeClientOptions{AllowPrivate: cfg.AllowPrivateNotify, Timeout: 10 * time.Second})
+	a.NotifyHTTP = httpx.NewSafeClient(httpx.SafeClientOptions{AllowPrivate: cfg.AllowPrivateNotify, Timeout: notifyHTTPTimeout})
 
 	a.build()
 	return a, nil

@@ -131,6 +131,9 @@ func defaultChannelKey(payType string) string {
 }
 
 // pickChannel 选择代付通道：显式指定 > 系统设置的默认通道 > 第一个支持该代付方式的已开启通道。
+//
+// 只能用平台代收通道：代付的钱从商户的平台余额（或平台自有资金）出，直清通道的上游账户是某个商户自己的，
+// 用它付款等于拿这个商户的钱替别人付。
 func (s *Service) pickChannel(ctx context.Context, payType string, channelID int64) (*loaded, channel.Transferer, error) {
 	if channelID == 0 {
 		if k := defaultChannelKey(payType); k != "" {
@@ -145,6 +148,9 @@ func (s *Service) pickChannel(ctx context.Context, payType string, channelID int
 		if l.Model.Status != model.StatusOn {
 			return nil, nil, model.Rejected("代付通道 #%d 未开启", channelID)
 		}
+		if l.Model.Mode != model.ChannelModePlatform {
+			return nil, nil, model.Rejected("通道 #%d 是商户直清通道，资金属于商户自己，不能用于代付；请选择平台代收通道", channelID)
+		}
 		tr, ok := supportsTransfer(l.Plugin, payType)
 		if !ok {
 			return nil, nil, model.Rejected("通道 #%d 不支持该代付方式", channelID)
@@ -157,7 +163,7 @@ func (s *Service) pickChannel(ctx context.Context, payType string, channelID int
 	}
 	for i := range all {
 		mc := &all[i]
-		if mc.Status != model.StatusOn {
+		if mc.Status != model.StatusOn || mc.Mode != model.ChannelModePlatform {
 			continue
 		}
 		p, ok := channel.Get(mc.Plugin)
@@ -186,7 +192,7 @@ type TransferChannel struct {
 	TransTypes []string `json:"trans_types"`
 }
 
-// TransferChannels 列出插件支持代付的全部通道（含未开启的，由调用方按 status 展示）。
+// TransferChannels 列出插件支持代付的全部平台代收通道（含未开启的，由调用方按 status 展示）；直清通道不能用于代付，见 pickChannel。
 func (s *Service) TransferChannels(ctx context.Context) ([]TransferChannel, error) {
 	all, err := store.ChannelsAll(ctx, s.d.Pool)
 	if err != nil {
@@ -194,6 +200,9 @@ func (s *Service) TransferChannels(ctx context.Context) ([]TransferChannel, erro
 	}
 	out := []TransferChannel{}
 	for _, mc := range all {
+		if mc.Mode != model.ChannelModePlatform {
+			continue
+		}
 		p, ok := channel.Get(mc.Plugin)
 		if !ok {
 			continue

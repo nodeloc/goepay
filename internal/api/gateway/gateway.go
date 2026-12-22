@@ -34,6 +34,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -54,6 +55,9 @@ const (
 
 type handler struct {
 	a *app.App
+
+	inflightMu sync.Mutex
+	inflight   map[string]int // 来源 → 正在处理的通道 Webhook 数，见 inflightGuard
 }
 
 // Mount 把商户 API 与上游回调路由挂到 r 上。
@@ -97,7 +101,7 @@ func Mount(r chi.Router, a *app.App) {
 	r.Group(func(r chi.Router) {
 		r.Use(apiGuard(jsonLimited)...)
 		// 写操作（下单、退款、关单、代付提交）：同一签名在时间窗内只执行一次，重复到达时返回首次的响应（防重放）
-		r.HandleFunc("/api/pay/create", h.v2Once(h.v2Create))
+		r.HandleFunc("/api/pay/create", h.v2OnceOrder(h.v2Create))
 		r.HandleFunc("/api/pay/query", h.v2(h.v2Query))
 		r.HandleFunc("/api/pay/refund", h.v2OnceFunds(h.v2Refund)) // 资金接口：默认只接受 RSA 签名
 		r.HandleFunc("/api/pay/refundquery", h.v2(h.v2RefundQuery))
@@ -121,8 +125,9 @@ func Mount(r chi.Router, a *app.App) {
 		r.Use(h.failGuard("notify", sysconf.KeyNotifyLimitIPPerMinute, notifyLimited))
 		r.HandleFunc("/pay/notify/{trade_no}", h.upstreamNotify)
 		r.HandleFunc("/pay/notify/{trade_no}/", h.upstreamNotify)
-		r.HandleFunc("/pay/notify/ch/{channel_id}", h.channelNotify) // 按通道登记的 Webhook（Stripe / PayPal 等）
-		r.HandleFunc("/pay/notify/ch/{channel_id}/", h.channelNotify)
+		// 按通道登记的 Webhook（Stripe / PayPal 等）：PayPal 的每次验签都要请求上游，另限在途的未验签请求数
+		r.With(h.inflightGuard(notifyLimited)).HandleFunc("/pay/notify/ch/{channel_id}", h.channelNotify)
+		r.With(h.inflightGuard(notifyLimited)).HandleFunc("/pay/notify/ch/{channel_id}/", h.channelNotify)
 		r.HandleFunc("/applyment/notify/{id}", h.applymentNotify) // 进件回调（见 applyment.go）
 	})
 }
@@ -368,8 +373,46 @@ func (h *handler) failGuard(name, confKey string, limited limitedFunc) func(http
 	}
 }
 
+// maxInflightPerSource 是同一来源同时在处理的通道 Webhook 数上限。failGuard 在处理结束后才计数，
+// 挡不住一瞬间并发涌入的伪造请求；这里限住并发，超出的返回 429，真实的上游会稍后重发。
+const maxInflightPerSource = 20
+
+func (h *handler) inflightGuard(limited limitedFunc) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := httpx.ClientKey(r)
+			h.inflightMu.Lock()
+			if h.inflight == nil {
+				h.inflight = map[string]int{}
+			}
+			if h.inflight[key] >= maxInflightPerSource {
+				h.inflightMu.Unlock()
+				w.Header().Set("Retry-After", "5")
+				limited(w, r)
+				return
+			}
+			h.inflight[key]++
+			h.inflightMu.Unlock()
+			defer func() {
+				h.inflightMu.Lock()
+				defer h.inflightMu.Unlock()
+				if h.inflight[key]--; h.inflight[key] <= 0 {
+					delete(h.inflight, key)
+				}
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // allowPID 按商户限速。只在验签（或密钥校验）通过之后调用：否则任何人都能用伪造请求耗尽某个商户的额度。
-func (h *handler) allowPID(r *http.Request, pid int64) bool {
+//
+// browser 表示这是页面跳转支付的请求：地址经过买家的浏览器，V1 的签名又不会过期，买家可以反复重放。
+// 这类请求按「商户 + 来源」单独计数，重放只会耗尽重放者自己的额度，不影响商户服务器调用接口。
+func (h *handler) allowPID(r *http.Request, pid int64, browser bool) bool {
+	if browser {
+		return h.allow(r, "gw:page:"+strconv.FormatInt(pid, 10)+":"+httpx.ClientKey(r), sysconf.KeyAPILimitPIDPerMinute)
+	}
 	return h.allow(r, "gw:pid:"+strconv.FormatInt(pid, 10), sysconf.KeyAPILimitPIDPerMinute)
 }
 

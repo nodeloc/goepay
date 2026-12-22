@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/channel"
 	"github.com/nodeloc/goepay/internal/db"
+	"github.com/nodeloc/goepay/internal/fanout"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/money"
 	"github.com/nodeloc/goepay/internal/service/ledger"
@@ -261,7 +263,7 @@ func (s *Service) transferRequest(l *loaded, t *model.Transfer) *channel.Transfe
 
 // settleOutcome 按三态约定处理一次上游调用（Transfer 或 TransferQuery）的结果，并返回最新的代付单。
 //
-//   - (res, nil)：上游明确答复——成功 / 失败走终态迁移，处理中只补记上游单号；
+//   - (res, nil)：上游明确答复——成功 / 失败走终态迁移，处理中只补记上游单号与收款确认凭据；
 //   - (nil, *channel.Error)：发起代付时表示请求未发出，按失败处理（退回余额）；查询时只说明「查询未成功」，保持处理中；
 //   - (nil, 其它 error)：结果未知，保持处理中，由后续查询收敛。
 func (s *Service) settleOutcome(ctx context.Context, bizNo string, res *channel.TransferResult, uerr error, isQuery bool) (*model.Transfer, error) {
@@ -296,9 +298,13 @@ func (s *Service) settleOutcome(ctx context.Context, bizNo string, res *channel.
 			if res.Msg != "" {
 				f["result"] = truncate(res.Msg, 500)
 			}
+			if res.Package != "" {
+				// 需要收款人确认的转账：凭据要交给收款人拉起确认页，丢了这笔钱就没法收（查询也未必再返回）
+				f["confirm_package"] = res.Package
+			}
 			if len(f) > 0 {
-				if _, err := store.TransferUpdate(ctx, s.d.Pool, bizNo, f); err != nil {
-					s.d.Logger.WarnContext(ctx, "payout: 记录上游代付单号失败", "biz_no", bizNo, "err", err)
+				if _, err := store.TransferUpdateProcessing(ctx, s.d.Pool, bizNo, f); err != nil {
+					s.d.Logger.WarnContext(ctx, "payout: 记录上游代付单号 / 确认凭据失败", "biz_no", bizNo, "err", err)
 				}
 			}
 		}
@@ -319,7 +325,7 @@ func (s *Service) settleOutcome(ctx context.Context, bizNo string, res *channel.
 		s.d.Logger.WarnContext(ctx, "payout: 代付结果未知，保持处理中等待查询", "biz_no", bizNo, "query", isQuery, "err", uerr)
 		if isQuery {
 			queryErr = model.Rejected("暂时无法从上游查询代付结果，请稍后再试")
-		} else if _, err := store.TransferUpdate(ctx, s.d.Pool, bizNo, store.Fields{"result": "结果未知，等待向上游查询确认"}); err != nil {
+		} else if _, err := store.TransferUpdateProcessing(ctx, s.d.Pool, bizNo, store.Fields{"result": "结果未知，等待向上游查询确认"}); err != nil {
 			s.d.Logger.WarnContext(ctx, "payout: 更新代付单备注失败", "biz_no", bizNo, "err", err)
 		}
 	}
@@ -448,26 +454,35 @@ func (s *Service) QueryTransfer(ctx context.Context, merchantID int64, bizNo, ou
 // SyncTransfer 向上游查询一笔处理中的代付并收敛状态（transfer_query 任务与后台「同步状态」共用）。
 // 返回最新的代付单；已是终态的直接返回。上游查询不成功时同时返回代付单（仍为处理中）与可展示的错误。
 func (s *Service) SyncTransfer(ctx context.Context, bizNo string) (*model.Transfer, error) {
+	t, _, err := s.syncTransfer(ctx, bizNo)
+	return t, err
+}
+
+// syncTransfer 是 SyncTransfer 的实现，另外返回上游的原始答复（没有查询或查询不成功时为 nil）。
+func (s *Service) syncTransfer(ctx context.Context, bizNo string) (*model.Transfer, *channel.TransferResult, error) {
 	t, err := store.TransferGet(ctx, s.d.Pool, bizNo)
 	if err != nil {
-		return nil, bizNotFound(err, "代付单不存在")
+		return nil, nil, bizNotFound(err, "代付单不存在")
 	}
 	if t.Status != model.TransferProcessing {
-		return t, nil
+		return t, nil, nil
 	}
 	l, err := s.loadChannel(ctx, s.d.Pool, t.ChannelID)
 	if err != nil {
-		return t, err
+		return t, nil, err
 	}
 	tr, ok := l.Plugin.(channel.Transferer)
 	if !ok {
-		return t, model.Rejected("该通道不支持代付查询")
+		return t, nil, model.Rejected("该通道不支持代付查询")
 	}
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamTimeout)
 	defer cancel()
-	req := s.transferRequest(l, t)
-	res, uerr := tr.TransferQuery(uctx, req)
-	return s.settleOutcome(uctx, bizNo, res, uerr, true)
+	res, uerr := tr.TransferQuery(uctx, s.transferRequest(l, t))
+	if uerr != nil {
+		res = nil
+	}
+	t, err = s.settleOutcome(uctx, bizNo, res, uerr, true)
+	return t, res, err
 }
 
 // SyncStats 是一轮代付状态同步的结果。
@@ -476,50 +491,96 @@ type SyncStats struct {
 	Success int `json:"success"`
 	Failed  int `json:"failed"`
 	Pending int `json:"pending"`
-	Errors  int `json:"errors"`
+	Errors  int `json:"errors"`  // 查询不成功的笔数（代付单保持处理中）
+	Skipped int `json:"skipped"` // 因所属通道连续出错或任务超时，本轮没有查询的笔数
 }
 
 // SyncPending 同步 minAge 之前创建、仍在处理中的代付单（最多 limit 笔），供 transfer_query 任务调用。
-// 单笔查询失败只计数与记日志，不中断整轮。
+// 各通道轮流取、按最久没查过的优先，不同通道并发、同一通道串行；某个通道连续出错时本轮跳过它剩下的
+// （见 store.TransfersProcessing 与 fanout 包）。单笔查询失败只计数与记日志，不中断整轮。
 func (s *Service) SyncPending(ctx context.Context, minAge time.Duration, limit int) (*SyncStats, error) {
 	list, err := store.TransfersProcessing(ctx, s.d.Pool, s.d.Now().Add(-minAge), limit)
 	if err != nil {
 		return nil, err
 	}
-	st := &SyncStats{}
-	for i := range list {
-		if err := ctx.Err(); err != nil {
-			return st, err
+	var (
+		st SyncStats
+		mu sync.Mutex
+	)
+	st.Skipped = fanout.ByKey(ctx, list, func(p *store.PendingRef) int64 { return p.ChannelID }, func(ctx context.Context, p *store.PendingRef) (err error) {
+		var t *model.Transfer
+		done := false
+		defer func() {
+			mu.Lock()
+			defer mu.Unlock()
+			st.Checked++
+			if err != nil || !done { // !done：panic
+				st.Errors++
+			}
+			switch {
+			case t == nil:
+			case t.Status == model.TransferSuccess:
+				st.Success++
+			case t.Status == model.TransferFailed:
+				st.Failed++
+			default:
+				st.Pending++
+			}
+		}()
+		if err = store.TransferTouchChecked(ctx, s.d.Pool, p.No, s.d.Now()); err != nil {
+			return err
 		}
-		st.Checked++
-		t, err := s.SyncTransfer(ctx, list[i].BizNo)
-		if err != nil {
-			st.Errors++
+		if t, err = s.SyncTransfer(ctx, p.No); err != nil {
+			s.d.Logger.WarnContext(ctx, "payout: 代付查询失败", "biz_no", p.No, "channel_id", p.ChannelID, "err", err)
 		}
-		if t == nil {
-			continue
-		}
-		switch t.Status {
-		case model.TransferSuccess:
-			st.Success++
-		case model.TransferFailed:
-			st.Failed++
-		default:
-			st.Pending++
-		}
-	}
-	return st, nil
+		done = true
+		return err
+	})
+	return &st, ctx.Err()
 }
 
-// FailTransfer 由管理员把一笔处理中的代付单作废（确认上游未出款后使用）：置为失败并退回商户扣款，结算打款的同时退回「待结算」。
+// forceFailMinAge：强制作废要求代付单至少创建这么久。首次请求可能还在路上（或上游还没落库），此时查不到不说明没有付款。
+const forceFailMinAge = 5 * time.Minute
+
+// FailTransfer 由管理员把一笔处理中的代付单作废：置为失败并退回商户扣款，结算打款的同时退回「待结算」。
 // 只对处理中的代付单生效，重复调用返回 409，不会重复退回。
-func (s *Service) FailTransfer(ctx context.Context, bizNo, reason string) (*model.Transfer, error) {
+//
+// 作废后钱会退回、可以重新付一次，所以先向上游查询：
+//   - 上游已付款：代付单收敛为成功，返回 409；
+//   - 上游已失败 / 已关单：按上游结果收敛为失败（扣款退回），返回该代付单；
+//   - 上游明确仍在处理（含等待收款人确认）：拒绝，force 也不能绕过——这笔钱随时可能付出去。
+//     微信商家转账超期未确认会自动关单，之后查询即得到失败；
+//   - 上游查不到该单、查询不成功、通道已删除或不支持查询：状态未知，默认拒绝。管理员在上游后台核实没有出款后
+//     可以用 force 作废（否则这类代付单会永远停在处理中），且单据须已创建 forceFailMinAge 以上。
+func (s *Service) FailTransfer(ctx context.Context, bizNo, reason string, force bool) (*model.Transfer, error) {
 	t, err := store.TransferGet(ctx, s.d.Pool, bizNo)
 	if err != nil {
 		return nil, bizNotFound(err, "代付单不存在")
 	}
 	if t.Status != model.TransferProcessing {
 		return nil, model.Conflict("代付单当前状态为「%s」，不能作废", model.TransferStatusName(t.Status))
+	}
+	latest, res, qerr := s.syncTransfer(ctx, bizNo)
+	if latest == nil {
+		return nil, qerr
+	}
+	switch {
+	case latest.Status == model.TransferFailed:
+		return latest, nil
+	case latest.Status != model.TransferProcessing:
+		return nil, model.Conflict("上游确认这笔代付已付款，代付单已更新为「%s」，不能作废", model.TransferStatusName(latest.Status))
+	case qerr == nil && res != nil && !res.NotFound:
+		return nil, model.Conflict("上游显示这笔代付仍在处理中（可能还会付款），不能作废；请等待上游给出结果，或先在上游后台撤销")
+	case !force:
+		why := "上游查不到这笔代付"
+		if be, ok := model.AsBizError(qerr); ok {
+			why = be.Msg
+		} else if qerr != nil || res == nil {
+			why = "暂时无法从上游查询结果"
+		}
+		return nil, model.Conflict("%s，不能确定是否已付款，未作废。请到上游后台核实，确认没有出款后再勾选「已核实未出款」作废", why)
+	case s.d.Now().Sub(t.CreatedAt) < forceFailMinAge:
+		return nil, model.Conflict("代付单创建不足 %d 分钟，请求可能仍在途中，请稍后再试", int(forceFailMinAge/time.Minute))
 	}
 	if reason = strings.TrimSpace(reason); reason == "" {
 		reason = "管理员手动作废"

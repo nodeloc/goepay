@@ -118,6 +118,15 @@ func (s *Service) Renotify(ctx context.Context, tradeNo string) error {
 	if !needsCallback(o) {
 		return model.Rejected("该订单没有异步通知地址，无需回调")
 	}
+	if o.Intercepted() {
+		// 黑名单买家的订单：钱已（或正在）退回时不能再通知商户支付成功；自动退款没有成功、人工确认放行时才允许补发
+		if o.Refunded > 0 {
+			return model.Rejected("该订单已被风控拦截并退款，不能再发送支付成功通知")
+		}
+		if err := store.OrderSetIntercepted(ctx, s.d.Pool, tradeNo, false); err != nil {
+			return err
+		}
+	}
 	now := s.now()
 	hit, err := store.NotifyTaskReset(ctx, s.d.Pool, tradeNo, now)
 	if err != nil {

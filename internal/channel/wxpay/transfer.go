@@ -11,6 +11,20 @@ import (
 
 const transferTimeLayout = "2006-01-02 15:04:05"
 
+// transferRejectCodes 是企业付款接口明确表示「没有付款」的错误码（官方文档「企业付款到零钱」的错误码表）。
+//
+// 判为失败会把钱退回商户余额，而官方说明 result_code=FAIL 时仍可能「业务结果未明确」，所以只认表里的这些码。
+// 有意不包含：SYSTEMERROR、SEND_FAILED、PAYMENT_IN_PROCESS（官方要求查单确认）；FREQ_LIMIT（本次没有处理，
+// 说明不了同一单号之前的请求）；FATAL_ERROR（同一单号参数不一致，说明之前已经受理过一次）；以及没有错误码的失败。
+var transferRejectCodes = map[string]bool{
+	"NO_AUTH": true, "AMOUNT_LIMIT": true, "PARAM_ERROR": true, "OPENID_ERROR": true, "NOTENOUGH": true,
+	"NAME_MISMATCH": true, "SIGN_ERROR": true, "XML_ERROR": true, "MONEY_LIMIT": true, "CA_ERROR": true,
+	"V2_ACCOUNT_SIMPLE_BAN": true, "PARAM_IS_NOT_UTF8": true, "SENDNUM_LIMIT": true,
+	"RECV_ACCOUNT_NOT_ALLOWED": true, "PAY_CHANNEL_NOT_ALLOWED": true, "SEND_MONEY_LIMIT": true,
+	"RECEIVED_MONEY_LIMIT": true, "EXCEED_PAYEE_ACCOUNT_LIMIT": true, "PAYER_ACCOUNT_ABNORMAL": true,
+	"PAYEE_ACCOUNT_ABNORMAL": true,
+}
+
 // Transfer 企业付款到零钱（mmpaymkttransfers/promotion/transfers，需要 API 证书），
 // 以 partner_trade_no=BizNo 幂等：结果未知时必须用原单号、原参数重试。
 func (p *Plugin) Transfer(ctx context.Context, req *channel.TransferRequest) (*channel.TransferResult, error) {
@@ -43,7 +57,7 @@ func (p *Plugin) Transfer(ctx context.Context, req *channel.TransferRequest) (*c
 	data, err := p.call(ctx, c, "/mmpaymkttransfers/promotion/transfers", params, callOpt{cert: true, unsigned: true, bare: true})
 	if err != nil {
 		var ae *apiError
-		if errors.As(err, &ae) && !ae.unknownOutcome() {
+		if errors.As(err, &ae) && transferRejectCodes[chutil.FirstNonEmpty(ae.Code, ae.Data["err_code"])] {
 			return &channel.TransferResult{Status: channel.StatusFailed, Msg: ae.Error()}, nil
 		}
 		return nil, err
@@ -72,7 +86,7 @@ func (p *Plugin) TransferQuery(ctx context.Context, req *channel.TransferRequest
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Code == "NOT_FOUND" {
-			return &channel.TransferResult{Status: channel.StatusProcessing,
+			return &channel.TransferResult{Status: channel.StatusProcessing, NotFound: true,
 				Msg: "微信查无此付款单，结果未知：请使用原单号重新发起或人工核实"}, nil
 		}
 		return nil, err

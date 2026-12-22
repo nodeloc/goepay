@@ -18,6 +18,7 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/nodeloc/goepay/internal/channel"
 )
@@ -60,8 +61,12 @@ type Env struct {
 	NotifyURL      string            // 本进件渠道的回调地址：{site}applyment/notify/{apply_channel_id}
 	SiteURL        string            // 站点根地址，以 / 结尾
 
-	// State / CheckState 生成与校验回调里携带的不可伪造标识（授权回调用来找回是哪一张申请）。
-	State      func(applyNo string) string
+	// State 签发授权回调携带的一次性标识：短时有效、同一张申请只有最近签发的一个有效。
+	// 只应在已通过身份验证的操作（提交、Operate）里调用；存不下来时返回错误。
+	State func(applyNo string) (string, error)
+	// StateTTL 是 State 的有效期，插件据此告诉前端链接何时失效。
+	StateTTL time.Duration
+	// CheckState 核销回调带回的标识并找回申请单号。每个标识只能核销一次：应当在其它参数都校验过之后再调用。
 	CheckState func(state string) (applyNo string, ok bool)
 }
 
@@ -168,7 +173,11 @@ type Directory interface {
 	Regions(ctx context.Context, env *Env, parent string) ([]Option, error)
 }
 
+// ExtSignURLExpires 是 Ext 里签约链接的失效时间（RFC3339）；过了这个时间链接不再输出。
+const ExtSignURLExpires = "sign_url_expires_at"
+
 // Operator 可选：执行 Operations 里 type=action 的操作，返回新的上游状态（可为 nil）与提示语。
+// 已完成的申请重新授权时只返回 SignURL：链接直接交给操作者，不写入申请。
 type Operator interface {
 	Operate(ctx context.Context, req *QueryRequest, op string) (*Result, string, error)
 }
@@ -199,6 +208,8 @@ type NotifyResult struct {
 	// ApplyNo 与 Update：回调属于某张申请（如授权回调），按 Update 更新其状态。
 	ApplyNo string
 	Update  *Result
+	// Reject 生成「结果没有写入申请」时的应答（msg 可直接展示）；为空时返回通用的失败应答。
+	Reject func(msg string) channel.Ack
 }
 
 // Risk 是一条上游管控 / 违规处置通知。

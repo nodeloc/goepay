@@ -100,6 +100,36 @@ func TestAdminProfitShare(t *testing.T) {
 	c.get("/profit-share/orders/PSNOTEXIST").fail(http.StatusNotFound, 0)
 	e.verify(m.ID)
 
+	// 退款失败后欠接收方的钱：详情里可见，线下补付后登记（写审计，不能重复登记）
+	o2, err := e.a.Trade.CreateOrder(ctx, trade.CreateOrderInput{
+		MerchantID: m.ID, BizType: model.BizAPI, PayType: "alipay", OutTradeNo: "O" + testutil.NewNo(), Name: "商品",
+		Amount: 10000, NotifyURL: "https://merchant.example.com/notify", SignVersion: model.SignV1, ClientIP: "203.0.113.1", Device: "pc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.a.Trade.MarkPaid(ctx, o2.TradeNo, channel.PaidInfo{APITradeNo: "API" + o2.TradeNo, Amount: o2.PayAmount}); err != nil {
+		t.Fatal(err)
+	}
+	share2 := "/profit-share/orders/" + profitshare.ShareNoOf(o2.TradeNo)
+	c.post(share2+"/submit", nil).ok()
+	c.post(share2+"/resolve-owed", nil).fail(http.StatusUnprocessableEntity, 0)
+	if _, err := e.a.Trade.Refund(ctx, trade.RefundInput{MerchantID: m.ID, TradeNo: o2.TradeNo, OutRefundNo: "R" + testutil.NewNo(),
+		Source: model.RefundSourceMerchant, Reason: "mock:fail"}); err == nil {
+		t.Fatal("退款应失败")
+	}
+	if d := c.get(share2).ok(); d.str("items.0.owed") != "8.00" {
+		t.Fatalf("应显示欠付金额：%s", d.Raw)
+	}
+	if d := c.post(share2+"/resolve-owed", nil).ok(); d.str("items.0.owed") != "0.00" || d.str("items.0.resettled") != "8.00" {
+		t.Fatalf("登记补付：%s", d.Raw)
+	}
+	c.post(share2+"/resolve-owed", nil).fail(http.StatusUnprocessableEntity, 0)
+	if len(e.audits(a.ID, "profitshare.resolve_owed")) != 1 {
+		t.Fatal("登记补付应写审计")
+	}
+	e.verify(m.ID)
+
 	c.del("/profit-share/receivers/" + id(rid)).ok()
 	c.get("/profit-share/receivers/"+id(rid)).fail(http.StatusNotFound, 0)
 }

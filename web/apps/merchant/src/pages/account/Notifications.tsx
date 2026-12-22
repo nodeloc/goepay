@@ -18,7 +18,6 @@ import {
   Tabs,
   Tag,
   TwoLine,
-  confirm,
   errorMessage,
   formatCount,
   formatTime,
@@ -64,6 +63,8 @@ const T = {
   testFail: (e: string) => `测试发送失败：${e}`,
   edit: '编辑',
   del: '删除',
+  subConfirm: (n: string) => `修改「${n}」的订阅？`,
+  subConfirmDesc: '该订阅正在启用中，停用、更换接收地址或调整条件都可能让你收不到提醒，需要验证登录密码。',
   delTitle: (n: string) => `删除接收地址「${n}」？`,
   delContent: '删除后会同时从所有订阅里移除。',
   deleted: '已删除',
@@ -194,6 +195,7 @@ function Receivers({ cfg, receivers }: { cfg: NoticeConfig; receivers: NoticeRec
   const api = useApi();
   const invalidate = useInvalidate();
   const [edit, setEdit] = useState<NoticeReceiver | 'new' | null>(null);
+  const [removing, setRemoving] = useState<NoticeReceiver | null>(null);
   const [testing, setTesting] = useState<number | null>(null);
   const kindName = (k: string) => cfg.kinds.find((x) => x.kind === k)?.title ?? k;
   const full = receivers.length >= cfg.receiver_limit;
@@ -212,15 +214,11 @@ function Receivers({ cfg, receivers }: { cfg: NoticeConfig; receivers: NoticeRec
     }
   };
 
-  const remove = async (r: NoticeReceiver) => {
-    if (!(await confirm({ title: T.delTitle(r.name), content: T.delContent, confirmText: T.del, tone: 'danger' }))) return;
-    try {
-      await api.delete(`/notice/receivers/${r.id}`);
-      toast.success(T.deleted);
-      invalidate('/notice/receivers', '/notice/subscriptions');
-    } catch (err) {
-      toast.error(errorMessage(err));
-    }
+  const remove = async (r: NoticeReceiver, password: string) => {
+    await api.delete(`/notice/receivers/${r.id}`, { body: { password } });
+    toast.success(T.deleted);
+    setRemoving(null);
+    invalidate('/notice/receivers', '/notice/subscriptions');
   };
 
   const columns: Column<NoticeReceiver>[] = [
@@ -250,7 +248,7 @@ function Receivers({ cfg, receivers }: { cfg: NoticeConfig; receivers: NoticeRec
             label={`${T.colAct} ${r.name}`}
             items={[
               { key: 'edit', label: T.edit, icon: 'edit', onSelect: () => setEdit(r) },
-              { key: 'del', label: T.del, icon: 'trash', danger: true, onSelect: () => void remove(r) },
+              { key: 'del', label: T.del, icon: 'trash', danger: true, onSelect: () => setRemoving(r) },
             ]}
           />
         </span>
@@ -270,6 +268,11 @@ function Receivers({ cfg, receivers }: { cfg: NoticeConfig; receivers: NoticeRec
         <span className="mc-summary">{T.receiversSub(receivers.length, cfg.receiver_limit)}</span>
       </TableTools>
       <Table caption={T.receiversCaption} columns={columns} rows={receivers} rowKey="id" empty={T.receiversEmpty} />
+      {removing && (
+        <SensitiveDialog open onClose={() => setRemoving(null)} title={T.delTitle(removing.name)} confirmText={T.del} tone="danger" onSubmit={(pw) => remove(removing, pw)}>
+          <p className="mc-hint">{T.delContent}</p>
+        </SensitiveDialog>
+      )}
       {edit && <ReceiverDialog cfg={cfg} receiver={edit === 'new' ? null : edit} onClose={() => setEdit(null)} />}
     </>
   );
@@ -412,6 +415,7 @@ function SubRow({ sub, receivers }: { sub: NoticeSubscription; receivers: Notice
   const [params, setParams] = useState<Record<string, string>>(sub.params ?? {});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
   const dirty = enabled !== sub.enabled || JSON.stringify([...ids].sort()) !== JSON.stringify([...sub.receiver_ids].sort()) || JSON.stringify(params) !== JSON.stringify(sub.params ?? {});
 
   // 开启时若还没选接收地址且只有一个可用地址，直接替用户勾上
@@ -421,16 +425,23 @@ function SubRow({ sub, receivers }: { sub: NoticeSubscription; receivers: Notice
     if (on && ids.length === 0 && active.length === 1) setIds([active[0].id]);
   };
 
+  const put = async (password?: string) => {
+    await api.put(`/notice/subscriptions/${encodeURIComponent(sub.event)}`, { enabled, receiver_ids: ids, params, ...(password ? { password } : {}) });
+    setAsking(false);
+    toast.success(T.subSaved(sub.title));
+    invalidate('/notice/subscriptions');
+  };
+
   const save = async () => {
     setError(null);
     if (enabled && ids.length === 0) return setError(T.pickReceiver);
     const missing = sub.param_defs.find((p) => p.required && enabled && !(params[p.key] ?? '').trim());
     if (missing) return setError(T.paramRequired(missing.title));
+    // 修改已启用的订阅要验证登录密码；新启用的不需要
+    if (sub.enabled) return setAsking(true);
     setBusy(true);
     try {
-      await api.put(`/notice/subscriptions/${encodeURIComponent(sub.event)}`, { enabled, receiver_ids: ids, params });
-      toast.success(T.subSaved(sub.title));
-      invalidate('/notice/subscriptions');
+      await put();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -440,6 +451,9 @@ function SubRow({ sub, receivers }: { sub: NoticeSubscription; receivers: Notice
 
   return (
     <div className="mc-kv-row mc-sub-row">
+      <SensitiveDialog open={asking} onClose={() => setAsking(false)} title={T.subConfirm(sub.title)} confirmText={T.save} onSubmit={put}>
+        <p className="mc-hint">{T.subConfirmDesc}</p>
+      </SensitiveDialog>
       <div className="mc-kv-text">
         <span className="mc-kv-title">
           <Switch label={sub.title} checked={enabled} onCheckedChange={toggle} />

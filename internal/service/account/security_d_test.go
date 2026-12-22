@@ -1,6 +1,7 @@
 package account_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -34,79 +35,216 @@ func wrongCode(code string) string {
 	return string(b)
 }
 
-// 回归（安全审查 D2）：找回密码的邮箱验证码是 8 位；校验失败跨验证码累计，24 小时内错 10 次后该邮箱的找回密码
-// 暂停 24 小时（不能校验、不再发码），并给账号主人发提醒邮件。修复前每个验证码可错 5 次、每小时可发 5 个，
-// 6 位验证码一天能猜 600 次。
-func TestResetCodeLockAcrossCodes(t *testing.T) {
+// browser 返回一个独立浏览器（验证码申请者标识 + 来源地址）的 context。
+func (e *env) browser(name, ip string) context.Context {
+	return account.WithRequester(e.ctx, account.Requester{Nonce: name, IP: ip})
+}
+
+func (e *env) resetCodeAs(ctx context.Context, email, ip string) string {
+	e.t.Helper()
+	e.mail.Reset()
+	if _, err := e.a.Account.SendCode(ctx, account.SendCodeInput{Email: email, Scene: account.SceneReset, IP: ip}); err != nil {
+		e.t.Fatalf("发送找回密码验证码失败：%v", err)
+	}
+	e.a.Account.Wait()
+	return e.mail.LastCode(email)
+}
+
+func (e *env) resetAs(ctx context.Context, email, code, ip string) error {
+	return e.a.Account.ResetPassword(ctx, account.ResetPasswordInput{Email: email, EmailCode: code, Password: "New-Passw0rd-1", IP: ip})
+}
+
+// 回归（控制台审查 7）：陌生人反复输错验证码只会暂停他自己的来源，账号主人仍能找回密码。
+// 修复前同一邮箱错 10 次就整体暂停 24 小时，任何人都能让别人找不回密码。
+func TestStrangerCannotLockOwnerOutOfReset(t *testing.T) {
 	e := setup(t)
 	m := e.merchantWithPassword()
 	email := *m.Email
-	reset := func(code, ip string) error {
-		return e.a.Account.ResetPassword(e.ctx, account.ResetPasswordInput{Email: email, EmailCode: code, Password: "New-Passw0rd-1", IP: ip})
-	}
+	const ownerIP, evilIP = "192.0.2.10", "198.51.100.7"
+	owner, evil := e.browser("owner", ownerIP), e.browser("evil", evilIP)
 
-	code := e.resetCode(email, "192.0.2.10")
+	// 没有申请过验证码的人输多少次都不计数，也用不了别人申请的验证码
+	code := e.resetCodeAs(owner, email, ownerIP)
 	if len(code) != 8 {
 		t.Fatalf("找回密码的验证码应为 8 位：%q", code)
 	}
-	bad := wrongCode(code)
-	for i := 0; i < 5; i++ {
-		wantBiz(t, reset(bad, fmt.Sprintf("198.51.100.%d", i+1)), 422, account.CodeBadCode)
+	for i := 0; i < 30; i++ {
+		wantBiz(t, e.resetAs(e.browser(fmt.Sprintf("x%d", i), fmt.Sprintf("203.0.113.%d", i+1)), email, wrongCode(code), "203.0.113.1"), 422, account.CodeBadCode)
 	}
-	// 没填验证码不算一次猜测
-	wantBiz(t, reset("", "198.51.100.9"), 422, account.CodeBadCode)
+	wantBiz(t, e.resetAs(evil, email, code, evilIP), 422, account.CodeBadCode)
 
-	e.mr.FastForward(61 * time.Second) // 过冷却时间，换一个新验证码：单码的次数清零，但累计失败次数保留
-	code2 := e.resetCode(email, "192.0.2.10")
-	bad2 := wrongCode(code2)
-	for i := 0; i < 4; i++ {
-		wantBiz(t, reset(bad2, fmt.Sprintf("198.51.100.%d", i+11)), 422, account.CodeBadCode)
+	// 陌生人自己申请验证码再输错：第 10 次起暂停他的来源（换浏览器标识也没用），主人收到一封提醒
+	fails := 0
+	var evilErr error
+	for round := 0; fails < 10; round++ {
+		e.mr.FastForward(61 * time.Second)
+		c := e.resetCodeAs(evil, email, evilIP)
+		e.mail.Reset()
+		if round == 1 && len(c) != 10 {
+			t.Fatalf("多次输错后应改发 10 位验证码：%q", c)
+		}
+		for i := 0; i < 5; i++ {
+			evilErr = e.resetAs(evil, email, wrongCode(c), evilIP)
+			fails++
+		}
 	}
-	e.mail.Reset()
-	wantBiz(t, reset(bad2, "198.51.100.20"), 429, 0) // 第 10 次：暂停
-	wantBiz(t, reset(code2, "192.0.2.10"), 429, 0)   // 暂停期间正确的验证码也不行
-	if _, err := e.a.Account.SendCode(e.ctx, account.SendCodeInput{Email: email, Scene: account.SceneReset, IP: "192.0.2.10"}); err == nil {
-		t.Fatal("暂停期间不应再发码")
-	} else {
-		wantBiz(t, err, 429, 0)
+	wantBiz(t, evilErr, 429, 0)
+	if _, err := e.a.Account.SendCode(e.browser("evil2", evilIP), account.SendCodeInput{Email: email, Scene: account.SceneReset, IP: evilIP}); err == nil {
+		t.Fatal("被暂停的来源不应能继续获取验证码")
 	}
 	e.a.Account.Wait()
 	msg, ok := e.mail.LastTo(email)
-	if !ok || !strings.Contains(msg.Subject, "找回密码已暂停") || !strings.Contains(msg.Text, "没有被修改") {
-		t.Fatalf("应给账号主人发提醒邮件：%+v", msg)
+	if !ok || !strings.Contains(msg.Subject, "尝试找回") || !strings.Contains(msg.Text, "没有被修改") || e.mail.Count() != 1 {
+		t.Fatalf("应给账号主人发一封提醒邮件：%d %+v", e.mail.Count(), msg)
 	}
-	if e.mail.Count() != 1 {
-		t.Fatalf("提醒邮件只发一次：%d", e.mail.Count())
+
+	// 主人照常找回
+	e.mr.FastForward(61 * time.Second)
+	code = e.resetCodeAs(owner, email, ownerIP)
+	if len(code) != 10 {
+		t.Fatalf("加强防护下应为 10 位：%q", code)
 	}
-	// 密码没有被改动
-	if _, err := e.a.Account.Login(e.ctx, account.LoginInput{Account: email, Password: testPassword, IP: "192.0.2.10"}); err != nil {
-		t.Fatalf("原密码应仍然有效：%v", err)
-	}
-	// 其它场景不受影响；24 小时后恢复
-	e.mr.FastForward(24*time.Hour + time.Minute)
-	code3 := e.resetCode(email, "192.0.2.10")
-	if err := reset(code3, "192.0.2.10"); err != nil {
-		t.Fatalf("暂停结束后应能找回密码：%v", err)
+	wantBiz(t, e.resetAs(owner, email, wrongCode(code), ownerIP), 422, account.CodeBadCode) // 手误一次也没关系
+	if err := e.resetAs(owner, email, code, ownerIP); err != nil {
+		t.Fatalf("账号主人应能找回密码：%v", err)
 	}
 }
 
-// 回归（安全审查 D2）：邮箱没有注册过时，校验失败同样计数、同样暂停——不能据此判断邮箱是否注册过。
-func TestResetCodeLockNoEnumeration(t *testing.T) {
+// 加强防护没有放宽猜测次数：累计错满 5 次之后，已经发出的短验证码每个只能再试 1 次，换来源、换浏览器都一样。
+func TestGuardedShortCodesAllowOneTry(t *testing.T) {
 	e := setup(t)
-	const email = "nobody@example.com"
-	var err error
-	for i := 0; i < 10; i++ {
-		err = e.a.Account.ResetPassword(e.ctx, account.ResetPasswordInput{Email: email, EmailCode: "12345678", Password: "New-Passw0rd-1", IP: fmt.Sprintf("198.51.100.%d", i+1)})
-		if i < 9 {
-			wantBiz(t, err, 422, account.CodeBadCode)
+	m := e.merchantWithPassword()
+	email := *m.Email
+	var codes []string
+	var ctxs []context.Context
+	for i := 0; i < 3; i++ {
+		ip := fmt.Sprintf("198.51.100.%d", i+1)
+		ctx := e.browser(fmt.Sprintf("b%d", i), ip)
+		codes, ctxs = append(codes, e.resetCodeAs(ctx, email, ip)), append(ctxs, ctx)
+		e.mr.FastForward(61 * time.Second)
+	}
+	for i := 0; i < 5; i++ {
+		wantBiz(t, e.resetAs(ctxs[0], email, wrongCode(codes[0]), "198.51.100.1"), 422, account.CodeBadCode)
+	}
+	wantBiz(t, e.resetAs(ctxs[1], email, wrongCode(codes[1]), "198.51.100.2"), 422, account.CodeBadCode)
+	wantBiz(t, e.resetAs(ctxs[1], email, codes[1], "198.51.100.2"), 422, account.CodeBadCode) // 第 2 次：正确的也作废
+	if err := e.resetAs(ctxs[2], email, codes[2], "198.51.100.3"); err != nil {
+		t.Fatalf("没有试过的验证码第一次就输对应当有效：%v", err)
+	}
+}
+
+// 回归（安全审查 D2、控制台审查 7）：邮箱是否注册过，发码、输错、暂停的表现都一样，不能据此判断。
+func TestResetCodeNoEnumeration(t *testing.T) {
+	e := setup(t)
+	m := e.merchantWithPassword()
+	run := func(email string) []string {
+		ctx := e.browser("probe-"+email, "198.51.100.9")
+		var out []string
+		note := func(err error) {
+			if be, ok := model.AsBizError(err); ok {
+				out = append(out, fmt.Sprintf("%d/%d/%s", be.HTTPStatus, be.Code, be.Msg))
+			} else {
+				out = append(out, fmt.Sprint(err))
+			}
+		}
+		note(e.resetAs(ctx, email, "00000000", "192.0.2.1"))
+		for round := 0; round < 3; round++ {
+			e.mr.FastForward(61 * time.Second)
+			_, err := e.a.Account.SendCode(ctx, account.SendCodeInput{Email: email, Scene: account.SceneReset, IP: "198.51.100.9"})
+			note(err)
+			for i := 0; i < 7; i++ {
+				note(e.resetAs(ctx, email, "00000000", fmt.Sprintf("192.0.2.%d", round*10+i+10)))
+			}
+		}
+		return out
+	}
+	known, unknown := run(*m.Email), run("nobody@example.com")
+	if strings.Join(known, "\n") != strings.Join(unknown, "\n") {
+		t.Fatalf("已注册与未注册的邮箱表现不同：\n%s\n----\n%s", strings.Join(known, "\n"), strings.Join(unknown, "\n"))
+	}
+	e.a.Account.Wait()
+	if _, ok := e.mail.LastTo("nobody@example.com"); ok {
+		t.Fatal("未注册的邮箱不应收到任何邮件")
+	}
+}
+
+// 短信验证码位数不能变：多次输错后每个只能试 1 次，主人仍可用自己申请的那个登录。
+func TestStrangerCannotLockOwnerOutOfSMSLogin(t *testing.T) {
+	e := setup(t)
+	sms := account.NewMemorySMS()
+	e.a.Account.SetSMS(sms)
+	e.conf(map[string]string{sysconf.KeySMSLoginOpen: "1"})
+	m := e.merchantWithPassword()
+	const phone = "13800000077"
+	if _, err := store.MerchantUpdate(e.ctx, e.a.Pool, m.ID, store.Fields{"phone": phone}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.IdentitySetPhone(e.ctx, e.a.Pool, m.ID, phone); err != nil {
+		t.Fatal(err)
+	}
+	send := func(ctx context.Context, ip string) string {
+		t.Helper()
+		e.mr.FastForward(61 * time.Second)
+		if _, err := e.a.Account.SendCode(ctx, account.SendCodeInput{Phone: phone, Scene: account.SceneLogin, IP: ip}); err != nil {
+			t.Fatal(err)
+		}
+		e.a.Account.Wait()
+		last, _ := sms.LastTo(phone)
+		return last.Code
+	}
+	login := func(ctx context.Context, code, ip string) error {
+		_, err := e.a.Account.Login(ctx, account.LoginInput{Phone: phone, SMSCode: code, IP: ip})
+		return err
+	}
+	evil := e.browser("evil", "198.51.100.7")
+	c := send(evil, "198.51.100.7")
+	for i := 0; i < 6; i++ {
+		if err := login(evil, wrongCode(c), fmt.Sprintf("198.51.100.%d", i+20)); err == nil {
+			t.Fatal("错误的验证码不应能登录")
 		}
 	}
-	wantBiz(t, err, 429, 0)
-	_, err = e.a.Account.SendCode(e.ctx, account.SendCodeInput{Email: email, Scene: account.SceneReset, IP: "192.0.2.10"})
-	wantBiz(t, err, 429, 0)
-	e.a.Account.Wait()
-	if e.mail.Count() != 0 {
-		t.Fatalf("未注册的邮箱不应收到任何邮件：%d", e.mail.Count())
+	owner := e.browser("owner", "192.0.2.10")
+	c = send(owner, "192.0.2.10")
+	if err := login(owner, wrongCode(c), "192.0.2.10"); err == nil {
+		t.Fatal("错误的验证码不应能登录")
+	}
+	if err := login(owner, c, "192.0.2.10"); err == nil {
+		t.Fatal("加强防护下每个短信验证码只能试 1 次")
+	}
+	if err := login(owner, send(owner, "192.0.2.10"), "192.0.2.10"); err != nil {
+		t.Fatalf("主人应仍能用新的验证码登录：%v", err)
+	}
+}
+
+// 回归（控制台审查 4）：bind_ticket 只在出示登录密码时兑换。修复前拿到接口密钥（或截到一条短信）的人
+// 可以顺手把自己的微信 / 支付宝绑到商户账号上，密钥重置之后仍能登录。
+func TestBindTicketNeedsPasswordLogin(t *testing.T) {
+	e := setup(t)
+	e.conf(map[string]string{sysconf.KeyKeyLoginOpen: "1"})
+	m := e.merchantWithPassword()
+	key := "0123456789abcdef0123456789abcdef"
+	sealed, err := e.a.Secret.Seal(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MerchantUpdate(e.ctx, e.a.Pool, m.ID, store.Fields{"api_key": sealed, "key_login": true}); err != nil {
+		t.Fatal(err)
+	}
+	bound := 0
+	e.a.Account.SetLoginBinder(func(_ context.Context, id int64, ticket, _ string) (string, error) {
+		bound++
+		return "wechat", nil
+	})
+	res, err := e.a.Account.Login(e.ctx, account.LoginInput{PID: m.ID, Key: key, BindTicket: "t", IP: "192.0.2.10"})
+	if err != nil {
+		t.Fatalf("密钥登录本身应成功：%v", err)
+	}
+	if bound != 0 || res.Bound != "" || res.BindErr == nil {
+		t.Fatalf("密钥登录不应绑定第三方账号：%d %+v", bound, res)
+	}
+	res, err = e.a.Account.Login(e.ctx, account.LoginInput{Account: *m.Email, Password: testPassword, BindTicket: "t", IP: "192.0.2.10"})
+	if err != nil || bound != 1 || res.Bound != "wechat" {
+		t.Fatalf("密码登录应完成绑定：%d %+v %v", bound, res, err)
 	}
 }
 

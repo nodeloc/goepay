@@ -490,6 +490,17 @@ func TestMerchantImpersonate(t *testing.T) {
 	if err != nil || len(logs) != 1 || !strings.Contains(string(logs[0].Detail), "admin_impersonate") {
 		t.Fatalf("商户侧登录日志不符：%+v %v", logs, err)
 	}
+	// 会话记下是哪位管理员，并带上短有效期（会话行为见 merchant 包 TestImpersonationSession）
+	for _, ck := range c.hc.Jar.Cookies(mustURL(t, e.srv.URL)) {
+		if ck.Name != auth.CookieName(auth.KindMerchant) {
+			continue
+		}
+		sess, err := e.a.Auth.GetSession(e.ctx, auth.KindMerchant, ck.Value)
+		if err != nil || sess.Impersonator == nil || sess.Impersonator.AdminID != admin.ID || sess.Impersonator.Name != admin.Username ||
+			sess.ExpiresAt.Sub(sess.CreatedAt) > time.Hour {
+			t.Fatalf("会话应带管理员身份与短有效期：%+v %v", sess, err)
+		}
+	}
 	// 被封禁的商户不能登录
 	banned := testutil.NewMerchant(t, e.a.Pool, func(m *model.Merchant) { m.Status = model.MerchantBanned })
 	c.post("/merchants/"+id(banned.ID)+"/impersonate", map[string]any{"password": testPassword}).fail(http.StatusUnprocessableEntity, 0)

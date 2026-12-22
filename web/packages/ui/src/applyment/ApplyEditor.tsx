@@ -9,7 +9,7 @@ import { toast } from '../components/Toast';
 import { RadioGroup } from '../components/Toggles';
 import { formatMoney } from '../format/money';
 import { ApplyForm } from './ApplyForm';
-import type { ApplyFormData, ApplyInfo } from './types';
+import type { ApplyAuthorize, ApplyFormData, ApplyInfo } from './types';
 
 export interface ApplyEditorProps {
   /** 进件渠道 ID */
@@ -31,6 +31,8 @@ export interface ApplyEditorProps {
   submitText?: string;
   /** 底栏左侧的附加按钮（如「取消」） */
   extraActions?: ReactNode;
+  /** 提交审核时收集登录密码（商户中心）；保存草稿不需要 */
+  authorize?: ApplyAuthorize;
 }
 
 function pickId(r: unknown): number | undefined {
@@ -44,7 +46,7 @@ function pickId(r: unknown): number | undefined {
  * 进件表单编辑器：取表单（`GET /applyments/form`）→ 选主体类型 → 动态表单 → 新建（POST）或修改（PUT）。
  * 管理后台（代商户填写）与商户中心共用。
  */
-export function ApplyEditor({ channelId, applymentId, merchantId, mchType: initialType, allowMchTypeChange = true, onSaved, submitText, extraActions }: ApplyEditorProps) {
+export function ApplyEditor({ channelId, applymentId, merchantId, mchType: initialType, allowMchTypeChange = true, onSaved, submitText, extraActions, authorize }: ApplyEditorProps) {
   const api = useApi();
   const [mchType, setMchType] = useState(initialType ?? '');
   const [savedId, setSavedId] = useState<number | undefined>(applymentId);
@@ -74,12 +76,20 @@ export function ApplyEditor({ channelId, applymentId, merchantId, mchType: initi
   const save = async (info: ApplyInfo, submit: boolean) => {
     try {
       let id = savedId;
-      if (id) {
-        await api.put(`/applyments/${id}`, { mch_type: current, info, submit });
+      const send = async (extra: Record<string, unknown>) => {
+        if (id) {
+          await api.put(`/applyments/${id}`, { ...extra, mch_type: current, info, submit });
+        } else {
+          const r = await api.post('/applyments', { ...extra, apply_channel_id: channelId, mch_type: current, info, submit, ...(merchantId ? { merchant_id: merchantId } : {}) });
+          id = pickId(r);
+          if (id) setSavedId(id);
+        }
+      };
+      if (submit && authorize) {
+        const done = await authorize({ title: '提交审核？', content: '提交后在审核结果出来前不能修改。', confirmText: '提交' }, send);
+        if (!done) return;
       } else {
-        const r = await api.post('/applyments', { apply_channel_id: channelId, mch_type: current, info, submit, ...(merchantId ? { merchant_id: merchantId } : {}) });
-        id = pickId(r);
-        if (id) setSavedId(id);
+        await send({});
       }
       setDirty(false);
       toast.success(submit ? '已提交，等待上游审核' : '草稿已保存');

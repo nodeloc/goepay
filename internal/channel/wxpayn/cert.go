@@ -3,6 +3,7 @@ package wxpayn
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,9 @@ const (
 	certTTL = time.Hour
 	// certRetryGap 限制「缓存里没有某个序列号」时重新下载的频率：伪造的回调可以携带任意序列号，
 	// 不能让它们各自触发一次对上游的请求。
+	//
+	// 下载失败之后同样要等这么久才再试：否则证书下载不下来时，每个回调都会各自触发一次请求，
+	// 并在等待期间把同一商户号的其它回调一起堵住。
 	certRetryGap = time.Minute
 )
 
@@ -39,6 +43,23 @@ type certEntry struct {
 	keys      map[string]*rsa.PublicKey
 	newest    string // 最新生效证书的序列号，用于加密敏感字段
 	fetchedAt time.Time
+
+	// 最近一次下载失败的时间、原因与当时所用凭证的指纹（改了密钥之后不必等待，立即重试）
+	failedAt  time.Time
+	failedErr error
+	failedBy  [sha256.Size]byte
+}
+
+// credFingerprint 是下载证书所用凭证的指纹，只用来判断凭证是否变过。
+func (c *config) credFingerprint() [sha256.Size]byte {
+	h := sha256.New()
+	for _, s := range []string{string(c.apiKey), c.serialNo, c.privText} {
+		h.Write([]byte(s))
+		h.Write([]byte{0})
+	}
+	var out [sha256.Size]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }
 
 func newCertStore() *certStore { return &certStore{items: map[string]*certEntry{}} }
@@ -84,9 +105,17 @@ func (s *certStore) lookup(ctx context.Context, p *Plugin, c *config, serial str
 			return nil, "", errors.New("微信支付平台证书中没有该序列号的证书")
 		}
 	}
+	fp := c.credFingerprint()
+	if age := now.Sub(e.failedAt); e.failedErr != nil && e.failedBy == fp && age >= 0 && age < certRetryGap {
+		return nil, "", e.failedErr
+	}
 	if err := p.downloadCerts(ctx, c, e, now); err != nil {
+		if !errors.Is(ctx.Err(), context.Canceled) { // 调用方自己取消的不算下载失败
+			e.failedAt, e.failedErr, e.failedBy = now, err, fp
+		}
 		return nil, "", err
 	}
+	e.failedErr = nil
 	if k, sn, ok := e.pick(serial); ok {
 		return k, sn, nil
 	}

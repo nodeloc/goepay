@@ -378,3 +378,21 @@ func TestChangePercent(t *testing.T) {
 		}
 	}
 }
+
+// 校准中途被取消（关停、超时）后，下一轮要重试，不能因为标记已写而永远跳过。
+func TestRollupRetriesInterruptedCalibration(t *testing.T) {
+	e := setup(t)
+	ctx, cancel := context.WithCancel(e.ctx)
+	stats.SetAfterSnapshot(e.svc, cancel)
+	if _, err := e.svc.Rollup(ctx); err == nil {
+		t.Fatal("校准中途取消应返回错误")
+	}
+	stats.SetAfterSnapshot(e.svc, nil)
+	res, err := e.svc.Rollup(e.ctx)
+	if err != nil || !res.Calibrated {
+		t.Fatalf("下一轮应重新校准：%+v %v", res, err)
+	}
+	if res, err = e.svc.Rollup(e.ctx); err != nil || res.Calibrated {
+		t.Fatalf("校准成功后不应重复：%+v %v", res, err)
+	}
+}

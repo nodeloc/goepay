@@ -180,6 +180,10 @@ func (p *Plugin) Return(ctx context.Context, req *channel.NotifyRequest) (*chann
 	if !validID(token) {
 		return nil, channel.NewError("", "PayPal返回参数错误")
 	}
+	// 扣款是真实的资金动作：回跳参数来自浏览器，必须与下单时保存的 PayPal 订单号一致才执行
+	if req.APITradeNo != "" && token != req.APITradeNo {
+		return nil, channel.NewError("", "PayPal订单信息校验失败")
+	}
 	c, err := loadConfig(req.Channel)
 	if err != nil {
 		return nil, err

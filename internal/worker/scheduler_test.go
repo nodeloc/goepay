@@ -409,3 +409,64 @@ func TestSchedulerSlowLocalClock(t *testing.T) {
 	start(t, s)
 	waitFor(t, "按数据库时钟到期的任务应运行", func() bool { return runs.Load() == 1 })
 }
+
+// 上一个进程异常退出后留下的锁：记下原因并很快重试，锁过期后恢复运行，而不是等到下一个周期。
+func TestStaleJobLockIsVisibleAndRetriedSoon(t *testing.T) {
+	pool := testutil.NewDB(t)
+	c, mr := testutil.NewMiniRedis(t)
+	ctx := testutil.Ctx(t)
+	if _, err := c.TryLock(ctx, "job:j", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	opts := fastOpts
+	opts.LockTTL = 300 * time.Millisecond
+	s := worker.New(worker.Deps{Pool: pool, Cache: c}, opts)
+	var runs atomic.Int32
+	s.Register(worker.Job{Name: "j", Title: "任务", Interval: time.Hour, Run: func(context.Context) error { runs.Add(1); return nil }})
+	start(t, s)
+	waitFor(t, "冲突写入任务状态", func() bool {
+		j, err := store.JobGet(ctx, pool, "j")
+		return err == nil && strings.Contains(j.LastError, "上一轮仍在运行") && j.NextRunAt != nil && time.Until(*j.NextRunAt) < time.Minute
+	})
+	if runs.Load() != 0 {
+		t.Fatal("锁未释放时不应运行")
+	}
+	mr.FastForward(31 * time.Second)
+	waitFor(t, "锁过期后重试成功", func() bool {
+		j, err := store.JobGet(ctx, pool, "j")
+		return err == nil && runs.Load() == 1 && j.LastStatus == model.JobSuccess && j.LastError == ""
+	})
+}
+
+// 锁的有效期很短，但运行期间一直续期；锁丢失时中止运行，避免与别的实例重叠。
+func TestJobLockRenewedAndLossAborts(t *testing.T) {
+	pool := testutil.NewDB(t)
+	c, mr := testutil.NewMiniRedis(t)
+	ctx := testutil.Ctx(t)
+	opts := fastOpts
+	opts.LockTTL = 600 * time.Millisecond
+	s := worker.New(worker.Deps{Pool: pool, Cache: c}, opts)
+	started := make(chan struct{})
+	s.Register(worker.Job{Name: "j", Title: "任务", Interval: time.Hour, Run: func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	start(t, s)
+	<-started
+	key := c.Key("lock:job:j")
+	for i := 0; i < 4; i++ { // 累计推进超过一个有效期：没有续期的话锁已经没了
+		mr.FastForward(300 * time.Millisecond)
+		waitFor(t, "续期", func() bool { return mr.TTL(key) > 500*time.Millisecond })
+	}
+	if err := mr.Set(key, "别的实例"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "锁丢失后中止", func() bool {
+		j, err := store.JobGet(ctx, pool, "j")
+		return err == nil && j.LastStatus == model.JobFailed && strings.Contains(j.LastError, "运行锁已丢失")
+	})
+	if v, _ := mr.Get(key); v != "别的实例" {
+		t.Fatalf("不应删除别人的锁：%q", v)
+	}
+}

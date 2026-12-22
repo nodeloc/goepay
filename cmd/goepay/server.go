@@ -25,6 +25,7 @@ import (
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/store"
 	"github.com/nodeloc/goepay/internal/webui"
 	"github.com/nodeloc/goepay/internal/worker"
@@ -169,7 +170,7 @@ func serve(ctx context.Context, a *app.App, ln net.Listener, withWorker bool) er
 		sched := worker.NewFromApp(a)
 		alive = schedulerAlive(sched)
 		log.Info("后台任务已随 server 启动", "jobs", len(sched.Jobs()), "loops", len(sched.Loops()))
-		go func() { workerDone <- sched.Run(wctx) }()
+		go func() { workerDone <- safego.Do(func() error { return sched.Run(wctx) }) }()
 	}
 	defer workerCancel()
 
@@ -239,7 +240,7 @@ func cmdWorker(ctx context.Context, std stdio, args []string) error {
 	defer stopOps()
 	a.Logger.Info("后台任务进程已启动", "jobs", len(sched.Jobs()), "loops", len(sched.Loops()), "version", version)
 	done := make(chan error, 1)
-	go func() { done <- sched.Run(ctx) }()
+	go func() { done <- safego.Do(func() error { return sched.Run(ctx) }) }()
 
 	select {
 	case err := <-done: // ctx 取消后 Run 等任务收尾再返回；提前返回说明启动失败

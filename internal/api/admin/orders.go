@@ -364,6 +364,8 @@ func orderActionTitle(action string) string {
 		return "发起退款"
 	case actOrderSync:
 		return "手动补单"
+	case actOrderSettleForeign:
+		return "核对外币实收后入账"
 	case actOrderRenotify:
 		return "重发回调"
 	case actOrderFreeze:

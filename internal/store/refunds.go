@@ -35,11 +35,11 @@ func RefundInsert(ctx context.Context, q db.Querier, r *model.Refund) error {
 	row, err := getOne[model.Refund](ctx, q, `
 		INSERT INTO refunds (
 			refund_no, out_refund_no, trade_no, merchant_id, amount, deduct_amount, status,
-			api_refund_no, source, operator, err_msg, created_at, finished_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, now()), $13)
+			api_refund_no, source, operator, err_msg, created_at, finished_at, reason
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, now()), $13, $14)
 		RETURNING `+cols[model.Refund](),
 		r.RefundNo, r.OutRefundNo, r.TradeNo, r.MerchantID, r.Amount, r.DeductAmount, r.Status,
-		r.APIRefundNo, r.Source, r.Operator, r.ErrMsg, nullTime(r.CreatedAt), r.FinishedAt)
+		r.APIRefundNo, r.Source, r.Operator, r.ErrMsg, nullTime(r.CreatedAt), r.FinishedAt, r.Reason)
 	if err != nil {
 		return err
 	}
@@ -76,12 +76,30 @@ func RefundSetAPIRefundNo(ctx context.Context, q db.Querier, refundNo, apiRefund
 	return hit(ctx, q, `UPDATE refunds SET api_refund_no = $2 WHERE refund_no = $1 AND status = 0`, refundNo, apiRefundNo)
 }
 
-// RefundsProcessing 返回 olderThan 之前创建、仍在处理中的退款（refund_query 任务用），按创建时间升序。
-func RefundsProcessing(ctx context.Context, q db.Querier, olderThan time.Time, limit int) ([]model.Refund, error) {
-	return getAll[model.Refund](ctx, q, `
-		SELECT `+cols[model.Refund]()+` FROM refunds
-		WHERE status = 0 AND created_at < $1
-		ORDER BY created_at LIMIT $2`, olderThan, maxLimit(limit))
+// PendingRef 是一笔等待向上游查询结果的单据（退款 / 代付）及其通道。
+type PendingRef struct {
+	No        string `db:"no"`
+	ChannelID int64  `db:"channel_id"`
+}
+
+// RefundsProcessing 返回 olderThan 之前创建、仍在处理中的退款（refund_query 任务用，走 refunds_pending_idx）。
+//
+// 各通道轮流取（每个通道的第 1 笔、第 2 笔……），同一通道内最久没查过的在前（没查过的按创建时间）。
+// 因此某个通道积压再多也不会占满名额，查不出结果的老单据也不会一直排在最前面；调用方查询前用 RefundTouchChecked 记下时间。
+func RefundsProcessing(ctx context.Context, q db.Querier, olderThan time.Time, limit int) ([]PendingRef, error) {
+	return getAll[PendingRef](ctx, q, `
+		SELECT no, channel_id FROM (
+			SELECT r.refund_no AS no, o.channel_id, COALESCE(r.checked_at, r.created_at) AS seen,
+			       row_number() OVER (PARTITION BY o.channel_id ORDER BY COALESCE(r.checked_at, r.created_at), r.refund_no) AS rn
+			FROM refunds r JOIN orders o ON o.trade_no = r.trade_no
+			WHERE r.status = 0 AND r.created_at < $1
+		) x ORDER BY rn, seen, no LIMIT $2`, olderThan, maxLimit(limit))
+}
+
+// RefundTouchChecked 记录开始向上游查询一笔退款的时间（轮转用）。
+func RefundTouchChecked(ctx context.Context, q db.Querier, refundNo string, at time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE refunds SET checked_at = $2 WHERE refund_no = $1 AND status = 0`, refundNo, at)
+	return err
 }
 
 // RefundFilter 是退款列表的过滤条件；零值字段不参与过滤。

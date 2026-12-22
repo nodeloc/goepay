@@ -12,6 +12,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/service/smssend"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/sms"
@@ -26,7 +27,7 @@ import (
 //     （手机号注册、绑定 / 更换手机号）才会写入这条记录；管理员在后台填写的、导入的旧手机号都算未验证（资料接口已不能修改手机号）；
 //   - 短信登录、短信找回密码只对已验证的手机号生效，未验证或未注册的号码表现与「验证码错误」一致，不泄露账号是否存在；
 //   - 短信验证码与邮箱验证码共用同一套机制：5 分钟有效、一次性、最多校验 5 次、同场景 60 秒冷却、
-//     每小时上限、同一号码同一场景 24 小时内累计错 10 次暂停 24 小时；另外再受 smssend 的
+//     每小时上限、只能由申请它的浏览器使用、累计输错后的来源暂停与加强防护（见 codes.go）；另外再受 smssend 的
 //     「手机号 / 来源 / 全站」日上限约束，防短信轰炸。短信验证码固定 6 位（服务商的验证码模板普遍限制 4~6 位）。
 
 // SMSSender 是 account 发送短信验证码所依赖的能力（由 smssend.Service 实现，测试用 MemorySMS）。
@@ -93,13 +94,13 @@ func (s *Service) phoneTarget(phone string) string {
 }
 
 // verifySMSCode 校验并核销短信验证码。失败次数同样跨验证码累计（见 verifyCodeAs）；
-// 找回密码场景首次被暂停时，给该手机号对应账号的邮箱发一封提醒。
+// 找回密码场景累计输错过多时，给该手机号对应账号的邮箱发一封提醒。
 func (s *Service) verifySMSCode(ctx context.Context, scene, phone, code string) error {
-	var onLock func()
+	var onAlert func()
 	if scene == SceneReset {
-		onLock = func() { s.notifyResetBlocked(ctx, "", phone) }
+		onAlert = func() { s.notifyResetBlocked(ctx, "", phone) }
 	}
-	return s.verifyCodeAs(ctx, scene, s.phoneTarget(phone), strings.TrimSpace(code), errBadSMSCode, onLock)
+	return s.verifyCodeAs(ctx, scene, s.phoneTarget(phone), strings.TrimSpace(code), errBadSMSCode, onAlert)
 }
 
 // PhoneVerified 判断商户当前的手机号是否已通过短信验证。
@@ -120,7 +121,7 @@ func (s *Service) PhoneVerified(ctx context.Context, m *model.Merchant) bool {
 //   - 场景：register（手机号注册）、login（短信登录）、reset（找回密码）、bind（已登录商户绑定 / 更换 / 验证手机号）；
 //   - 频控：同一手机号同一场景 60 秒一次、同一手机号每小时 5 次、同一 IP 每小时 20 次（与邮箱验证码合计），
 //     再加 smssend 的日上限（手机号 / IP / 全站）；
-//   - 防枚举：login / reset 场景下号码没有对应的已验证账号时同样返回成功、同样消耗配额，但不发短信；
+//   - 防枚举：login / reset 场景下号码没有对应的已验证账号时同样返回成功、同样消耗配额、同样登记一个没人知道的验证码，但不发短信；
 //     这两个场景的真实发送放到后台，响应耗时不泄露账号是否存在。
 func (s *Service) sendPhoneCode(ctx context.Context, in SendCodeInput) (int, error) {
 	switch in.Scene {
@@ -191,19 +192,29 @@ func (s *Service) sendPhoneCode(ctx context.Context, in SendCodeInput) (int, err
 	if !first {
 		return 0, model.TooMany("验证码已发送，请 %d 秒后再试", int(codeCooldown.Seconds()))
 	}
+	// 加强防护：短信验证码的位数不能变，只能限制还能发几个（每个只能试 1 次）
+	if guarded, err := s.codeGuarded(ctx, in.Scene, target); err != nil {
+		return 0, err
+	} else if guarded {
+		if res, err := s.d.Cache.AllowFixed(ctx, "mcode:gtel:"+emailHash(target), codeGuardSMSDay, 24*time.Hour); err != nil {
+			return 0, fmt.Errorf("account: 验证码频控不可用：%w", err)
+		} else if !res.Allowed {
+			return 0, model.TooMany("该手机号今日获取验证码次数已达上限，请明天再试")
+		}
+	}
 	if err := sender.Reserve(ctx, phone, in.IP); err != nil {
 		return 0, err
 	}
 
 	ttl := int(codeTTL.Seconds())
 	var merchantID int64
+	registered := true
 	switch in.Scene {
 	case SceneLogin, SceneReset:
 		id, err := store.IdentityPhoneMerchant(ctx, s.d.Pool, phone)
 		if errors.Is(err, store.ErrNotFound) {
-			return ttl, nil // 没有对应的已验证账号：不发短信，响应与正常情况一致
-		}
-		if err != nil {
+			registered = false
+		} else if err != nil {
 			return 0, err
 		}
 		merchantID = id
@@ -211,31 +222,30 @@ func (s *Service) sendPhoneCode(ctx context.Context, in SendCodeInput) (int, err
 		merchantID = in.MerchantID
 	}
 
-	code, err := newCode(codeLen)
+	code, err := s.issueCode(ctx, in.Scene, target, codeLen)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.d.Cache.Set(ctx, codeKey(in.Scene, target), s.codeMAC(in.Scene, target, code), codeTTL); err != nil {
-		return 0, fmt.Errorf("account: 保存验证码失败：%w", err)
+	if !registered {
+		return ttl, nil // 没有对应的已验证账号：不发短信，响应与正常情况一致
 	}
-	_ = s.d.Cache.Del(ctx, codeTryKey(in.Scene, target))
 
 	msg := smssend.CodeInput{Phone: phone, Scene: in.Scene, Code: code, IP: in.IP, MerchantID: merchantID}
 	if in.Scene == SceneLogin || in.Scene == SceneReset {
 		s.bg.Add(1)
-		go func() {
+		safego.Go(s.d.Logger, "account: 发送验证码短信", func() {
 			defer s.bg.Done()
 			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if err := sender.SendCode(sctx, msg); err != nil {
 				s.d.Logger.WarnContext(ctx, "account: 验证码短信发送失败", "scene", in.Scene, "err", err)
 			}
-		}()
+		})
 		return ttl, nil
 	}
 	if err := sender.SendCode(ctx, msg); err != nil {
 		// 没发出去：作废验证码并解除冷却，允许立即重试（日配额不退还）
-		_ = s.d.Cache.Del(ctx, codeKey(in.Scene, target), codeCoolKey(in.Scene, target))
+		_ = s.d.Cache.Del(ctx, codeKey(in.Scene, target, requesterFrom(ctx).Nonce), codeCoolKey(in.Scene, target))
 		if _, ok := model.AsBizError(err); ok {
 			return 0, err
 		}

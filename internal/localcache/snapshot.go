@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nodeloc/goepay/internal/metrics"
+	"github.com/nodeloc/goepay/internal/safego"
 )
 
 var (
@@ -151,7 +152,7 @@ func (s *Snapshot[T]) reload(ctx context.Context, mode string, bump bool) error 
 
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.o.Timeout)
 	defer cancel()
-	v, err := s.load(lctx)
+	v, err := s.loadSafe(lctx)
 	if err != nil {
 		mRefresh.Inc(s.o.Name, mode, "error")
 		s.o.Logger.ErrorContext(ctx, "localcache: 加载失败，继续使用旧值", "cache", s.o.Name, "err", err)
@@ -166,6 +167,15 @@ func (s *Snapshot[T]) reload(ctx context.Context, mode string, bump bool) error 
 	}
 	mRefresh.Inc(s.o.Name, mode, "ok")
 	return nil
+}
+
+// loadSafe 调用加载函数，并把 panic 转成错误：后台刷新里的 panic 不能带走整个进程，按一次加载失败处理（继续用旧值）。
+func (s *Snapshot[T]) loadSafe(ctx context.Context) (v T, err error) {
+	err = safego.Do(func() (e error) {
+		v, e = s.load(ctx)
+		return e
+	})
+	return v, err
 }
 
 // store 在版本未变时写入，返回是否写入。
@@ -198,7 +208,7 @@ func (s *Snapshot[T]) refreshAsync() {
 			ver := s.ver
 			s.mu.RUnlock()
 			lctx, cancel := context.WithTimeout(context.Background(), s.o.Timeout)
-			v, err := s.load(lctx)
+			v, err := s.loadSafe(lctx)
 			cancel()
 			if err != nil {
 				mRefresh.Inc(s.o.Name, "background", "error")

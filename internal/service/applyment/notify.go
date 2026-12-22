@@ -2,13 +2,18 @@ package applyment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	ap "github.com/nodeloc/goepay/internal/applyment"
 	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/store"
 )
@@ -36,6 +41,13 @@ func (s *Service) Notify(ctx context.Context, applyChannelID int64, req *channel
 	if err != nil {
 		return textAck(http.StatusInternalServerError, "fail")
 	}
+	var grant *stateGrant
+	env.CheckState = func(state string) (string, bool) {
+		if grant = s.takeState(ctx, state); grant == nil {
+			return "", false
+		}
+		return grant.ApplyNo, true
+	}
 	req.Channel = env.Channel
 	res, err := n.Notify(ctx, env, req)
 	if err != nil {
@@ -54,15 +66,32 @@ func (s *Service) Notify(ctx context.Context, applyChannelID int64, req *channel
 		}
 	}
 	if res.ApplyNo != "" && res.Update != nil {
-		if err := s.applyCallback(ctx, ac, res.ApplyNo, res.Update); err != nil {
+		if err := s.applyCallback(ctx, ac, grant, res.ApplyNo, res.Update); err != nil {
 			s.d.Logger.ErrorContext(ctx, "applyment: 回调更新申请失败", "apply_channel_id", ac.ID, "apply_no", res.ApplyNo, "err", err.Error())
+			msg := "授权结果没有保存成功，请回到商户中心重新发起授权"
+			if be, ok := model.AsBizError(err); ok {
+				msg = be.Msg
+			}
+			if res.Reject != nil {
+				return res.Reject(msg)
+			}
+			return textAck(http.StatusInternalServerError, "fail")
 		}
 	}
 	return res.Ack
 }
 
-// applyCallback 把回调带来的结果写回申请（必须属于同一进件渠道）。
-func (s *Service) applyCallback(ctx context.Context, ac *model.ApplyChannel, applyNo string, res *ap.Result) error {
+// 授权回调的审计动作名。
+const (
+	ActionAuthorized   = "applyment.authorized"
+	ActionAuthRejected = "applyment.authorize_rejected"
+)
+
+// applyCallback 把授权回调的结果写回申请。申请必须属于同一进件渠道，grant 是本次核销的 state。
+//
+// 授权结果决定货款进谁的账户，所以在锁住申请的同一事务里再核对：归属没有变过、已完成的申请必须是明确发起的重新授权、
+// 收款账号（SubMchID）确定之后不能换成另一个。成功与拒绝都写审计；审计写不进去时结果也不生效。
+func (s *Service) applyCallback(ctx context.Context, ac *model.ApplyChannel, grant *stateGrant, applyNo string, res *ap.Result) error {
 	a, err := store.ApplyMerchantGetByNo(ctx, s.d.Pool, applyNo)
 	if err != nil {
 		return err
@@ -70,14 +99,55 @@ func (s *Service) applyCallback(ctx context.Context, ac *model.ApplyChannel, app
 	if a.ApplyChannelID != ac.ID {
 		return errors.New("申请不属于该进件渠道")
 	}
-	switch a.Status {
-	case model.ApplyAuditing, model.ApplyToConfirm, model.ApplyToSign, model.ApplyFinished:
-	default:
-		// 已冻结 / 已取消的申请需后台先改回待签约，再由商户重新操作
-		return errors.New("申请当前状态不接受回调")
+	if grant == nil || grant.ApplyNo != applyNo {
+		return errors.New("回调没有有效的授权标识")
 	}
-	_, err = s.apply(ctx, a.ID, res, false)
+	audit := func(q db.Querier, cur *model.ApplyMerchant, action, reason string) error {
+		d := map[string]any{"apply_no": cur.ApplyNo, "merchant_id": cur.MerchantID, "status": cur.Status, "reauthorize": grant.Reauth,
+			"account_from": cur.SubMchID, "account_to": res.SubMchID, "issued_by_type": grant.ActorType, "issued_by": grant.ActorID}
+		if reason != "" {
+			d["reason"] = reason
+		}
+		raw, err := json.Marshal(d)
+		if err != nil {
+			return err
+		}
+		return store.AuditInsert(ctx, q, &model.AuditLog{ActorType: model.ActorSystem, Action: action,
+			Target: strconv.FormatInt(cur.ID, 10), Detail: raw})
+	}
+	_, err = s.applyGuarded(ctx, a.ID, res, false, func(tx pgx.Tx, cur *model.ApplyMerchant) error {
+		if err := callbackAllowed(cur, grant, res); err != nil {
+			return err
+		}
+		return audit(tx, cur, ActionAuthorized, "")
+	})
+	if be, ok := model.AsBizError(err); ok {
+		if aerr := audit(s.d.Pool, a, ActionAuthRejected, be.Msg); aerr != nil {
+			s.d.Logger.ErrorContext(ctx, "applyment: 写入审计日志失败", "action", ActionAuthRejected, "apply_id", a.ID, "err", aerr.Error())
+		}
+	}
 	return err
+}
+
+// callbackAllowed 判断授权结果能否写入申请。
+func callbackAllowed(cur *model.ApplyMerchant, grant *stateGrant, res *ap.Result) error {
+	if cur.MerchantID != grant.MerchantID {
+		return model.Rejected("申请已转给其它商户，请重新获取授权链接")
+	}
+	switch cur.Status {
+	case model.ApplyAuditing, model.ApplyToConfirm, model.ApplyToSign:
+	case model.ApplyFinished:
+		if !grant.Reauth {
+			return model.Rejected("该申请已完成授权；需要更换授权时，请在详情页点击「重新授权」")
+		}
+	default:
+		// 已冻结 / 已取消的申请需后台先改回待签约，再由商户重新获取链接
+		return model.Rejected("申请当前状态不能授权，请联系平台")
+	}
+	if cur.SubMchID != "" && res.SubMchID != cur.SubMchID {
+		return model.Rejected("本次授权的账号与原来的不一致，请使用原账号授权；确需更换收款账号请重新提交进件申请")
+	}
+	return nil
 }
 
 // saveRisk 写入一条管控记录：按子商户号匹配平台商户，原文加密保存。

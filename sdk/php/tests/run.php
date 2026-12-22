@@ -134,6 +134,11 @@ foreach ($vectors['notify_cases'] as $c) {
     same($both->verifyNotify($native), $c['valid'], $c['name'] . '（parse_str）');
 }
 check(!$both->verifyNotify([]), '空通知');
+// 平台密钥由所有商户共用：发给别的商户的真实通知不能通过
+$other = new Client(['base_url' => $base, 'pid' => 1001, 'key' => $md5Key, 'platform_public_key' => $platform['public_key']]);
+foreach ($vectors['notify_cases'] as $c) {
+    check(!$other->verifyNotify(Sign::paramsFromQuery($c['query'])), $c['name'] . '（别的商户）');
+}
 
 // ---------------------------------------------------------------- 响应
 foreach ($vectors['response_cases'] as $c) {

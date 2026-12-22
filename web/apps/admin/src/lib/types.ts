@@ -488,6 +488,8 @@ export interface Transfer {
   result: string;
   created_at: string;
   paid_at: string | null;
+  /** 需要收款人确认的转账（微信商家转账）的确认凭据，只在处理中时有值 */
+  confirm_package?: string;
   status_text?: string;
   source_text?: string;
   merchant_name?: string;

@@ -96,7 +96,7 @@ func TestMerchantSubChannels(t *testing.T) {
 		t.Fatal("平台代收通道下的子通道不应允许覆盖通知密钥")
 	}
 	admin, err := e.a.SubChannel.Create(ctx, subchannel.Input{ChannelID: platform.ID, MerchantID: m.ID, Name: strp("平台配置"),
-		Config: map[string]string{"sub_mchid": "1900000109"}}, false)
+		Config: map[string]string{"refund_result": "success"}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

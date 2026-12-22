@@ -33,6 +33,8 @@ export const ACTION_TEXT: Record<string, string> = {
   'merchant.kick': '商户强制下线',
   'merchant.totp.admin_reset': '清除商户二次验证',
   'merchant.impersonate': '模拟登录商户',
+  'applyment.authorized': '进件授权完成',
+  'applyment.authorize_rejected': '拒绝进件授权',
   'merchant.password.rehash_legacy': '包装旧版商户密码哈希',
   'group.create': '新增商户组',
   'group.update': '编辑商户组',

@@ -64,7 +64,7 @@ func TestAdminApplyments(t *testing.T) {
 	c, a := e.super()
 	viewer := e.as(e.newAdmin(model.PermApplymentView))
 	m := testutil.NewMerchant(t, e.a.Pool)
-	ch := testutil.NewChannel(t, e.a.Pool)
+	ch := testutil.NewChannel(t, e.a.Pool, func(c *model.Channel) { c.Mode = model.ChannelModeDirect })
 
 	plugins := c.get("/applyment-plugins").ok()
 	if !strings.Contains(string(plugins.Raw), `"name":"mock"`) {

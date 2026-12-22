@@ -33,8 +33,14 @@ func init() {
 			}})
 		s.Register(Job{Name: "transfer_query", Title: "代付结果查询", Interval: time.Minute, Timeout: 10 * time.Minute,
 			Run: func(ctx context.Context) error {
-				_, err := a.Payout.SyncPending(ctx, 30*time.Second, 100)
-				return err
+				st, err := a.Payout.SyncPending(ctx, 30*time.Second, 100)
+				if err != nil {
+					return err
+				}
+				if st.Errors > 0 {
+					return fmt.Errorf("有 %d 笔代付查询失败，%d 笔本轮未查（共查询 %d 笔）", st.Errors, st.Skipped, st.Checked)
+				}
+				return nil
 			}})
 		s.Register(Job{Name: "stats_rollup", Title: "统计回填与校准", Interval: 10 * time.Minute, Timeout: 10 * time.Minute,
 			Run: func(ctx context.Context) error {

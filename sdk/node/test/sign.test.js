@@ -65,6 +65,9 @@ test('通知验签（V1 MD5 / V2 RSA）', () => {
     assert.equal(rsaOnly.verifyNotify(p), c.valid && p.sign_type === 'RSA', c.name);
     assert.equal(md5Only.verifyNotify(p), c.valid && p.sign_type === 'MD5', c.name);
   }
+  // 平台密钥由所有商户共用：发给别的商户的真实通知不能通过
+  const other = new sdk.Client({ baseUrl: 'https://pay.example.com', pid: 1001, key: vectors.md5_key, platformPublicKey: platform.public_key });
+  for (const c of vectors.notify_cases) assert.equal(other.verifyNotify(sdk.paramsFromQuery(c.query)), false, c.name);
   assert.equal(client.verifyNotify(null), false);
   assert.equal(client.verifyNotify({}), false);
 });

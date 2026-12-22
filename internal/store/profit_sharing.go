@@ -129,6 +129,7 @@ var psOrderUpdatable = updatable[model.PSOrder]("share_no", "trade_no", "merchan
 
 var psItemUpdatable = map[string]bool{
 	"amount": true, "reserved": true, "returned": true, "in_return": true, "status": true, "err_msg": true,
+	"short": true, "owed": true, "owed_merchant": true, "resettled": true,
 }
 
 // PSOrderInsert 插入分账单。订单已有分账单（trade_no 或 share_no 冲突）时不插入、返回 inserted=false——

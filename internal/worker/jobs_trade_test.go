@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -583,5 +584,96 @@ func TestNotifyHostCircuitBreaker(t *testing.T) {
 		if tk := e.task(no); tk.Status != model.NotifySuccess {
 			t.Fatalf("恢复后应投递成功：%+v", tk)
 		}
+	}
+}
+
+// 熔断按商户隔离：别的商户把 notify_url 指到同一个主机并不断失败，不影响本商户的回调。
+func TestNotifyBreakerIsPerMerchant(t *testing.T) {
+	e := newTradeEnv(t)
+	other := testutil.NewMerchant(t, e.a.Pool)
+	e.ms.Respond(503, "busy")
+	for i := 0; i < 3; i++ {
+		e.paid(100, func(in *trade.CreateOrderInput) { in.MerchantID = other.ID })
+	}
+	clock := testutil.NewClock(time.Now().Add(time.Second).Truncate(time.Microsecond))
+	n := worker.NewNotifier(e.a)
+	n.Now, n.Workers, n.BreakerThreshold, n.BreakerCooldown = clock.Now, 2, 2, time.Hour
+	e.runOnce(n)
+	if c := e.ms.Count(); c != 2 {
+		t.Fatalf("对方商户应已熔断：请求 %d 次", c)
+	}
+	e.ms.Respond(200, "success")
+	o := e.paid(100)
+	clock.Advance(time.Second)
+	e.runOnce(n)
+	if tk := e.task(o.TradeNo); tk.Status != model.NotifySuccess {
+		t.Fatalf("本商户的回调不应受别人的熔断影响：%+v", tk)
+	}
+}
+
+// 熔断延后不计次数，但不能无限延后：超过最大时长就放弃；之后手动重发会绕过熔断真正请求一次。
+func TestNotifyDeferredTaskExpiresAndCanBeResent(t *testing.T) {
+	e := newTradeEnv(t)
+	e.ms.Respond(503, "busy")
+	clock := testutil.NewClock(time.Now().Add(time.Second).Truncate(time.Microsecond))
+	n := worker.NewNotifier(e.a)
+	n.Now, n.Workers, n.BreakerThreshold, n.BreakerCooldown = clock.Now, 2, 1, 72*time.Hour
+	e.paid(100)
+	e.runOnce(n) // 打开熔断
+	o := e.paid(100)
+	clock.Advance(time.Second)
+	e.runOnce(n)
+	if tk := e.task(o.TradeNo); tk.Status != model.NotifyPending || tk.Attempts != 0 {
+		t.Fatalf("未超龄的任务应延后：%+v", tk)
+	}
+	if _, err := e.a.Pool.Exec(e.ctx, `UPDATE notify_tasks SET created_at = $2, next_at = $3 WHERE trade_no = $1`,
+		o.TradeNo, clock.Now().Add(-25*time.Hour), clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.runOnce(n)
+	if tk := e.task(o.TradeNo); tk.Status != model.NotifyAbandoned || !strings.Contains(tk.LastError, "手动重发") {
+		t.Fatalf("超龄任务应放弃：%+v", tk)
+	}
+	e.ms.Respond(200, "success")
+	before := e.ms.Count()
+	if hit, err := store.NotifyTaskReset(e.ctx, e.a.Pool, o.TradeNo, clock.Now()); err != nil || !hit {
+		t.Fatal(hit, err)
+	}
+	e.runOnce(n)
+	if tk := e.task(o.TradeNo); tk.Status != model.NotifySuccess || e.ms.Count() != before+1 {
+		t.Fatalf("手动重发应绕过熔断并送达：%+v", tk)
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// 投递过程中的 panic 只算这个任务失败一次，不带走进程；商户可见的错误里没有调用栈。
+func TestNotifyPanicIsOneFailedAttempt(t *testing.T) {
+	e := newTradeEnv(t)
+	o := e.paid(100)
+	n := worker.NewNotifier(e.a)
+	n.HTTP = &http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) { panic("投递炸了") })}
+	e.runOnce(n)
+	if tk := e.task(o.TradeNo); tk.Status != model.NotifyPending || tk.Attempts != 1 || tk.LastError != "系统内部错误" {
+		t.Fatalf("panic 应记为一次失败：%+v", tk)
+	}
+}
+
+// 「回调超时」调到 10 秒以上要真的生效：App 的客户端自身的超时不能先到。
+func TestNotifyClientAllowsMaxConfiguredTimeout(t *testing.T) {
+	e := newTradeEnv(t)
+	const max = 30 * time.Second
+	for _, key := range []string{sysconf.KeyNotifyTimeoutSeconds, sysconf.KeyNotifyFirstTimeoutSeconds} {
+		if err := e.a.Conf.Set(e.ctx, key, "30"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e.a.NotifyHTTP.Timeout <= max {
+		t.Fatalf("客户端超时 %v 应大于可配置的最大值 %v", e.a.NotifyHTTP.Timeout, max)
+	}
+	if tr := e.a.NotifyHTTP.Transport.(*http.Transport); tr.ResponseHeaderTimeout <= max {
+		t.Fatalf("响应头超时 %v 应大于 %v", tr.ResponseHeaderTimeout, max)
 	}
 }

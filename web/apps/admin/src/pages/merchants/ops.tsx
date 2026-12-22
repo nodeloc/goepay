@@ -43,7 +43,7 @@ export const OT = {
   resetTotpContent: '清除后商户登录不再需要动态验证码，且全部会话会被下线。仅在商户丢失验证器时使用。',
   resetTotpDone: '已清除二次验证',
   impersonate: '登录商户后台',
-  impersonateDesc: '以该商户身份登录商户中心（新窗口打开）。操作会在管理员与商户两侧写入审计日志。',
+  impersonateDesc: '以该商户身份登录商户中心（新窗口打开）。操作会在管理员与商户两侧写入审计日志；会话 30 分钟无操作或满 1 小时自动退出。',
   myPassword: '你的登录密码',
   myPasswordHelp: '商户安全设置属于高危操作，需要再次输入你本人的后台登录密码',
   impersonateDone: '已登录商户后台',

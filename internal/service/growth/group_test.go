@@ -204,3 +204,100 @@ func TestGroupBuyIdempotent(t *testing.T) {
 	}
 	e.verify(m.ID)
 }
+
+// 修复前失败：续费把记录的单价改成新价，之前低价买的时长也按新价折抵——
+// 10 元买 12 个周期、涨到 100 元后续费 1 个周期，能折抵 1300 元（实付只有 220 元）。
+func TestGroupRenewKeepsPaidValue(t *testing.T) {
+	e := newEnv(t)
+	e.conf(map[string]string{sysconf.KeyGroupBuyOpen: "1", sysconf.KeyGroupSwitchCredit: "1"})
+	clock := testutil.NewClock(time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC))
+	g := e.withClock(clock)
+	silver := e.group("白银", 1000, 30)
+	gold := e.group("黄金", 200000, 30)
+	m := e.merchant()
+	e.give(m.ID, 1000000)
+	buy := func(gid int64, n int) *model.GroupOrder {
+		t.Helper()
+		o, _, err := g.BuyGroup(e.ctx, growth.GroupBuyInput{MerchantID: m.ID, GroupID: gid, Periods: n, RequestID: rid("g")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	credit := func() money.Amount {
+		t.Helper()
+		q, err := g.QuoteGroup(e.ctx, m.ID, gold.ID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.Credit
+	}
+	buy(silver.ID, 12)
+	if c := credit(); c != 12000 {
+		t.Fatalf("刚买时折抵应等于实付：%s", c)
+	}
+	if _, err := g.SetGroupPlan(e.ctx, growth.GroupPlanInput{GroupID: silver.ID, Buyable: true, Price: 10000, DurationDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	buy(silver.ID, 1)
+	if c := credit(); c != 22000 {
+		t.Fatalf("续费后折抵应为实付合计 220.00，实际 %s", c)
+	}
+	// 时间过半，价值减半
+	clock.Advance(195 * 24 * time.Hour)
+	if c := credit(); c != 11000 {
+		t.Fatalf("过半后折抵 %s", c)
+	}
+
+	// 后台延长：赠送的时长不值钱；缩短：按比例减少；改永久再改回：不增不减
+	at := func(days int) *time.Time { x := clock.Now().Add(time.Duration(days) * 24 * time.Hour); return &x }
+	for _, c := range []struct {
+		exp  *time.Time
+		want money.Amount
+	}{{at(390), 11000}, {at(195), 5500}, {nil, 0}, {at(195), 5500}} {
+		if _, err := g.SetGroupTerm(e.ctx, m.ID, c.exp, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := credit(); got != c.want {
+			t.Fatalf("到期改为 %v 后折抵 %s，期望 %s", c.exp, got, c.want)
+		}
+	}
+
+	before := e.get(m.ID).Balance
+	if o := buy(gold.ID, 1); o.Credit != 5500 || o.Amount != 194500 || e.get(m.ID).Balance != before-194500 {
+		t.Fatalf("更换：%+v", o)
+	}
+	e.verify(m.ID)
+}
+
+// 迁移之前的到期记录没有 paid_value：折抵仍按原单价计算，续费后转为记录价值。
+func TestGroupLegacyTermValue(t *testing.T) {
+	e := newEnv(t)
+	e.conf(map[string]string{sysconf.KeyGroupBuyOpen: "1", sysconf.KeyGroupSwitchCredit: "1"})
+	clock := testutil.NewClock(time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC))
+	g := e.withClock(clock)
+	silver := e.group("白银", 10000, 30)
+	gold := e.group("黄金", 200000, 30)
+	m := e.merchant()
+	e.give(m.ID, 1000000)
+	if _, err := store.MerchantSetGroup(e.ctx, e.a.Pool, m.ID, silver.ID); err != nil {
+		t.Fatal(err)
+	}
+	exp := clock.Now().Add(360 * 24 * time.Hour)
+	if err := store.GroupTermUpsert(e.ctx, e.a.Pool, &model.GroupTerm{MerchantID: m.ID, GroupID: silver.ID,
+		UnitPrice: 1000, UnitDays: 30, StartedAt: clock.Now(), ExpireAt: &exp}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []money.Amount{12000, 22000} {
+		q, err := g.QuoteGroup(e.ctx, m.ID, gold.ID, 1)
+		if err != nil || q.Credit != want {
+			t.Fatalf("折抵 %+v %v，期望 %s", q, err, want)
+		}
+		if want == 12000 {
+			if _, _, err := g.BuyGroup(e.ctx, growth.GroupBuyInput{MerchantID: m.ID, GroupID: silver.ID, Periods: 1, RequestID: rid("g")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	e.verify(m.ID)
+}

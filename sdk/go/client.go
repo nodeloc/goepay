@@ -369,8 +369,14 @@ func (c *Client) TransferBalance(ctx context.Context) (Result, error) {
 //
 // 传入收到的全部查询参数：goepay.ParamsFromValues(r.URL.Query())。按 sign_type 选择算法：RSA 用平台公钥，
 // MD5 用商户密钥；没有配置对应密钥、sign_type 不认识、签名不对都返回 false。
+// 通知里的 pid 必须是本商户：平台的 RSA 密钥是所有商户共用的，别的商户收到的真实通知签名同样有效，
+// 不核对 pid 就会把别人的付款当成自己订单的付款。
+//
 // 验签通过后仍需判断 trade_status == "TRADE_SUCCESS" 并核对订单金额。
 func (c *Client) VerifyNotify(p Params) bool {
+	if p["pid"] != c.pid {
+		return false
+	}
 	switch p["sign_type"] {
 	case "RSA":
 		return c.platform != nil && RSAVerify(p, c.platform)

@@ -233,6 +233,8 @@ class Client {
    */
   verifyNotify(params) {
     if (!params || typeof params !== 'object') return false;
+    // 平台的 RSA 密钥由所有商户共用：别的商户收到的真实通知签名同样有效，必须核对 pid
+    if (String(params.pid ?? '') !== this.pid) return false;
     if (params.sign_type === 'RSA') {
       return this.#platformPublicKey ? rsaVerify(params, this.#platformPublicKey) : false;
     }

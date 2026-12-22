@@ -115,15 +115,52 @@ func (h *handler) session(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, data)
 }
 
-// POST /profile/password
+// verifyMyTOTP 校验当前管理员的动态码：失败写审计并计入动态码锁定（与登录同一套）。
+func (h *handler) verifyMyTOTP(r *http.Request, admin *model.AdminUser, code string) error {
+	ctx := r.Context()
+	if code = strings.TrimSpace(code); code == "" {
+		return model.ErrReauthFailed.WithMsg("请输入动态验证码")
+	}
+	if d := h.a.Auth.TOTPLocked(ctx, auth.KindAdmin, admin.ID); d > 0 {
+		return auth.TOTPLockedErr(d)
+	}
+	if h.a.Auth.TOTPVerifySealed(ctx, auth.KindAdmin, admin.ID, admin.TOTPSecret, code) {
+		return nil
+	}
+	h.audit(r, actReauthFail, admin.Username, map[string]any{"path": r.URL.Path, "reason": "bad_totp"})
+	if d := h.a.Auth.TOTPLocked(ctx, auth.KindAdmin, admin.ID); d > 0 {
+		return auth.TOTPLockedErr(d)
+	}
+	return model.ErrReauthFailed.WithMsg("动态验证码不正确")
+}
+
+// POST /profile/password {old_password, new_password, totp_code?}
+// 原密码与其它敏感操作的二次验证共用锁定与审计（否则拿到会话的人可以在这里无限次猜密码）；开启了二次验证时还要动态码。
 func (h *handler) changePassword(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
+		TOTPCode    string `json:"totp_code"`
 	}
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
 		return
+	}
+	// 先检查新密码：格式不对时不消耗动态码（每个只能用一次）
+	if err := auth.ValidatePassword(in.NewPassword); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	admin, err := h.verifyMyPassword(r, in.OldPassword)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if admin.TOTPEnabled {
+		if err := h.verifyMyTOTP(r, admin, in.TOTPCode); err != nil {
+			httpx.FailData(w, r, err, map[string]any{"totp_required": true})
+			return
+		}
 	}
 	sess := me(r)
 	if err := h.a.Auth.AdminChangePassword(r.Context(), sess.SubjectID, in.OldPassword, in.NewPassword); err != nil {

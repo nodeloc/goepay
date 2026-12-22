@@ -303,6 +303,10 @@ export interface PsItem {
   reserved: string;
   returned: string;
   in_return: string;
+  /** 退款失败后仍欠接收方、挂在分账待付的金额 */
+  owed: string;
+  /** 已登记在系统外补付给接收方的金额 */
+  resettled: string;
   status: number;
   err_msg: string;
   account_type_text: string;

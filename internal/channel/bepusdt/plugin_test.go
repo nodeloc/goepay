@@ -277,8 +277,8 @@ func TestLoadConfig(t *testing.T) {
 	if c, _ := p.loadConfig(ch); c == nil || c.tradeType != "usdc.polygon" {
 		t.Errorf("通道参数应优先：%+v", c)
 	}
-	if c, _ := p.loadConfig(ok("fiat", "usd", "rate", "~1.02", "address", testWallet, "timeout", "1200")); c == nil ||
-		c.fiat != "USD" || c.rate != "~1.02" || c.address != testWallet || c.timeout != 1200 {
+	if c, _ := p.loadConfig(ok("fiat", "cny", "rate", "~1.02", "address", testWallet, "timeout", "1200")); c == nil ||
+		c.fiat != "CNY" || c.rate != "~1.02" || c.address != testWallet || c.timeout != 1200 {
 		t.Errorf("可选参数解析不正确：%+v", c)
 	}
 
@@ -298,6 +298,7 @@ func TestLoadConfig(t *testing.T) {
 		"交易类型格式":   ok("trade_type", "usdt"),
 		"交易类型含空格":  ok("trade_type", "usdt. trc20"),
 		"法币不支持":    ok("fiat", "KRW"),
+		"法币不是人民币":  ok("fiat", "USD"),
 		"汇率格式":     ok("rate", "7,4"),
 		"汇率含空格":    ok("rate", "~ 1.02"),
 		"钱包过短":     ok("address", "T123"),
@@ -391,7 +392,7 @@ func TestSubmit(t *testing.T) {
 func TestSubmitOptions(t *testing.T) {
 	g := newGateway(t)
 	p := newPlugin(g.srv.Client())
-	ch := testChannel(g.srv.URL, "rate", "~1.02", "address", testWallet, "timeout", "1200", "fiat", "USD")
+	ch := testChannel(g.srv.URL, "rate", "~1.02", "address", testWallet, "timeout", "1200", "fiat", "CNY")
 	ch.PayType = "usdt.bep20"
 	req := payReq(ch)
 	req.Method = channel.MethodJump
@@ -402,7 +403,7 @@ func TestSubmitOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := g.last().Body
-	if b["trade_type"] != "usdt.bep20" || b["fiat"] != "USD" || b["rate"] != "~1.02" || b["address"] != testWallet {
+	if b["trade_type"] != "usdt.bep20" || b["fiat"] != "CNY" || b["rate"] != "~1.02" || b["address"] != testWallet {
 		t.Errorf("可选参数未按配置发送：%v", b)
 	}
 	if b["timeout"] != float64(600) {

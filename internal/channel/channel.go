@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,6 +66,12 @@ type Input struct {
 	// 凭证类参数（Sub 为 true 而 SubIdent 为 false）只有商户直清通道的子通道才能覆盖。否则任何有权编辑子通道的人
 	// 都可以给平台代收通道挂一个用自己密钥的子通道，再用这把密钥伪造「支付成功」通知，凭空给商户记余额。
 	SubIdent bool `json:"sub_ident,omitempty"`
+
+	// SubPayee 可选（追加字段，只在 SubIdent 为 true 时有意义）：换掉这一项会改变钱进谁的账户（子商户号、商户授权令牌、
+	// 收款支付宝账号等）。平台代收通道收到的钱必须进平台账户——支付成功后要给商户记余额，如果款项同时直接进了商户
+	// 自己的账户，就等于付了两遍。因此带此标记的项只有商户直清通道的子通道才能覆盖；子商户 AppID 这类不影响收款方的
+	// 标识不要带此标记。
+	SubPayee bool `json:"sub_payee,omitempty"`
 }
 
 // SubInputs 返回插件声明为「可由子通道覆盖」的输入项（按声明顺序）；没有时返回 nil。
@@ -79,11 +86,11 @@ func (i Info) SubInputs() []Input {
 }
 
 // SubInputsFor 返回某种通道模式下子通道可以覆盖的输入项（按声明顺序）：商户直清通道（direct 为 true）是全部可覆盖项，
-// 平台代收通道只有标识类的（Input.SubIdent）。没有时返回 nil。
+// 平台代收通道只有不改变收款方的标识类参数（Input.SubIdent 且不是 Input.SubPayee）。没有时返回 nil。
 func (i Info) SubInputsFor(direct bool) []Input {
 	var out []Input
 	for _, in := range i.Inputs {
-		if in.Sub && (direct || in.SubIdent) {
+		if in.Sub && (direct || (in.SubIdent && !in.SubPayee)) {
 			out = append(out, in)
 		}
 	}
@@ -97,6 +104,104 @@ func (i Info) SubCredentialKeys(over map[string]string) []string {
 	for _, in := range i.Inputs {
 		if in.Sub && !in.SubIdent && over[in.Key] != "" {
 			out = append(out, in.Key)
+		}
+	}
+	return out
+}
+
+// SubPayeeKeys 返回一份子通道覆盖项里会改变收款方的键（按声明顺序）：值非空、带 Input.SubPayee 标记、且与平台通道
+// 自身的取值不同。平台代收通道下的子通道不允许有这样的键。
+func (i Info) SubPayeeKeys(base, over map[string]string) []string {
+	var out []string
+	for _, in := range i.Inputs {
+		if v := over[in.Key]; in.Sub && in.SubPayee && v != "" && v != base[in.Key] {
+			out = append(out, in.Key)
+		}
+	}
+	return out
+}
+
+// isChoice 判断输入项是否只是从固定选项里选一个（如加签方式）：它本身不是凭证内容。
+func (in Input) isChoice() bool { return in.Type == InputSelect || in.Type == InputRadio }
+
+// shownWith 按一份参数判断输入项的显示条件（ShowIf，形如 key=a|b）是否成立；被引用的项为空时取其默认值。
+func (i Info) shownWith(in Input, cfg map[string]string) bool {
+	k, want, ok := strings.Cut(in.ShowIf, "=")
+	if !ok {
+		return true
+	}
+	cur := i.valueOf(strings.TrimSpace(k), cfg)
+	for _, w := range strings.Split(want, "|") {
+		if strings.TrimSpace(w) == cur {
+			return true
+		}
+	}
+	return false
+}
+
+func (i Info) valueOf(key string, cfg map[string]string) string {
+	if v := strings.TrimSpace(cfg[key]); v != "" {
+		return v
+	}
+	for _, in := range i.Inputs {
+		if in.Key == key {
+			return in.Default
+		}
+	}
+	return ""
+}
+
+// SubOverridesCredentials 判断子通道的覆盖项是否换用了自己的收款凭证：填写了任何凭证类参数，
+// 或把加签方式一类的选项改成了与平台通道不同的值。
+func (i Info) SubOverridesCredentials(base, over map[string]string) bool {
+	for _, in := range i.Inputs {
+		if !in.Sub || in.SubIdent || over[in.Key] == "" {
+			continue
+		}
+		if !in.isChoice() || over[in.Key] != i.valueOf(in.Key, base) {
+			return true
+		}
+	}
+	return false
+}
+
+// SubMissingCredentials 返回子通道还缺少的凭证类输入项；为空表示凭证完整，或根本没有覆盖凭证。
+//
+// 收款凭证必须成套覆盖：只要换了其中一项，其余必填的凭证（在生效的加签方式下）都要一起填写，不能沿用平台通道的。
+// 否则商户可以只换掉验签用的公钥，自己签一份「支付成功」通知，再让平台用平台自己的私钥去退别人的交易。
+func (i Info) SubMissingCredentials(base, over map[string]string) []Input {
+	if !i.SubOverridesCredentials(base, over) {
+		return nil
+	}
+	merged := i.MergeSub(base, over)
+	var out []Input
+	for _, in := range i.Inputs {
+		if in.Sub && !in.SubIdent && in.Required && !in.isChoice() && over[in.Key] == "" && i.shownWith(in, merged) {
+			out = append(out, in)
+		}
+	}
+	return out
+}
+
+// MergeSub 把子通道的覆盖项叠加到平台通道的参数上，返回新的参数表。只认声明为可覆盖（Input.Sub）的键。
+//
+// 子通道换用了自己的凭证时，它没有填写的凭证类参数（选填的证书、微信支付公钥等）一律清空，不沿用平台通道的：
+// 两个主体的凭证混在一起，轻则调用失败，重则用一方的公钥验签、用另一方的私钥退款。
+func (i Info) MergeSub(base, over map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(over))
+	for k, v := range base {
+		out[k] = v
+	}
+	own := i.SubOverridesCredentials(base, over)
+	for _, in := range i.Inputs {
+		if !in.Sub {
+			continue
+		}
+		switch v := over[in.Key]; {
+		case v != "":
+			out[in.Key] = v
+		case own && !in.SubIdent && !in.isChoice():
+			delete(out, in.Key)
 		}
 	}
 	return out
@@ -121,6 +226,11 @@ type Info struct {
 	// WebhookByChannel 可选（追加字段）：上游只允许登记一个固定的 Webhook 地址（如 Stripe、PayPal），
 	// 网关为每条通道提供 /pay/notify/ch/{channel_id} 入口，插件须能从通知报文里取出下单时的商户订单号（NotifyResult.TradeNo）。
 	WebhookByChannel bool `json:"webhook_by_channel,omitempty"`
+
+	// GlobalTradeNo 可选（追加字段）：上游单号（PaidInfo.APITradeNo）在整个上游范围内唯一（支付宝、微信、Stripe、PayPal），
+	// 而不只是在一个上游账户内唯一。网关据此判断两笔订单记录的是不是同一笔上游交易：同一笔交易只能属于一笔订单，
+	// 重复时拒绝原路退款。没有声明的插件只在同一条通道、或必填的非密钥参数完全相同的通道之间比较。
+	GlobalTradeNo bool `json:"global_trade_no,omitempty"`
 }
 
 // Capabilities 由注册表根据插件实现的可选接口计算得出。
@@ -324,6 +434,10 @@ type NotifyRequest struct {
 	Form    url.Values // application/x-www-form-urlencoded 时已解析
 	Body    []byte
 	TradeNo string // 回调 URL 路径所指订单在上游的商户订单号（同 Order.TradeNo），可为空（如代付回调、按通道登记的 Webhook）
+
+	// APITradeNo 可选（追加字段）：同步跳转（Return）时，下单阶段保存下来的上游单号（PayResult.APITradeNo）；没有时为空。
+	// 回跳参数里带的上游单号不可信，插件在执行扣款等动作之前应先与它比对。
+	APITradeNo string
 }
 
 // Ack 是需要原样返回给上游的应答。
@@ -362,6 +476,15 @@ type Returner interface {
 // Querier 可选：主动向上游查单（补单）。
 type Querier interface {
 	Query(ctx context.Context, ch *Channel, o *Order) (*PaidInfo, error) // 未支付返回 (nil, nil)
+}
+
+// Quoter 可选：以外币收款的插件在下单之前给出报价。
+//
+// 网关在调用 Submit 之前取得报价并保存进订单（之后经 Order.FX 传回），这样无论 Submit 成功、失败还是超时，
+// 随后到来的支付结果都有报价可以核对；没有报价的外币实收不会入账。
+// o.FX 非空时必须原样沿用它，不能按当前汇率重算；Submit 使用的金额必须与这里给出的一致。
+type Quoter interface {
+	Quote(ch *Channel, o *Order) (*FX, error)
 }
 
 // Closer 可选：关闭上游未支付订单。
@@ -442,6 +565,10 @@ type TransferResult struct {
 	// 上游返回的确认凭据（微信为 package_info）。调用方需把它交给前端拉起收款确认页；
 	// 在收款人确认之前 Status 一直是处理中，超期未确认上游会关单（查询得到失败）。
 	Package string
+
+	// NotFound 可选（追加字段）：TransferQuery 时上游明确答复查不到这个单号（Status 仍为处理中：可能是请求没有到达，
+	// 也可能是上游还没落库或已超过可查期限）。与「上游确认仍在处理」区分开，供人工作废代付单时判断。
+	NotFound bool
 }
 
 // Transferer 可选：代付到支付宝/微信/银行卡。实现必须以 BizNo 幂等。

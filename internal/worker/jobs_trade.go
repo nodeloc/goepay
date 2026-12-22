@@ -27,6 +27,7 @@ import (
 	"github.com/nodeloc/goepay/internal/cache"
 	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/service/risk"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/service/trade"
@@ -56,8 +57,14 @@ func init() {
 			}})
 		s.Register(Job{Name: "refund_query", Title: "退款结果查询", Interval: 2 * time.Minute, Timeout: 10 * time.Minute,
 			Run: func(ctx context.Context) error {
-				_, err := a.Trade.SyncRefunds(ctx, time.Minute, 100)
-				return err
+				st, err := a.Trade.SyncRefunds(ctx, time.Minute, 100)
+				if err != nil {
+					return err
+				}
+				if st.Failed > 0 {
+					return fmt.Errorf("有 %d 笔退款查询失败，%d 笔本轮未查（共查询 %d 笔）", st.Failed, st.Skipped, st.Checked)
+				}
+				return nil
 			}})
 		s.Register(Job{Name: "cleanup", Title: "清理过期数据", Interval: 6 * time.Hour, Timeout: 30 * time.Minute,
 			Run: func(ctx context.Context) error {
@@ -186,14 +193,19 @@ const (
 	breakerMaxCooldown      = 10 * time.Minute
 	breakerProbeWait        = 10 * time.Second // 半开状态下已有探测请求在途时，其余任务延后多久
 	breakerFailWindow       = 10 * time.Minute // 两次失败间隔超过这个时间就重新计数
+
+	// notifyMaxAge：创建超过这个时间的任务再遇到熔断就放弃，不再延后。熔断延后不计尝试次数，没有这个上限的话，
+	// 目标主机永久失效时任务会一直排队。正常的重试日程不到 2 小时，留 24 小时足够覆盖商户的临时故障。
+	notifyMaxAge = 24 * time.Hour
 )
 
 // Notifier 投递商户回调：从 notify_tasks 认领到期任务，GET 商户的 notify_url，按结果写回任务。
 //
 // 隔离：
 //   - 认领按商户轮转，单个商户同时在途的投递数不超过 MerchantWorkers，一个商户积压或回调地址不可达不会占满全部并发；
-//   - 同一目标主机（host:port）连续失败（无响应、超时、5xx）达到阈值后熔断：熔断期间该主机的任务不发请求、
+//   - 同一商户的同一目标主机（host:port）连续失败（无响应、超时、5xx）达到阈值后熔断：熔断期间该主机的任务不发请求、
 //     不计尝试次数，直接延后到熔断结束；熔断结束后先放一个探测请求，成功即恢复，失败则熔断时长翻倍；
+//   - 熔断按「商户 + 主机」统计：notify_url 由商户随意填写，不能让一个商户的坏地址停掉别人的回调；
 //   - 首次投递用较短的超时（系统设置「回调首次投递超时」，默认 3 秒），重试用「回调超时」。
 //
 // 熔断状态与商户并发计数都在进程内，多个 worker 实例各自统计。
@@ -214,10 +226,16 @@ type Notifier struct {
 
 	mu       sync.Mutex
 	inflight map[int64]int // 商户 → 本实例在途的投递数
-	hosts    map[string]*hostState
+	hosts    map[breakerKey]*hostState
 }
 
-// hostState 是一个目标主机的熔断状态。
+// breakerKey 是熔断状态的键。
+type breakerKey struct {
+	merchantID int64
+	host       string // host:port
+}
+
+// hostState 是某商户的一个目标主机的熔断状态。
 type hostState struct {
 	fails     int           // 连续失败次数
 	openUntil time.Time     // 非零：熔断到这个时间
@@ -339,7 +357,10 @@ func (n *Notifier) launch(ctx context.Context, tasks []model.NotifyTask, sem cha
 			// 投递不随循环取消而半途而废：最长只有一个 HTTP 超时
 			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout(ctx, t.Attempts)+10*time.Second)
 			defer cancel()
-			n.Deliver(dctx, t)
+			if err := safego.Do(func() error { n.Deliver(dctx, t); return nil }); err != nil {
+				// 没能写回结果：租约到期后重新认领
+				n.Logger.ErrorContext(ctx, "worker: 投递商户回调时发生 panic，已恢复", "trade_no", t.TradeNo, "err", err)
+			}
 		}(tasks[i])
 	}
 }
@@ -440,19 +461,40 @@ func (n *Notifier) Run(ctx context.Context) error {
 //   - 响应体包含 success / SUCCESS / Success（与易支付一致）→ 成功；
 //   - 否则按 NotifyDelays 安排下一次重试；达到最大尝试次数 → 放弃；
 //   - 目标地址被防 SSRF 规则拒绝、地址不合法、订单不存在 → 重试也不会成功，直接放弃；
-//   - 目标主机熔断中 → 不发请求、不计次数，延后到熔断结束。
+//   - 目标主机熔断中 → 不发请求、不计次数，延后到熔断结束；任务创建已超过 notifyMaxAge 的直接放弃；
+//   - 手动重发的任务不受熔断限制，一定会真正请求一次。
 func (n *Notifier) Deliver(ctx context.Context, t model.NotifyTask) {
-	target, host, fatal, err := n.prepare(ctx, t)
-	code := 0
+	var (
+		target, host string
+		fatal        bool
+		code         int
+	)
+	err := n.guard(ctx, t, func() (e error) {
+		target, host, fatal, e = n.prepare(ctx, t)
+		return e
+	})
 	if err == nil {
-		if ok, until := n.allowHost(host); !ok {
+		key := breakerKey{t.MerchantID, host}
+		if ok, until := n.allowHost(key); !ok && !store.NotifyTaskResent(t) {
+			if now := n.Now(); now.Sub(t.CreatedAt) > notifyMaxAge {
+				if _, werr := store.NotifyTaskAbandon(ctx, n.Pool, t.ID, t.NextAt, now, 0, "目标主机长时间无法投递，已放弃（可手动重发）"); werr != nil {
+					n.Logger.Error("worker: 写回回调结果失败", "trade_no", t.TradeNo, "err", werr)
+				}
+				n.Logger.Warn("worker: 商户回调已放弃：目标主机长时间无法投递", "trade_no", t.TradeNo, "attempts", t.Attempts)
+				return
+			}
 			if _, werr := store.NotifyTaskDefer(ctx, n.Pool, t.ID, t.NextAt, until, "目标主机连续投递失败，已暂停投递，"+until.In(model.Location).Format("15:04:05")+" 后重试"); werr != nil {
 				n.Logger.Error("worker: 延后回调任务失败", "trade_no", t.TradeNo, "err", werr)
 			}
 			return
 		}
-		code, fatal, err = n.send(ctx, t, target)
-		n.recordHost(host, code, fatal, err)
+		panicked := true // 与主机可用性无关，但要结束可能占着的探测名额
+		err = n.guard(ctx, t, func() (e error) {
+			code, fatal, e = n.send(ctx, t, target)
+			panicked = false
+			return e
+		})
+		n.recordHost(key, code, fatal || panicked, err)
 	}
 	now := n.Now()
 	attempt := t.Attempts + 1
@@ -479,6 +521,16 @@ func (n *Notifier) Deliver(ctx context.Context, t model.NotifyTask) {
 		// 租约已过期并被重新认领、或后台手动重发改写了任务：以对方为准，不覆盖
 		n.Logger.Warn("worker: 回调任务租约已失效，本次结果未写回", "trade_no", t.TradeNo)
 	}
+}
+
+// guard 执行投递的一步，把 panic 转成这个任务的一次失败：调用栈只写日志，写进任务（商户可见）的是通用描述。
+func (n *Notifier) guard(ctx context.Context, t model.NotifyTask, fn func() error) error {
+	err := safego.Do(fn)
+	if safego.IsPanic(err) {
+		n.Logger.ErrorContext(ctx, "worker: 投递商户回调时发生 panic，已恢复", "trade_no", t.TradeNo, "err", err)
+		return errors.New("系统内部错误")
+	}
+	return err
 }
 
 // prepare 读取订单并生成带签名的回调地址。返回地址、目标主机（host:port，用于熔断）与失败原因。
@@ -574,12 +626,12 @@ func (n *Notifier) breakerCooldown() time.Duration {
 	return defaultBreakerCooldown
 }
 
-// allowHost 判断现在能否向 host 发请求。不能时返回建议的延后时间（熔断结束时间加少量随机抖动，避免到点后一拥而上）。
-func (n *Notifier) allowHost(host string) (bool, time.Time) {
+// allowHost 判断现在能否向该商户的这个主机发请求。不能时返回建议的延后时间（熔断结束时间加少量随机抖动，避免到点后一拥而上）。
+func (n *Notifier) allowHost(key breakerKey) (bool, time.Time) {
 	now := n.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	st := n.hosts[host]
+	st := n.hosts[key]
 	if st == nil || st.openUntil.IsZero() {
 		return true, time.Time{}
 	}
@@ -596,14 +648,14 @@ func (n *Notifier) allowHost(host string) (bool, time.Time) {
 }
 
 // recordHost 记录一次投递结果：拿到响应（非 5xx）即视为主机正常；无响应、超时与 5xx 计为失败。
-func (n *Notifier) recordHost(host string, code int, fatal bool, err error) {
+func (n *Notifier) recordHost(key breakerKey, code int, fatal bool, err error) {
 	now := n.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.hosts == nil {
-		n.hosts = map[string]*hostState{}
+		n.hosts = map[breakerKey]*hostState{}
 	}
-	st := n.hosts[host]
+	st := n.hosts[key]
 	if fatal { // 地址被拒绝等与主机可用性无关：不计入，但要结束可能的探测
 		if st != nil {
 			st.probing = false
@@ -613,7 +665,7 @@ func (n *Notifier) recordHost(host string, code int, fatal bool, err error) {
 	healthy := err == nil || (code > 0 && code < 500)
 	if healthy {
 		if st != nil {
-			delete(n.hosts, host)
+			delete(n.hosts, key)
 		}
 		return
 	}
@@ -622,7 +674,7 @@ func (n *Notifier) recordHost(host string, code int, fatal bool, err error) {
 			n.pruneHostsLocked(now)
 		}
 		st = &hostState{}
-		n.hosts[host] = st
+		n.hosts[key] = st
 	}
 	if st.openUntil.IsZero() && now.Sub(st.lastSeen) > breakerFailWindow {
 		st.fails = 0 // 「连续失败」只看最近一段时间，隔很久的零星失败不累计
@@ -637,7 +689,7 @@ func (n *Notifier) recordHost(host string, code int, fatal bool, err error) {
 	case st.openUntil.IsZero() && st.fails >= n.breakerThreshold():
 		st.cooldown = n.breakerCooldown()
 		st.openUntil = now.Add(st.cooldown)
-		n.Logger.Warn("worker: 商户回调目标主机连续失败，暂停投递", "host", host, "fails", st.fails, "cooldown", st.cooldown.String())
+		n.Logger.Warn("worker: 商户回调目标主机连续失败，暂停投递", "merchant_id", key.merchantID, "host", key.host, "fails", st.fails, "cooldown", st.cooldown.String())
 	}
 }
 

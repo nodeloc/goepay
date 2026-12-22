@@ -376,11 +376,16 @@ func (s *Service) RejectSettle(ctx context.Context, id int64, reason string) (*m
 	return out, nil
 }
 
+// errBatched：结算单已归入线下打款批次。批次文件可能已经导出并正在线下付款，再经通道打款会付两次。
+func errBatched(batchNo string) error {
+	return model.Rejected("该结算单已归入批次 %s 线下打款，不能再在线打款；如线下没有付款，请驳回后重新生成结算单", batchNo)
+}
+
 // PaySettle 一键打款：经代付通道把结算单的实际到账金额打给收款账号（Source=结算打款，平台出资，不再扣商户余额）。
 //
 // 事务内把结算单置为「处理中」并关联代付单，然后调用上游；代付成功自动把结算单置为已完成，
 // 明确失败退回「待结算」（可更换通道重试或驳回），结果未知保持处理中，由 transfer_query 任务收敛。
-// channelID 为 0 时按系统设置 / 自动选择通道。
+// channelID 为 0 时按系统设置 / 自动选择通道。已归入批次的结算单不能在线打款（见 errBatched）。
 func (s *Service) PaySettle(ctx context.Context, id, channelID int64) (*model.Settlement, *model.Transfer, error) {
 	st, err := store.SettlementGet(ctx, s.d.Pool, id)
 	if err != nil {
@@ -388,6 +393,9 @@ func (s *Service) PaySettle(ctx context.Context, id, channelID int64) (*model.Se
 	}
 	if st.Status != model.SettlePending {
 		return nil, nil, model.Conflict("结算单当前状态为「%s」，不能打款", model.SettleStatusName(st.Status))
+	}
+	if st.BatchNo != "" {
+		return nil, nil, errBatched(st.BatchNo)
 	}
 	payType := TransferTypeOfSettle(st.SettleType)
 	if payType == "" {
@@ -404,6 +412,9 @@ func (s *Service) PaySettle(ctx context.Context, id, channelID int64) (*model.Se
 		}
 		if cur.Status != model.SettlePending || cur.RealAmount != t.Amount {
 			return model.Conflict("结算单状态已变化，请刷新后重试")
+		}
+		if cur.BatchNo != "" { // 预检之后刚被归入批次
+			return errBatched(cur.BatchNo)
 		}
 		if _, err := store.SettlementMark(ctx, tx, id, []int16{model.SettlePending}, model.SettleProcessing, "打款处理中", nil); err != nil {
 			return err

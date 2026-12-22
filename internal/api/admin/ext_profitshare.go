@@ -30,6 +30,7 @@ const (
 	actPSReturn         = "profitshare.return"
 	actPSFinish         = "profitshare.finish"
 	actPSReturnSync     = "profitshare.return.sync"
+	actPSResolveOwed    = "profitshare.resolve_owed"
 )
 
 // mountProfitShare 注册分账相关路由（r 已在 /admin/api 之下）。
@@ -66,6 +67,8 @@ func (h *handler) mountProfitShare(r chi.Router) {
 		r.Post("/profit-share/orders/{share_no}/finish", h.psOp(actPSFinish, func(ctx context.Context, no, _ string) (*model.PSOrder, error) {
 			return h.a.ProfitShare.Finish(ctx, no, true)
 		}))
+		// 登记后这笔钱不会再退给商户：二次验证
+		r.With(h.reauth).Post("/profit-share/orders/{share_no}/resolve-owed", h.psResolveOwed)
 		r.Post("/profit-share/returns/{return_no}/sync", h.psReturnSync)
 	})
 }
@@ -443,6 +446,22 @@ func (h *handler) psOp(action string, fn func(ctx context.Context, shareNo, oper
 		}
 		h.writePSOrder(w, r, no)
 	}
+}
+
+// POST /profit-share/orders/{share_no}/resolve-owed：登记「欠接收方的钱已在系统外补付」。
+func (h *handler) psResolveOwed(w http.ResponseWriter, r *http.Request) {
+	no, err := pathNo(r, "share_no")
+	if err != nil {
+		httpx.Fail(w, r, notFound(err, "分账单不存在"))
+		return
+	}
+	amount, err := h.a.ProfitShare.ResolveOwed(r.Context(), no, me(r).Name)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	h.audit(r, actPSResolveOwed, no, map[string]any{"amount": amount.String()})
+	h.writePSOrder(w, r, no)
 }
 
 // POST /profit-share/returns/{return_no}/sync：同步一笔处理中的分账回退。

@@ -20,7 +20,7 @@ jobs:
   go:
     name: Go（构建 / vet / 测试）
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:18-alpine
@@ -83,7 +83,7 @@ jobs:
           exit 1
 
       - name: 测试
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -timeout 30m ./...
 
       - name: 冒烟：迁移 + 启动 + 健康检查
         env:

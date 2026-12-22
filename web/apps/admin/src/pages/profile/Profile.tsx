@@ -1,5 +1,6 @@
 import {
   Alert,
+  ApiError,
   Button,
   Card,
   Copyable,
@@ -131,7 +132,7 @@ export default function Profile() {
           <TotpCard enabled={user?.totp_enabled === true} />
         </div>
         <div className="ad-col-half">
-          <PasswordCard />
+          <PasswordCard totp={user?.totp_enabled === true} />
         </div>
       </div>
       <SessionsCard />
@@ -140,12 +141,15 @@ export default function Profile() {
   );
 }
 
-function PasswordCard() {
+function PasswordCard({ totp }: { totp: boolean }) {
   const api = useApi();
   const { logout } = useSession();
   const navigate = useNavigate();
-  const [v, setV] = useState({ old: '', next: '', again: '' });
-  const [errs, setErrs] = useState<{ old?: string; next?: string; again?: string }>({});
+  const [v, setV] = useState({ old: '', next: '', again: '', code: '' });
+  const [errs, setErrs] = useState<{ old?: string; next?: string; again?: string; code?: string }>({});
+  // 会话信息可能过时（刚在别处开启二次验证）：以后端的 totp_required 为准
+  const [askTotp, setAskTotp] = useState(false);
+  const needTotp = totp || askTotp;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -157,17 +161,19 @@ function PasswordCard() {
     if (v.next.length < 8 || v.next.length > 128) x.next = T.pwdBad;
     else if (v.next === v.old) x.next = T.pwdSame;
     if (!x.next && v.again !== v.next) x.again = T.pwdMismatch;
+    if (needTotp && !/^\d{6}$/.test(v.code)) x.code = T.codeBad;
     setErrs(x);
-    if (x.old || x.next || x.again) return;
+    if (x.old || x.next || x.again || x.code) return;
     setBusy(true);
     setError(null);
     try {
-      await api.post('/profile/password', { old_password: v.old, new_password: v.next });
+      await api.post('/profile/password', { old_password: v.old, new_password: v.next, ...(needTotp ? { totp_code: v.code } : {}) });
       toast.success(T.pwdDone);
       // 后端已吊销全部会话：清理本地状态后回到登录页
       await logout().catch(() => undefined);
       navigate('/login', { replace: true });
     } catch (err) {
+      if (err instanceof ApiError && err.data && typeof err.data === 'object' && (err.data as { totp_required?: unknown }).totp_required === true) setAskTotp(true);
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -187,6 +193,11 @@ function PasswordCard() {
         <FormField label={T.confirmPwd} required error={errs.again}>
           <PasswordInput name="confirm_password" autoComplete="new-password" maxLength={128} value={v.again} onValueChange={(s) => setV((o) => ({ ...o, again: s }))} />
         </FormField>
+        {needTotp && (
+          <FormField label={T.code} required error={errs.code}>
+            <Input name="totp_code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={v.code} onValueChange={(s) => setV((o) => ({ ...o, code: s.replace(/\D/g, '') }))} />
+          </FormField>
+        )}
         {error && <Alert tone="danger">{error}</Alert>}
         <div>
           <Button type="submit" variant="primary" loading={busy}>

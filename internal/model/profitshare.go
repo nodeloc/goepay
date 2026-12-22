@@ -194,6 +194,11 @@ type PSOrderItem struct {
 	InReturn    money.Amount `db:"in_return" json:"in_return"`
 	Status      int16        `db:"status" json:"status"`
 	ErrMsg      string       `db:"err_msg" json:"err_msg"`
+	// 以下由迁移 0019 追加：退款失败后仍欠接收方的金额（见 profitshare.balanceOwedTx）。
+	Short        money.Amount `db:"short" json:"short"`                 // 退款调低后没法恢复的金额：接收方应得 = Amount + Short
+	Owed         money.Amount `db:"owed" json:"owed"`                   // 挂在分账待付、仍欠接收方的金额
+	OwedMerchant money.Amount `db:"owed_merchant" json:"owed_merchant"` // Owed 中从商户余额扣出的部分
+	Resettled    money.Amount `db:"resettled" json:"resettled"`         // 管理员已在系统外补付给接收方的金额
 }
 
 // PSReturn 对应 ps_returns（分账回退）。

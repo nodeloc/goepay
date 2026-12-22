@@ -13,6 +13,7 @@ import (
 	apmock "github.com/nodeloc/goepay/internal/applyment/mock"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/money"
+	"github.com/nodeloc/goepay/internal/service/account"
 	"github.com/nodeloc/goepay/internal/service/applyment"
 	"github.com/nodeloc/goepay/internal/testutil"
 )
@@ -31,7 +32,7 @@ func registerApplyMock() {
 func (e *env) newApplyChannel() *model.ApplyChannel {
 	e.t.Helper()
 	registerApplyMock()
-	chID := testutil.NewChannel(e.t, e.a.Pool).ID
+	chID := testutil.NewChannel(e.t, e.a.Pool, func(c *model.Channel) { c.Mode = model.ChannelModeDirect }).ID
 	name, price, on := "测试进件", money.Amount(1000), int16(model.ApplyChannelOn)
 	ac, _, err := e.a.Applyment.CreateChannel(e.ctx, applyment.ChannelInput{Plugin: "mock", ChannelID: &chID, Name: &name, Price: &price, Status: &on})
 	if err != nil {
@@ -105,8 +106,17 @@ func TestMerchantApplyments(t *testing.T) {
 	// 其它商户不能引用这份材料
 	oc.post("/applyments", map[string]any{"apply_channel_id": ac.ID, "mch_type": apmock.TypePersonal, "info": info}).fail(http.StatusBadRequest, 0)
 
+	// 回归（控制台审查 3）：提交进件决定货款进谁的账户，没有登录密码时什么都不保存
+	submit := map[string]any{"apply_channel_id": ac.ID, "mch_type": apmock.TypePersonal, "info": info, "submit": true}
+	c.post("/applyments", submit).fail(http.StatusBadRequest, 0)
+	submit["password"] = "wrong-password-1"
+	c.post("/applyments", submit).fail(http.StatusUnprocessableEntity, account.CodeBadPassword)
+	if n := c.get("/applyments").ok().num("total"); n != 0 {
+		t.Fatalf("密码不对时不应保存申请：%v", n)
+	}
+
 	// 保存并提交：余额不足 → 保存成功但提交失败，失败信封带申请 ID
-	r := c.post("/applyments", map[string]any{"apply_channel_id": ac.ID, "mch_type": apmock.TypePersonal, "info": info, "submit": true})
+	r := c.post("/applyments", map[string]any{"apply_channel_id": ac.ID, "mch_type": apmock.TypePersonal, "info": info, "submit": true, "password": testPassword})
 	r.fail(http.StatusUnprocessableEntity, model.ErrInsufficientBalance.Code)
 	var data struct {
 		ID int64 `json:"id"`
@@ -127,7 +137,9 @@ func TestMerchantApplyments(t *testing.T) {
 	}
 
 	e.give(m.ID, 1000)
-	s := c.post("/applyments/"+id+"/submit", nil).ok().noSecrets("110101199001011234", "6225880000000000")
+	c.post("/applyments/"+id+"/submit", nil).fail(http.StatusBadRequest, 0)
+	c.put("/applyments/"+id, map[string]any{"info": info, "submit": true}).fail(http.StatusBadRequest, 0)
+	s := c.post("/applyments/"+id+"/submit", map[string]any{"password": testPassword}).ok().noSecrets("110101199001011234", "6225880000000000")
 	if s.num("applyment.status") != model.ApplyAuditing || !s.boolean("applyment.paid") || s.str("applyment.status_text") != "审核中" {
 		t.Fatalf("提交结果不符：%s", s.Raw)
 	}
@@ -138,11 +150,13 @@ func TestMerchantApplyments(t *testing.T) {
 	if q.num("applyment.status") != model.ApplyToSign || q.str("applyment.sign_url") == "" {
 		t.Fatalf("查询结果不符：%s", q.Raw)
 	}
-	op := c.post("/applyments/"+id+"/op", map[string]any{"op": "sign"}).ok()
+	c.post("/applyments/"+id+"/op", map[string]any{"op": "sign"}).fail(http.StatusBadRequest, 0)
+	c.post("/applyments/"+id+"/pay-status", map[string]any{"enabled": true}).fail(http.StatusBadRequest, 0)
+	op := c.post("/applyments/"+id+"/op", map[string]any{"op": "sign", "password": testPassword}).ok()
 	if op.num("applyment.status") != model.ApplyFinished || op.at("applyment.sub_channel_id") == nil || !op.boolean("applyment.pay_enabled") {
 		t.Fatalf("签约结果不符：%s", op.Raw)
 	}
-	if ps := c.post("/applyments/"+id+"/pay-status", map[string]any{"enabled": false}).ok(); ps.boolean("applyment.pay_enabled") {
+	if ps := c.post("/applyments/"+id+"/pay-status", map[string]any{"enabled": false, "password": testPassword}).ok(); ps.boolean("applyment.pay_enabled") {
 		t.Fatalf("关闭支付不符：%s", ps.Raw)
 	}
 	list := c.get("/applyments").ok().noSecrets("110101199001011234")
