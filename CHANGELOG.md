@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
+安全与健壮性修复版本，建议所有部署尽快升级。升级前请备份数据库并阅读下面的「升级注意」；商户需要同时升级 SDK，或自行在通知验签时核对 `pid`。
+
 ### 安全专项审查修复（第二轮）
 
 **商户需要配合**
@@ -239,7 +243,8 @@
 - 商户 SDK：Go、PHP、Python、Node.js；商户接口 OpenAPI 3.1 描述。
 - CI：Go 构建 / vet / 测试、前端类型检查 / lint / 构建、四种 SDK 测试、Docker 镜像构建与冒烟测试。
 
-[Unreleased]: https://github.com/nodeloc/goepay/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/nodeloc/goepay/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/nodeloc/goepay/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nodeloc/goepay/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nodeloc/goepay/compare/v0.1.0-rc.1...v0.1.0
 [0.1.0-rc.1]: https://github.com/nodeloc/goepay/releases/tag/v0.1.0-rc.1
