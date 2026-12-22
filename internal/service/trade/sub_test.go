@@ -54,7 +54,7 @@ func TestSubChannelAbsentKeepsBehavior(t *testing.T) {
 		t.Fatalf("应使用平台通道参数：sub=%d secret=%q", ch.SubID, ch.Config["secret"])
 	}
 	// 别的商户的子通道不影响本商户
-	e.sub(e.ch.ID, newMerchant(e), map[string]string{"sub_mchid": "1900000001"})
+	e.sub(e.ch.ID, newMerchant(e), map[string]string{"refund_result": "success"})
 	if o := e.order(1000); o.SubChannelID != 0 {
 		t.Fatalf("其它商户的子通道不应被选中：%d", o.SubChannelID)
 	}
@@ -209,11 +209,11 @@ func TestSubChannelDisabledOrDeletedAfterOrder(t *testing.T) {
 func TestSubChannelSelection(t *testing.T) {
 	e := newEnv(t)
 	e.noRateLimit()
-	small := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000001"}, func(s *model.SubChannel) { s.PayMax = amt(1000) })
-	big := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000002"}, func(s *model.SubChannel) { s.PayMin = amt(1001) })
-	e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000003"}, func(s *model.SubChannel) { s.Weight = 0 })
-	e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000004"}, func(s *model.SubChannel) { s.Status = model.SubChannelOff })
-	e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000005"}, func(s *model.SubChannel) { s.Status = model.SubChannelPending })
+	small := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.PayMax = amt(1000) })
+	big := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.PayMin = amt(1001) })
+	e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.Weight = 0 })
+	e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.Status = model.SubChannelOff })
+	e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.Status = model.SubChannelPending })
 	for i := 0; i < 20; i++ {
 		if o := e.order(500); o.SubChannelID != small.ID {
 			t.Fatalf("5.00 元应走金额区间内的子通道 %d，得到 %d", small.ID, o.SubChannelID)
@@ -227,8 +227,8 @@ func TestSubChannelSelection(t *testing.T) {
 func TestSubChannelWeightedRandom(t *testing.T) {
 	e := newEnv(t)
 	e.noRateLimit()
-	a := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000001"}, func(s *model.SubChannel) { s.Weight = 1 })
-	b := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000002"}, func(s *model.SubChannel) { s.Weight = 3 })
+	a := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.Weight = 1 })
+	b := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.Weight = 3 })
 	seen := map[int64]int{}
 	for i := 0; i < 120; i++ {
 		seen[e.order(100).SubChannelID]++
@@ -274,7 +274,7 @@ func TestSubChannelRequired(t *testing.T) {
 			t.Fatalf("应排除必须使用子通道的通道：%d", o.ChannelID)
 		}
 	}
-	sc := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000001"})
+	sc := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"})
 	got := map[int64]bool{}
 	for i := 0; i < 30; i++ {
 		o := e.order(1000)
@@ -300,7 +300,7 @@ func TestSubChannelRequired(t *testing.T) {
 
 func TestSubChannelNotUsedForRecharge(t *testing.T) {
 	e := newEnv(t)
-	e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000001"})
+	e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"})
 	o := e.order(1000, func(in *trade.CreateOrderInput) {
 		in.BizType, in.OutTradeNo, in.NotifyURL = model.BizRecharge, "", ""
 	})
@@ -311,8 +311,8 @@ func TestSubChannelNotUsedForRecharge(t *testing.T) {
 
 func TestSubChannelSpecifiedByMerchant(t *testing.T) {
 	e := newEnv(t)
-	auto := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000001"})
-	manual := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000002"}, func(s *model.SubChannel) { s.Weight = 0 })
+	auto := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"})
+	manual := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.Weight = 0 })
 	for i := 0; i < 5; i++ {
 		if o := e.order(1000); o.SubChannelID != auto.ID {
 			t.Fatal("权重 0 的子通道不参与自动选择")
@@ -324,13 +324,13 @@ func TestSubChannelSpecifiedByMerchant(t *testing.T) {
 	}
 
 	// 别的商户的子通道
-	otherSub := e.sub(e.ch.ID, newMerchant(e), map[string]string{"sub_mchid": "1900000003"})
+	otherSub := e.sub(e.ch.ID, newMerchant(e), map[string]string{"refund_result": "success"})
 	_, err := e.a.Trade.CreateOrder(e.ctx, e.input(1000, func(in *trade.CreateOrderInput) { in.SubChannelID = otherSub.ID }))
 	wantBiz(t, err, model.CodeNoChannel)
 
 	// 与支付方式不匹配（子通道挂在微信通道下，订单是支付宝）
 	wx := e.channel(func(c *model.Channel) { c.PayTypeID = testutil.PayTypeWxpay })
-	wxSub := e.sub(wx.ID, e.m.ID, map[string]string{"sub_mchid": "1900000004"})
+	wxSub := e.sub(wx.ID, e.m.ID, map[string]string{"refund_result": "success"})
 	_, err = e.a.Trade.CreateOrder(e.ctx, e.input(1000, func(in *trade.CreateOrderInput) { in.SubChannelID = wxSub.ID }))
 	wantBiz(t, err, model.CodeNoChannel)
 
@@ -343,7 +343,7 @@ func TestSubChannelSpecifiedByMerchant(t *testing.T) {
 	wantBiz(t, err, model.CodeNoChannel)
 
 	// 收银台下单（不带支付方式）时记下指定的子通道，买家选择支付方式时按它选路
-	wxSub2 := e.sub(wx.ID, e.m.ID, map[string]string{"sub_mchid": "1900000005"}, func(s *model.SubChannel) { s.Weight = 0 })
+	wxSub2 := e.sub(wx.ID, e.m.ID, map[string]string{"refund_result": "success"}, func(s *model.SubChannel) { s.Weight = 0 })
 	c := e.order(1000, func(in *trade.CreateOrderInput) { in.PayType = ""; in.SubChannelID = wxSub2.ID })
 	if c.ChannelID != 0 {
 		t.Fatal("收银台订单尚未选路")
@@ -362,7 +362,7 @@ func TestSubChannelCacheInvalidation(t *testing.T) {
 	if o := e.order(1000); o.SubChannelID != 0 {
 		t.Fatal("尚无子通道")
 	}
-	sealed, _ := e.a.Secret.SealJSON(map[string]string{"sub_mchid": "1900000001"})
+	sealed, _ := e.a.Secret.SealJSON(map[string]string{"refund_result": "success"})
 	sc := &model.SubChannel{ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: "缓存测试", Status: model.SubChannelOn, Weight: 1, Config: sealed}
 	if err := store.SubChannelInsert(e.ctx, e.a.Pool, sc); err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func TestSubChannelCacheInvalidation(t *testing.T) {
 func TestSubChannelCredentialOverrideIgnoredOnPlatformChannel(t *testing.T) {
 	e := newEnv(t) // 平台代收
 	const attacker = "attacker-controlled-notify-secret-0123456789"
-	bad := e.sub(e.ch.ID, e.m.ID, map[string]string{"secret": attacker, "sub_mchid": "1900000009"})
+	bad := e.sub(e.ch.ID, e.m.ID, map[string]string{"secret": attacker, "refund_result": "success"})
 
 	o := e.order(1000)
 	if o.SubChannelID != 0 {
@@ -428,13 +428,13 @@ func TestSubChannelCredentialOverrideIgnoredOnPlatformChannel(t *testing.T) {
 func TestSubChannelCredentialOverrideBlocksExistingPlatformOrders(t *testing.T) {
 	e := newEnv(t)
 	const attacker = "attacker-controlled-notify-secret-0123456789"
-	sc := e.sub(e.ch.ID, e.m.ID, map[string]string{"sub_mchid": "1900000009"})
+	sc := e.sub(e.ch.ID, e.m.ID, map[string]string{"refund_result": "fail"})
 	o := e.order(1000)
 	if o.SubChannelID != sc.ID {
 		t.Fatal("只覆盖标识的子通道应被选中")
 	}
 	// 子通道被改成带凭证的（直接改库，模拟规则收紧之前保存的数据）
-	sealed, err := e.a.Secret.SealJSON(map[string]string{"sub_mchid": "1900000009", "secret": attacker})
+	sealed, err := e.a.Secret.SealJSON(map[string]string{"refund_result": "fail", "secret": attacker})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,12 +466,12 @@ func TestSubChannelCredentialOverrideBlocksExistingPlatformOrders(t *testing.T) 
 	}
 
 	// 清掉凭证之后恢复可用
-	sealed, _ = e.a.Secret.SealJSON(map[string]string{"sub_mchid": "1900000009"})
+	sealed, _ = e.a.Secret.SealJSON(map[string]string{"refund_result": "fail"})
 	if _, err := store.SubChannelUpdate(e.ctx, e.a.Pool, sc.ID, store.Fields{"config": sealed}); err != nil {
 		t.Fatal(err)
 	}
 	e.a.Trade.InvalidateSubChannels(e.ctx)
-	if _, _, ch, err := e.a.Trade.ChannelForOrder(e.ctx, o); err != nil || ch.Config["sub_mchid"] != "1900000009" || ch.Config["secret"] != mockSecret {
+	if _, _, ch, err := e.a.Trade.ChannelForOrder(e.ctx, o); err != nil || ch.Config["refund_result"] != "fail" || ch.Config["secret"] != mockSecret {
 		t.Fatalf("清掉凭证后应恢复：%v", err)
 	}
 }

@@ -448,6 +448,9 @@ func (s *Service) Submit(ctx context.Context, id, merchantID int64) (*model.Appl
 	if err != nil {
 		return a, err
 	}
+	if err := s.requireDirect(ctx, l.ac.ChannelID); err != nil {
+		return a, err
+	}
 	form, err := l.plugin.Form(ctx, l.env, a.MchType)
 	if err != nil {
 		return a, upstreamErr(err)
@@ -576,6 +579,12 @@ func queryable(a *model.ApplyMerchant) bool {
 // apply 在事务内把上游结果写回申请；fromSubmit 表示来自本次提交（只在仍处于提交中时生效）。
 // 状态变为已完成时随后确保子通道已创建。
 func (s *Service) apply(ctx context.Context, id int64, res *ap.Result, fromSubmit bool) (*model.ApplyMerchant, error) {
+	return s.applyGuarded(ctx, id, res, fromSubmit, nil)
+}
+
+// applyGuarded 与 apply 相同，锁住申请之后先执行 guard（可为 nil）：返回错误时什么都不写入。
+func (s *Service) applyGuarded(ctx context.Context, id int64, res *ap.Result, fromSubmit bool,
+	guard func(tx pgx.Tx, cur *model.ApplyMerchant) error) (*model.ApplyMerchant, error) {
 	var finished, subCfgChanged bool
 	var prev int16
 	err := db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
@@ -584,6 +593,11 @@ func (s *Service) apply(ctx context.Context, id int64, res *ap.Result, fromSubmi
 			return err
 		}
 		prev = cur.Status
+		if guard != nil {
+			if err := guard(tx, cur); err != nil {
+				return err
+			}
+		}
 		if fromSubmit && !cur.Submitting {
 			return nil
 		}
@@ -683,7 +697,7 @@ func (s *Service) apply(ctx context.Context, id int64, res *ap.Result, fromSubmi
 			}
 		}
 		if finished && prev != model.ApplyFinished {
-			if _, err := s.d.SubChannel.SetStatus(ctx, *row.SubChannelID, true, 0); err != nil {
+			if err := s.enableSub(ctx, *row.SubChannelID); err != nil {
 				s.d.Logger.WarnContext(ctx, "applyment: 启用子通道失败", "apply_id", row.ID, "err", err.Error())
 			}
 		}
@@ -726,15 +740,22 @@ func (s *Service) query(ctx context.Context, a *model.ApplyMerchant) (*model.App
 	return s.apply(ctx, a.ID, res, false)
 }
 
-// Operate 执行插件的操作按钮（type=action）。
-func (s *Service) Operate(ctx context.Context, id, merchantID int64, op string) (*model.ApplyMerchant, string, error) {
+// OperateResult 是操作按钮的执行结果。
+type OperateResult struct {
+	Row *model.ApplyMerchant
+	Msg string
+	URL string // 本次操作新生成的签约 / 授权链接，只交给操作者
+}
+
+// Operate 执行插件的操作按钮（type=action）。调用方必须已经验证过操作者的密码：操作可能签发授权链接或完成签约。
+func (s *Service) Operate(ctx context.Context, id, merchantID int64, op string) (*OperateResult, error) {
 	a, err := s.Get(ctx, id, merchantID)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	l, err := s.load(ctx, a)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	app := s.application(a, l.info)
 	allowed := false
@@ -745,17 +766,23 @@ func (s *Service) Operate(ctx context.Context, id, merchantID int64, op string) 
 	}
 	o, ok := l.plugin.(ap.Operator)
 	if !allowed || !ok {
-		return nil, "", model.BadRequest("不支持的操作")
+		return nil, model.BadRequest("不支持的操作")
 	}
 	res, msg, err := o.Operate(ctx, &ap.QueryRequest{Env: l.env, App: app}, op)
 	if err != nil {
-		return nil, "", upstreamErr(err)
+		return nil, upstreamErr(err)
 	}
 	if res == nil {
-		return a, msg, nil
+		return &OperateResult{Row: a, Msg: msg}, nil
 	}
-	row, err := s.apply(ctx, id, res, false)
-	return row, msg, err
+	out := &OperateResult{Row: a, Msg: msg, URL: res.SignURL}
+	if a.Status == model.ApplyFinished && res.SignURL != "" {
+		return out, nil // 重新授权的链接不写入申请：否则之后每个能看到详情的人都能拿到
+	}
+	if out.Row, err = s.apply(ctx, id, res, false); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ---------------------------------------------------------------- 子通道
@@ -784,7 +811,12 @@ func (s *Service) ensureSubChannel(ctx context.Context, a *model.ApplyMerchant) 
 	}
 	cfg := strMap(info[keySubConfig])
 	note := ""
-	if len(cfg) == 0 {
+	if err := s.requireDirect(ctx, ac.ChannelID); err != nil {
+		note = "自动创建子通道失败，请稍后重新查询"
+		if be, ok := model.AsBizError(err); ok {
+			note = "没有创建子通道：" + be.Msg
+		}
+	} else if len(cfg) == 0 {
 		note = "上游没有返回子商户参数，请手动添加子通道"
 	} else {
 		name, remark := subName(a), "进件 "+a.ApplyNo+" 自动创建"
@@ -816,6 +848,19 @@ func (s *Service) ensureSubChannel(ctx context.Context, a *model.ApplyMerchant) 
 		_, _ = store.ApplyMerchantUpdate(ctx, s.d.Pool, a.ID, store.Fields{"ext": string(raw)})
 	}
 	return s.Get(ctx, a.ID, 0)
+}
+
+// enableSub 重新启用进件子通道；所属通道必须仍是商户直清。
+func (s *Service) enableSub(ctx context.Context, subID int64) error {
+	sc, err := store.SubChannelGet(ctx, s.d.Pool, subID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireDirect(ctx, sc.ChannelID); err != nil {
+		return err
+	}
+	_, err = s.d.SubChannel.SetStatus(ctx, subID, true, 0)
+	return err
 }
 
 // disableSub 停用申请关联的子通道（取消 / 冻结时）。
@@ -859,6 +904,11 @@ func (s *Service) SetPayStatus(ctx context.Context, id, merchantID int64, enable
 	}
 	if merchantID != 0 && enabled && sc.AdminLocked {
 		return nil, model.Rejected("支付已被平台关闭，请联系平台")
+	}
+	if enabled {
+		if err := s.requireDirect(ctx, sc.ChannelID); err != nil {
+			return nil, err
+		}
 	}
 	if l, err := s.load(ctx, a); err == nil {
 		if ps, ok := l.plugin.(ap.PayStatusSetter); ok {
@@ -994,7 +1044,9 @@ func (s *Service) SetStatus(ctx context.Context, id int64, status int16, reason 
 		if row.SubChannelID == nil {
 			row, err = s.ensureSubChannel(ctx, row)
 		} else if a.Status == model.ApplyFrozen || a.Status == model.ApplyCanceled {
-			_, _ = s.d.SubChannel.SetStatus(ctx, *row.SubChannelID, true, 0)
+			if err := s.enableSub(ctx, *row.SubChannelID); err != nil {
+				s.d.Logger.WarnContext(ctx, "applyment: 启用子通道失败", "apply_id", row.ID, "err", err.Error())
+			}
 		}
 	case model.ApplyCanceled, model.ApplyFrozen:
 		s.disableSub(ctx, row)

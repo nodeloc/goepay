@@ -2,11 +2,13 @@
 //
 // 流程：
 //  1. 提交：生成授权链接 {auth_url}?app_id=…&redirect_uri=…&state=…，状态为「待签约（待授权）」；
+//     链接里的 state 短时有效、只能用一次，过期后用「重新获取授权链接」再生成；
 //  2. 商户用支付宝账号打开链接确认授权，支付宝把浏览器重定向到 redirect_uri（本平台 /applyment/notify/{id}），
 //     带上 app_auth_code 与原样返回的 state；
-//  3. 回调里校验 state（平台签发、不可伪造，能找回是哪一张申请）与 app_id，调用 alipay.open.auth.token.app
+//  3. 回调里校验 app_id 并核销 state（平台签发、不可伪造，能找回是哪一张申请），调用 alipay.open.auth.token.app
 //     用授权码换取 app_auth_token，进件即「已完成」，并以 app_auth_token 覆盖关联通道参数创建子通道；
-//  4. 查询进度：alipay.open.auth.token.app.query 检查令牌是否仍然有效，商户解除授权后置为「已冻结」。
+//  4. 查询进度：alipay.open.auth.token.app.query 检查令牌是否仍然有效，商户解除授权后置为「已冻结」；
+//  5. 已完成的申请需要更新令牌时，先执行「重新授权」操作取得新链接；必须用原来的支付宝账号授权。
 //
 // 关联的支付通道必须是「支付宝官方支付」，填写第三方应用自己的 APPID 与密钥；redirect_uri 需在支付宝开放平台
 // 该应用的「授权回调地址」中登记。令牌只保存在加密的申请数据与子通道参数中，不会出现在接口输出与日志里。
@@ -20,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/nodeloc/goepay/internal/applyment"
 	"github.com/nodeloc/goepay/internal/channel"
@@ -51,6 +54,7 @@ func New(deps channel.Deps, ali *alipay.Plugin) *Plugin {
 var (
 	_ applyment.Plugin   = (*Plugin)(nil)
 	_ applyment.Notifier = (*Plugin)(nil)
+	_ applyment.Operator = (*Plugin)(nil)
 )
 
 // Info 返回插件描述。
@@ -95,43 +99,92 @@ func authURL(env *applyment.Env) (string, error) {
 	return base, nil
 }
 
-// Submit 生成授权链接（不调用上游，结果总是明确的）。
-func (p *Plugin) Submit(_ context.Context, req *applyment.SubmitRequest) (*applyment.Result, error) {
-	if req == nil || req.App == nil || req.Env == nil || req.Env.State == nil {
-		return nil, channel.NewError("", "进件申请不完整")
+// authLink 生成带一次性 state 的授权链接与其失效时间。
+func (p *Plugin) authLink(env *applyment.Env, app *applyment.Application) (link, expires string, err error) {
+	if app == nil || env == nil || env.State == nil {
+		return "", "", channel.NewError("", "进件申请不完整")
 	}
-	api, err := p.ali.API(req.Env.Channel)
+	api, err := p.ali.API(env.Channel)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	base, err := authURL(req.Env)
+	base, err := authURL(env)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	if req.Env.NotifyURL == "" {
-		return nil, channel.NewError("", "未配置站点地址，无法生成授权回调地址")
+	if env.NotifyURL == "" {
+		return "", "", channel.NewError("", "未配置站点地址，无法生成授权回调地址")
+	}
+	expires = p.deps.Now().Add(env.StateTTL).Format(time.RFC3339)
+	state, err := env.State(app.ApplyNo)
+	if err != nil {
+		// 没有签发出 state 就没有可用的链接，也没有调用过上游：结果是明确的
+		return "", "", channel.NewError("", "暂时无法生成授权链接，请稍后重试")
 	}
 	q := url.Values{}
 	q.Set("app_id", api.AppID())
-	q.Set("redirect_uri", req.Env.NotifyURL)
-	q.Set("state", req.Env.State(req.App.ApplyNo))
+	q.Set("redirect_uri", env.NotifyURL)
+	q.Set("state", state)
 	sep := "?"
 	if strings.Contains(base, "?") {
 		sep = "&"
 	}
-	link := base + sep + q.Encode()
-	return &applyment.Result{Status: 3, SignURL: link, Ext: map[string]any{"sign_url": link}}, nil
+	return base + sep + q.Encode(), expires, nil
 }
+
+// Submit 生成授权链接（不调用上游，结果总是明确的）。
+func (p *Plugin) Submit(_ context.Context, req *applyment.SubmitRequest) (*applyment.Result, error) {
+	if req == nil {
+		return nil, channel.NewError("", "进件申请不完整")
+	}
+	link, expires, err := p.authLink(req.Env, req.App)
+	if err != nil {
+		return nil, err
+	}
+	return &applyment.Result{Status: 3, SignURL: link, Ext: map[string]any{applyment.ExtSignURLExpires: expires}}, nil
+}
+
+// 操作按钮的标识。
+const (
+	opAuthorize   = "authorize"   // 打开授权链接
+	opAuthLink    = "auth_link"   // 待授权时重新获取链接（原链接随即失效）
+	opReauthorize = "reauthorize" // 已完成的申请重新授权
+)
 
 // Operations 返回详情页的操作按钮。
 func (p *Plugin) Operations(app *applyment.Application) []applyment.Operation {
 	if app == nil {
 		return nil
 	}
-	if u, _ := app.Ext["sign_url"].(string); u != "" && (app.Status == 3 || app.Status == 7) {
-		return []applyment.Operation{{Key: "authorize", Label: "去授权", Type: "link", URL: u}}
+	switch app.Status {
+	case 3:
+		var ops []applyment.Operation
+		if u, _ := app.Ext["sign_url"].(string); u != "" {
+			// 没有失效时间的是旧版签发的链接，已不能使用
+			exp, _ := app.Ext[applyment.ExtSignURLExpires].(string)
+			if t, err := time.Parse(time.RFC3339, exp); err == nil && p.deps.Now().Before(t) {
+				ops = append(ops, applyment.Operation{Key: opAuthorize, Label: "去授权", Type: "link", URL: u})
+			}
+		}
+		return append(ops, applyment.Operation{Key: opAuthLink, Label: "重新获取授权链接", Type: "action"})
+	case 4:
+		return []applyment.Operation{{Key: opReauthorize, Label: "重新授权", Type: "action",
+			Confirm: "将生成新的支付宝授权链接，必须使用原来的支付宝账号授权。确定继续？"}}
 	}
 	return nil
+}
+
+// Operate 生成新的授权链接。
+func (p *Plugin) Operate(_ context.Context, req *applyment.QueryRequest, op string) (*applyment.Result, string, error) {
+	if req == nil || req.App == nil || (op != opAuthLink && op != opReauthorize) {
+		return nil, "", channel.NewError("", "不支持的操作")
+	}
+	link, expires, err := p.authLink(req.Env, req.App)
+	if err != nil {
+		return nil, "", err
+	}
+	return &applyment.Result{SignURL: link, Ext: map[string]any{applyment.ExtSignURLExpires: expires}},
+		"授权链接已生成，请在有效期内完成授权", nil
 }
 
 // str 读取业务节点里的字符串字段。
@@ -230,9 +283,8 @@ func (p *Plugin) Notify(ctx context.Context, env *applyment.Env, req *channel.No
 	}
 	q := req.Query
 	code, state, appID := q.Get("app_auth_code"), q.Get("state"), q.Get("app_id")
-	applyNo, ok := env.CheckState(state)
-	if !ok || code == "" || len(code) > 128 {
-		return fail(http.StatusBadRequest, "授权链接无效或已过期，请回到商户中心重新发起授权", errors.New("alipayauth: state 校验失败"))
+	if code == "" || len(code) > 128 || state == "" {
+		return fail(http.StatusBadRequest, "授权链接无效，请回到商户中心重新发起授权", errors.New("alipayauth: 回调参数不完整"))
 	}
 	api, err := p.ali.API(env.Channel)
 	if err != nil {
@@ -240,6 +292,11 @@ func (p *Plugin) Notify(ctx context.Context, env *applyment.Env, req *channel.No
 	}
 	if appID != "" && appID != api.AppID() {
 		return fail(http.StatusBadRequest, "授权的应用与平台配置不一致", errors.New("alipayauth: app_id 不一致"))
+	}
+	// state 只能核销一次：其它参数都校验过之后再核销
+	applyNo, ok := env.CheckState(state)
+	if !ok {
+		return fail(http.StatusBadRequest, "授权链接无效或已过期，请回到商户中心重新获取授权链接", errors.New("alipayauth: state 校验失败"))
 	}
 	t, err := exchange(ctx, api, code)
 	if err != nil {
@@ -251,6 +308,7 @@ func (p *Plugin) Notify(ctx context.Context, env *applyment.Env, req *channel.No
 	return &applyment.NotifyResult{
 		Ack:     page(http.StatusOK, "授权成功", "已完成支付宝授权，可以关闭本页面并回到商户中心查看。"),
 		ApplyNo: applyNo,
+		Reject:  func(msg string) channel.Ack { return page(http.StatusOK, "授权未生效", msg) },
 		Update: &applyment.Result{
 			Status: 4, SubMchID: t.UserID,
 			Ext:       map[string]any{"auth_app_id": t.AuthAppID},

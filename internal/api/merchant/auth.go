@@ -1,11 +1,15 @@
 package merchant
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/model"
@@ -46,11 +50,11 @@ type loginReq struct {
 	Phone       string `json:"phone"`        // 短信登录：手机号
 	SMSCode     string `json:"sms_code"`     // 短信登录：验证码（scene=login）
 	LoginTicket string `json:"login_ticket"` // 短信 / 第三方登录需要二次验证时签发的票据，配合 totp_code 使用
-	BindTicket  string `json:"bind_ticket"`  // 第三方账号未绑定时签发的待绑定票据：登录成功后自动绑定
+	BindTicket  string `json:"bind_ticket"`  // 第三方账号未绑定时签发的待绑定票据：账号密码登录成功后自动绑定
 }
 
 // login POST /auth/login：{account,password,totp_code?} 或 {pid,key,totp_code?}；
-// 扩展：{phone,sms_code} 短信登录、{login_ticket,totp_code} 凭票据完成二次验证，均可附带 bind_ticket。
+// 扩展：{phone,sms_code} 短信登录、{login_ticket,totp_code} 凭票据完成二次验证，可附带 bind_ticket（只有账号密码登录会绑定）。
 // 需要二次验证（或动态码错误）时返回 401，code=1002，data.totp_required=true（短信 / 票据登录另带 data.login_ticket）。
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	var in loginReq
@@ -119,11 +123,55 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 				httpx.Fail(w, r, model.ErrCSRF)
 				return
 			}
-			h.a.Auth.AuditAs(r.Context(), model.ActorMerchant, sess.SubjectID, httpx.ClientIP(r), auth.ActionLogout, sess.Name, nil)
+			h.a.Auth.AuditAs(auth.WithSession(r.Context(), sess), model.ActorMerchant, sess.SubjectID, httpx.ClientIP(r), auth.ActionLogout, sess.Name, nil)
 		}
 	}
 	h.a.Auth.Logout(w, r, auth.KindMerchant)
 	httpx.OK(w, nil)
+}
+
+// 验证码申请者标识：发码时种下的随机 Cookie，之后只有带着它的浏览器能使用那个验证码（见 account.Requester）。
+const (
+	requesterCookie    = "gp_code"
+	requesterCookieAge = 24 * time.Hour
+)
+
+func validRequesterNonce(v string) bool {
+	if len(v) != 48 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil
+}
+
+// withRequester 把验证码申请者（Cookie 与来源地址）放进 context。
+func withRequester(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rq := account.Requester{IP: httpx.ClientIP(r)}
+		if c, err := r.Cookie(requesterCookie); err == nil && validRequesterNonce(c.Value) {
+			rq.Nonce = c.Value
+		}
+		next.ServeHTTP(w, r.WithContext(account.WithRequester(r.Context(), rq)))
+	})
+}
+
+// ensureRequester 返回带申请者标识的 context：浏览器还没有标识时生成一个，并（重新）写入 Cookie。
+func (h *handler) ensureRequester(w http.ResponseWriter, r *http.Request) (context.Context, error) {
+	rq := account.Requester{IP: httpx.ClientIP(r)}
+	if c, err := r.Cookie(requesterCookie); err == nil && validRequesterNonce(c.Value) {
+		rq.Nonce = c.Value
+	} else {
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			return nil, err
+		}
+		rq.Nonce = hex.EncodeToString(b)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: requesterCookie, Value: rq.Nonce, Path: Prefix, MaxAge: int(requesterCookieAge.Seconds()),
+		HttpOnly: true, Secure: h.a.Auth.CookieSecure(), SameSite: http.SameSiteLaxMode,
+	})
+	return account.WithRequester(r.Context(), rq), nil
 }
 
 type sendCodeReq struct {
@@ -157,7 +205,12 @@ func (h *handler) sendCode(w http.ResponseWriter, r *http.Request) {
 		}
 		req.MerchantID = sess.SubjectID
 	}
-	ttl, err := h.a.Account.SendCode(r.Context(), req)
+	ctx, err := h.ensureRequester(w, r)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	ttl, err := h.a.Account.SendCode(ctx, req)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

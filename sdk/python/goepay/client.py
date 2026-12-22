@@ -273,6 +273,9 @@ class Client:
         """
         if not isinstance(params, Mapping):
             return False
+        # 平台的 RSA 密钥由所有商户共用：别的商户收到的真实通知签名同样有效，必须核对 pid
+        if str(params.get("pid", "")) != self.pid:
+            return False
         sign_type = params.get("sign_type")
         if sign_type == "RSA":
             return self.__platform_public_key is not None and rsa_verify(params, self.__platform_public_key)

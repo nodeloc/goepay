@@ -6,7 +6,7 @@
 发起方|平台服务器|买家的浏览器
 请求方式|GET|GET
 是否重试|是|否
-能否作为发货依据|能，验签通过即可|不能，只用于向买家展示结果
+能否作为发货依据|能，按下面的步骤全部核对后|不能，只用于向买家展示结果
 `}}
 
 <h2 id="params">通知参数（V2 接口创建的订单）</h2>
@@ -32,6 +32,7 @@
 <h2 id="handle">处理步骤</h2>
 <ol>
   <li><strong>验签。</strong>对收到的全部参数（除 <code>sign</code>、<code>sign_type</code> 与空值）生成待签名串并校验。平台今后可能增加字段，不要写死字段列表。</li>
+  <li><strong>核对商户 ID。</strong><code>pid</code> 必须等于你自己的商户 ID，否则拒绝。平台公钥由所有商户共用，发给别的商户的通知用它验签同样会通过；不核对 <code>pid</code>，别人就能用自己的付款冒充你的订单已支付。</li>
   <li><strong>确认状态。</strong><code>trade_status</code> 等于 <code>TRADE_SUCCESS</code> 才表示支付成功。它表示「这笔订单支付成功过」，不反映之后的退款：订单被退款后重发的通知内容不变，需要订单当前状态时请调用<a href="/doc/query">订单查询</a>。</li>
   <li><strong>核对订单。</strong>用 <code>out_trade_no</code> 找到你的订单，确认 <code>money</code> 与订单金额一致。</li>
   <li><strong>幂等地更新订单。</strong>同一笔订单的通知可能到达多次，已处理过的直接跳到下一步。</li>

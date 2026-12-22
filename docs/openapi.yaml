@@ -967,6 +967,7 @@ components:
             cost_money: { $ref: '#/components/schemas/MoneyOut', description: 实际扣除的金额（含手续费） }
             paydate: { $ref: '#/components/schemas/NullableDateTime', description: 到账时间 }
             remark: { type: string }
+            confirm_package: { type: string, description: 仅需要收款人确认的转账（微信商家转账）在处理中时返回，用于在微信内调起确认收款页 }
 
     # ---------------------------------------------------------------- V1 /api.php
     V1ApiRequest:

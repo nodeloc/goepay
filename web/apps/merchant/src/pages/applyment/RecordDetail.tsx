@@ -24,6 +24,7 @@ import { flushSync } from 'react-dom';
 import { useNavigate, useParams } from 'react-router';
 import { Async } from '../../components/Async';
 import { DetailHead } from '../../components/DetailHead';
+import { useSensitive } from '../../components/useSensitive';
 import { useGet, useInvalidate } from '../../lib/query';
 
 const T = {
@@ -78,6 +79,7 @@ function View({ d, onDeleted }: { d: ApplymentDetail; onDeleted: () => void }) {
   const invalidate = useInvalidate();
   const a = d.applyment;
   const [busy, setBusy] = useState<string | null>(null);
+  const [authorize, dialog] = useSensitive();
   const reload = () => invalidate('/applyments');
   const act = (key: string, fn: () => Promise<boolean>, after?: () => void) => {
     setBusy(key);
@@ -96,6 +98,7 @@ function View({ d, onDeleted }: { d: ApplymentDetail; onDeleted: () => void }) {
 
   return (
     <>
+      {dialog}
       <DetailHead
         backTo="/applyment/records"
         backLabel={T.back}
@@ -106,14 +109,14 @@ function View({ d, onDeleted }: { d: ApplymentDetail; onDeleted: () => void }) {
         sub={T.meta(a.apply_channel_name, formatTime(a.created_at))}
         actions={
           <>
-            <ApplyOperations a={a} operations={d.operations} onDone={reload} />
+            <ApplyOperations a={a} operations={d.operations} onDone={reload} authorize={authorize} />
             {applyQueryable(a.status, a.submitting) && (
               <Button icon="refresh" loading={busy === 'query'} onClick={() => act('query', () => applyActions.query(api, a))}>
                 {T.query}
               </Button>
             )}
             {canPay && (
-              <Button variant={a.pay_enabled ? 'danger' : 'success'} loading={busy === 'pay'} onClick={() => act('pay', () => applyActions.payStatus(api, a, !a.pay_enabled))}>
+              <Button variant={a.pay_enabled ? 'danger' : 'success'} loading={busy === 'pay'} onClick={() => act('pay', () => applyActions.payStatus(api, a, !a.pay_enabled, authorize))}>
                 {a.pay_enabled ? T.payDisable : T.payEnable}
               </Button>
             )}
@@ -148,7 +151,7 @@ function View({ d, onDeleted }: { d: ApplymentDetail; onDeleted: () => void }) {
                   onClick={() =>
                     act(
                       'submit',
-                      () => applyActions.submit(api, a),
+                      () => applyActions.submit(api, a, authorize),
                       () => invalidate('/applyments', '/account'),
                     )
                   }

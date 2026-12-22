@@ -114,6 +114,10 @@ type GroupTerm struct {
 	StartedAt       time.Time    `db:"started_at" json:"started_at"`
 	ExpireAt        *time.Time   `db:"expire_at" json:"expire_at"` // nil = 永久
 	UpdatedAt       time.Time    `db:"updated_at" json:"updated_at"`
+	// PaidValue 是 ValueAt 时剩余时长所值的金额，随时间线性减少到 ExpireAt 为 0；
+	// nil = 迁移 0019 之前的记录，按 UnitPrice / UnitDays 折算。
+	PaidValue *money.Amount `db:"paid_value" json:"paid_value"`
+	ValueAt   *time.Time    `db:"value_at" json:"value_at"`
 }
 
 // 用户组购买记录类型（group_orders.kind）。

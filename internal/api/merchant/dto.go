@@ -258,13 +258,15 @@ type transferDTO struct {
 	Result     string       `json:"result"` // 上游返回的结果 / 失败原因
 	CreatedAt  time.Time    `json:"created_at"`
 	PaidAt     *time.Time   `json:"paid_at"`
+	// 需要收款人确认才能到账的转账（微信商家转账）的确认凭据（微信为 package_info），只在处理中时有值
+	ConfirmPackage string `json:"confirm_package"`
 }
 
 func toTransfer(t *model.Transfer) transferDTO {
 	return transferDTO{
 		BizNo: t.BizNo, OutBizNo: t.OutBizNo, PayType: t.PayType, Account: t.Account, Name: t.Name, Amount: t.Amount,
 		CostAmount: t.CostAmount, Status: t.Status, Source: t.Source, Remark: t.Remark, Result: t.Result,
-		CreatedAt: t.CreatedAt, PaidAt: t.PaidAt,
+		CreatedAt: t.CreatedAt, PaidAt: t.PaidAt, ConfirmPackage: t.ConfirmPackage,
 	}
 }
 

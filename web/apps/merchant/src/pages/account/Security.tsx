@@ -33,7 +33,7 @@ import { OAuthQrDialog, PROVIDER_MARK, PROVIDER_NAME, startBind } from '../../li
 import { useGet, useInvalidate } from '../../lib/query';
 import type { MerchantSession } from '../../session';
 import type { LoginLog, OAuthBinding, OAuthFinish, OAuthProvider, OAuthStart, PhoneInfo, SessionItem, TotpSetup } from '../../types';
-import { PASSWORD_MIN, isEmail } from '../auth/shared';
+import { EMAIL_CODE_MAX, PASSWORD_MIN, isEmail, validEmailCode } from '../auth/shared';
 
 const T = {
   login: '登录与验证',
@@ -118,7 +118,7 @@ const T = {
   emailInvalid: '请输入正确的邮箱地址',
   emailSame: '新邮箱不能与当前邮箱相同',
   code: '邮箱验证码',
-  codePlaceholder: '6 位验证码',
+  codePlaceholder: '收到的验证码',
   codeRequired: '请输入邮箱验证码',
   send: '获取验证码',
   resend: (s: number) => `${s} 秒后重发`,
@@ -330,7 +330,7 @@ function PasswordDialog({ hasPassword, email, verifiedPhone, onClose }: { hasPas
     if (busy || blocked) return;
     const fe: typeof errors = {};
     if (hasPassword && !oldPw) fe.old = T.oldRequired;
-    if (!hasPassword && code.length !== 6) fe.code = T.pwCodeRequired;
+    if (!hasPassword && (via === 'email' ? !validEmailCode('reset', code) : code.length !== 6)) fe.code = T.pwCodeRequired;
     if (newPw.length < PASSWORD_MIN) fe.new = T.newShort;
     else if (hasPassword && newPw === oldPw) fe.new = T.newSame;
     if (confirmPw !== newPw) fe.confirm = T.confirmMismatch;
@@ -381,7 +381,7 @@ function PasswordDialog({ hasPassword, email, verifiedPhone, onClose }: { hasPas
           !blocked && (
             <FormField label={via === 'email' ? T.pwCodeEmail : T.pwCodeSms} required error={errors.code} help={T.pwCodeHelp(target)}>
               <div className="gp-inline">
-                <Input name="owner_code" icon="shield" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder={T.codePlaceholder} value={code} onValueChange={(v) => setCode(v.replace(/\D/g, ''))} wrapStyle={{ flex: 1, minWidth: 0 }} data-autofocus />
+                <Input name="owner_code" icon="shield" inputMode="numeric" autoComplete="one-time-code" maxLength={via === 'email' ? EMAIL_CODE_MAX : 6} placeholder={T.codePlaceholder} value={code} onValueChange={(v) => setCode(v.replace(/\D/g, ''))} wrapStyle={{ flex: 1, minWidth: 0 }} data-autofocus />
                 <Button loading={sending} disabled={left > 0} onClick={() => void send()} style={{ minWidth: 104 }}>
                   {left > 0 ? T.resend(left) : T.send}
                 </Button>
@@ -449,7 +449,7 @@ function EmailDialog({ current, unverified, verify, onClose }: { current: string
     const fe: typeof errors = {};
     const err = emailError();
     if (err) fe.email = err;
-    if (code.length !== 6) fe.code = T.codeRequired;
+    if (!validEmailCode('bind', code)) fe.code = T.codeRequired;
     setErrors(fe);
     return Object.keys(fe).length === 0;
   };
@@ -477,7 +477,7 @@ function EmailDialog({ current, unverified, verify, onClose }: { current: string
       </FormField>
       <FormField label={T.code} required error={errors.code}>
         <div className="gp-inline">
-          <Input name="email_code" icon="shield" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder={T.codePlaceholder} value={code} onValueChange={(v) => setCode(v.replace(/\D/g, ''))} wrapStyle={{ flex: 1, minWidth: 0 }} />
+          <Input name="email_code" icon="shield" inputMode="numeric" autoComplete="one-time-code" maxLength={EMAIL_CODE_MAX} placeholder={T.codePlaceholder} value={code} onValueChange={(v) => setCode(v.replace(/\D/g, ''))} wrapStyle={{ flex: 1, minWidth: 0 }} />
           <Button loading={sending} disabled={left > 0} onClick={() => void send()} style={{ minWidth: 104 }}>
             {left > 0 ? T.resend(left) : T.send}
           </Button>

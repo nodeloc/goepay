@@ -22,8 +22,12 @@ import (
 //     由 overlaySub 把子通道里非空的覆盖项叠加到通道参数上；只叠加插件声明为可覆盖（channel.Input.Sub）的键；
 //   - 订单用过的子通道之后被停用 / 删除：已停用的仍能读到参数；已删除的直接报错，绝不退回平台通道自身的参数
 //     （那会把退款、查单发到另一个收款主体上）；
-//   - 平台代收的订单（支付成功后给商户记余额）只能使用「只覆盖标识类参数」的子通道（channel.Input.SubIdent：
-//     子商户号、商户授权令牌等）。覆盖了商户号、密钥、证书、验签公钥等凭证的子通道只有商户直清才能用：
+//   - 平台代收通道下，会改变收款方的标识（channel.Input.SubPayee：子商户号、商户授权令牌等）同样不能由子通道覆盖：
+//     钱会直接进商户账户，平台却又给商户记一遍余额。这样的子通道不参与选路，已选定它的订单也不能再发起支付
+//     （checkSubPayee）；但已经下的单仍能取到参数，照常验签、查单、关单、退款；
+//   - 凭证必须成套覆盖（channel.Info.SubMissingCredentials）：只换了其中几项的子通道不参与选路，也取不到参数，
+//     补齐后恢复；没有填写的选填凭证不沿用平台通道的（channel.Info.MergeSub）；
+//   - 平台代收的订单（支付成功后给商户记余额）只能使用「只覆盖标识类参数」的子通道（channel.Input.SubIdent）。覆盖了商户号、密钥、证书、验签公钥等凭证的子通道只有商户直清才能用：
 //     它在平台代收通道下不参与选路（loadSubChannels），已经用了它的平台代收订单也不再能取到通道参数（overlaySub）。
 //     否则有权编辑子通道的人可以挂上自己的密钥、伪造支付成功通知，凭空给商户记余额。subchannel 服务在保存时
 //     已按同一规则拒绝，这里是针对库里已有数据（以及通道事后从直清改成代收）的第二道检查。
@@ -67,10 +71,10 @@ func (s *Service) loadSubChannels(ctx context.Context, rt *routing) error {
 		if sc.Source == model.SubSourceMerchant && (c == nil || c.Mode != model.ChannelModeDirect) {
 			continue
 		}
-		// 平台代收通道下覆盖了凭证的子通道（无论谁添加的）不参与选路
-		if c != nil && c.Mode != model.ChannelModeDirect {
-			if cred := s.subCredentialKeys(c, sc); len(cred) > 0 {
-				s.warnCredentialSub(ctx, sc, cred)
+		// 平台代收通道下覆盖了凭证或收款方的、凭证不成套的子通道（无论谁添加的）不参与选路
+		if c != nil {
+			if reason, keys := s.subProblem(rt, c, sc); reason != "" {
+				s.warnSub(ctx, sc, reason, keys)
 				continue
 			}
 		}
@@ -81,33 +85,88 @@ func (s *Service) loadSubChannels(ctx context.Context, rt *routing) error {
 	return nil
 }
 
-// subCredentialKeys 返回子通道覆盖的凭证类参数名。插件未注册或参数解不开时返回 nil：
-// 这样的子通道本来就用不了（channelWithSub / overlaySub 会报错），不在这里判断。
-func (s *Service) subCredentialKeys(c *model.Channel, sc *model.SubChannel) []string {
+// 子通道不能用于收款的原因（写进告警日志）。
+const (
+	subBadCredential = "平台代收通道下的子通道覆盖了收款凭证，已停止使用；请在后台清除这些参数，或把通道改为商户直清"
+	subBadPayee      = "平台代收通道下的子通道改变了收款方，款项会直接进商户账户而平台又给商户记余额，已停止用于新的支付；" +
+		"请停用该子通道，或把它建在商户直清通道下"
+	subBadIncomplete = "子通道只覆盖了一部分收款凭证，已停止使用；请在后台补齐缺少的参数"
+)
+
+// subProblem 判断子通道能否在通道当前的模式下用于新的支付；不能时返回原因与有关的参数名。
+// 插件未注册或参数解不开时不判断：这样的子通道本来就用不了（channelWithSub / overlaySub 会报错）。
+func (s *Service) subProblem(rt *routing, c *model.Channel, sc *model.SubChannel) (string, []string) {
 	p, ok := channel.Get(c.Plugin)
 	if !ok {
-		return nil
+		return "", nil
 	}
 	over := map[string]string{}
 	if s.d.Secret.OpenJSON(sc.Config, &over) != nil {
-		return nil
+		return "", nil
 	}
-	return p.Info().SubCredentialKeys(over)
+	info := p.Info()
+	if c.Mode != model.ChannelModeDirect {
+		if cred := info.SubCredentialKeys(over); len(cred) > 0 {
+			return subBadCredential, cred
+		}
+	}
+	base, err := s.buildChannel(rt, c)
+	if err != nil {
+		return "", nil
+	}
+	if c.Mode != model.ChannelModeDirect {
+		if payee := info.SubPayeeKeys(base.Config, over); len(payee) > 0 {
+			return subBadPayee, payee
+		}
+	}
+	if missing := info.SubMissingCredentials(base.Config, over); len(missing) > 0 {
+		return subBadIncomplete, inputKeys(missing)
+	}
+	return "", nil
 }
 
-// warnCredentialSub 记一条告警：平台代收通道下的子通道覆盖了凭证类参数，已被停用。
+func inputKeys(list []channel.Input) []string {
+	out := make([]string, len(list))
+	for i := range list {
+		out[i] = list[i].Key
+	}
+	return out
+}
+
+// checkSubPayee 在发起支付前拦住「平台代收的订单使用了会改变收款方的子通道」：规则收紧之前已经选定子通道、
+// 但还没有付款的订单。只用于发起支付，查单、验签、退款不受影响。
+func (s *Service) checkSubPayee(ctx context.Context, o *model.Order, p channel.Plugin, ch *channel.Channel) error {
+	if o.SubChannelID == 0 || o.ChannelMode == model.ChannelModeDirect {
+		return nil
+	}
+	_, _, base, err := s.channelWithSub(ctx, o.ChannelID, 0, nil)
+	if err != nil {
+		return err
+	}
+	keys := p.Info().SubPayeeKeys(base.Config, ch.Config)
+	if len(keys) == 0 {
+		return nil
+	}
+	s.d.Logger.WarnContext(ctx, "trade: "+subBadPayee, "trade_no", o.TradeNo, "sub_channel_id", o.SubChannelID,
+		"channel_id", o.ChannelID, "merchant_id", o.MerchantID, "keys", keys)
+	return model.ErrNoChannel.WithMsg("订单使用的子通道已停止收款，请重新下单或联系平台处理")
+}
+
+// warnSub 记一条告警：子通道的参数不符合规则，已停止使用。
 // 同一个子通道（按最后修改时间）在本进程内只告警一次，避免每次刷新路由快照都刷屏。
-func (s *Service) warnCredentialSub(ctx context.Context, sc *model.SubChannel, cred []string) {
+func (s *Service) warnSub(ctx context.Context, sc *model.SubChannel, reason string, keys []string) {
 	if prev, loaded := s.subWarned.Swap(sc.ID, sc.UpdatedAt); loaded && prev.(time.Time).Equal(sc.UpdatedAt) {
 		return
 	}
-	s.d.Logger.WarnContext(ctx, "trade: 平台代收通道下的子通道覆盖了收款凭证，已停止使用；"+
-		"请在后台清除这些参数（子通道只保留子商户号 / 授权令牌等标识），或把通道改为商户直清",
-		"sub_channel_id", sc.ID, "channel_id", sc.ChannelID, "merchant_id", sc.MerchantID, "keys", cred)
+	s.d.Logger.WarnContext(ctx, "trade: "+reason,
+		"sub_channel_id", sc.ID, "channel_id", sc.ChannelID, "merchant_id", sc.MerchantID, "keys", keys)
 }
 
 // errCredentialSub 是平台代收订单用到了覆盖凭证的子通道时的错误。
 var errCredentialSub = model.ErrNoChannel.WithMsg("订单使用的子通道在平台代收通道下覆盖了收款凭证，已停止使用，请联系平台处理")
+
+// errIncompleteSub 是订单用到了凭证不成套的子通道时的错误。
+var errIncompleteSub = model.ErrNoChannel.WithMsg("订单使用的子通道只填写了一部分收款凭证，已停止使用，请补齐后重试")
 
 // InvalidateSubChannels 使子通道缓存失效（新增、修改、审核、启停、删除子通道之后调用）。
 func (s *Service) InvalidateSubChannels(ctx context.Context) {
@@ -278,7 +337,7 @@ func (s *Service) overlaySub(ctx context.Context, rt *routing, row *model.Channe
 		if v, ok := rt.built.Load(key); ok {
 			if b := v.(*builtSub); b.sub == sc && b.base == base {
 				if !direct && len(b.cred) > 0 {
-					s.warnCredentialSub(ctx, sc, b.cred)
+					s.warnSub(ctx, sc, subBadCredential, b.cred)
 					return nil, errCredentialSub
 				}
 				return b.ch, nil
@@ -291,24 +350,18 @@ func (s *Service) overlaySub(ctx context.Context, rt *routing, row *model.Channe
 	}
 	cred := p.Info().SubCredentialKeys(over)
 	if !direct && len(cred) > 0 {
-		s.warnCredentialSub(ctx, sc, cred)
+		s.warnSub(ctx, sc, subBadCredential, cred)
 		return nil, errCredentialSub
+	}
+	// 凭证不成套的子通道不能用于任何调用：用一方的公钥验签、用另一方的私钥退款，正是要防的情形
+	if missing := p.Info().SubMissingCredentials(base.Config, over); len(missing) > 0 {
+		s.warnSub(ctx, sc, subBadIncomplete, inputKeys(missing))
+		return nil, errIncompleteSub
 	}
 	cp := *base
 	cp.SubID = sc.ID
-	cp.Config = make(map[string]string, len(base.Config)+len(over))
-	for k, v := range base.Config {
-		cp.Config[k] = v
-	}
 	// 只认插件此刻声明为可覆盖的键：即使库里存了别的键（插件升级后收回了声明）也不会生效
-	for _, in := range p.Info().Inputs {
-		if !in.Sub {
-			continue
-		}
-		if v := over[in.Key]; v != "" {
-			cp.Config[in.Key] = v
-		}
-	}
+	cp.Config = p.Info().MergeSub(base.Config, over)
 	if cached {
 		rt.built.Store(key, &builtSub{sub: sc, base: base, ch: &cp, cred: cred})
 	}

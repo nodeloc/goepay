@@ -204,6 +204,15 @@ func TestNotifyVectors(t *testing.T) {
 			t.Errorf("%s（仅 MD5 配置）：got %v", c.Name, got)
 		}
 	}
+	// 平台密钥由所有商户共用：发给别的商户的真实通知不能通过
+	other := base
+	other.PID, other.Key, other.PlatformPublicKey = "1001", v.MD5Key, v.RSA.Platform.PublicKey
+	cOther := mustClient(t, other)
+	for _, c := range v.NotifyCases {
+		if p, _ := ParamsFromQuery(c.Query); cOther.VerifyNotify(p) {
+			t.Errorf("%s：发给商户 1000 的通知不应被商户 1001 接受", c.Name)
+		}
+	}
 	if cBoth.VerifyNotify(nil) || cBoth.VerifyNotify(Params{}) {
 		t.Error("空参数不应通过")
 	}

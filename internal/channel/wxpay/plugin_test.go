@@ -794,6 +794,11 @@ func TestTransfer(t *testing.T) {
 		{name: "余额不足→失败", resp: map[string]string{"result_code": "FAIL", "err_code": "NOTENOUGH", "err_code_des": "余额不足"}, wantStatus: channel.StatusFailed, wantMsg: "[NOTENOUGH]余额不足"},
 		{name: "系统繁忙→未知", resp: map[string]string{"result_code": "FAIL", "err_code": "SYSTEMERROR", "err_code_des": "系统繁忙"}, unknown: true},
 		{name: "付款错误→未知", resp: map[string]string{"result_code": "FAIL", "err_code": "SEND_FAILED", "err_code_des": "付款错误"}, unknown: true},
+		{name: "处理中→未知", resp: map[string]string{"result_code": "FAIL", "err_code": "PAYMENT_IN_PROCESS", "err_code_des": "该笔付款正在处理中"}, unknown: true},
+		{name: "参数不一致（之前受理过）→未知", resp: map[string]string{"result_code": "FAIL", "err_code": "FATAL_ERROR", "err_code_des": "两次请求参数不一致"}, unknown: true},
+		{name: "没有错误码→未知", resp: map[string]string{"result_code": "FAIL", "err_code_des": "未知错误"}, unknown: true},
+		{name: "没有见过的错误码→未知", resp: map[string]string{"result_code": "FAIL", "err_code": "SOMETHING_NEW"}, unknown: true},
+		{name: "姓名不符→失败", resp: map[string]string{"result_code": "FAIL", "err_code": "NAME_MISMATCH", "err_code_des": "姓名校验出错"}, wantStatus: channel.StatusFailed, wantMsg: "[NAME_MISMATCH]姓名校验出错"},
 		{name: "不支持银行卡", mutate: func(r *channel.TransferRequest) { r.Type = "bank" }, wantBizErr: "零钱"},
 		{name: "金额为 0", mutate: func(r *channel.TransferRequest) { r.Amount = 0 }, wantBizErr: "金额"},
 	}

@@ -16,7 +16,8 @@ const T = {
   email: '邮箱',
   emailInvalid: '请输入正确的邮箱地址',
   code: '邮箱验证码',
-  codePlaceholder: (n: number) => `${n} 位验证码`,
+  codePlaceholder: '邮件中的验证码',
+  codeHelp: '请在获取验证码的同一个浏览器里填写',
   send: '获取验证码',
   resend: (s: number) => `${s} 秒后重发`,
   sent: '验证码已发送，请查收邮件',
@@ -62,8 +63,12 @@ export interface EmailCodeFieldsProps {
   disabled?: boolean;
 }
 
-/** 邮箱验证码的位数：找回密码 8 位（它单独就能换掉登录密码），其余场景 6 位。与后端 account/codes.go 一致。 */
-export const emailCodeLength = (scene: 'register' | 'reset' | 'bind'): number => (scene === 'reset' ? 8 : 6);
+/**
+ * 邮箱验证码的位数，与后端 account/codes.go 一致：找回密码至少 8 位（它单独就能换掉登录密码），其余场景至少 6 位；
+ * 有人在反复猜某个邮箱的验证码时，后端改发 10 位。
+ */
+export const EMAIL_CODE_MAX = 10;
+export const validEmailCode = (scene: 'register' | 'reset' | 'bind', code: string): boolean => code.length >= (scene === 'reset' ? 8 : 6) && code.length <= EMAIL_CODE_MAX;
 
 /** 「邮箱 + 邮箱验证码（带发送按钮与倒计时）」两个表单项。 */
 export function EmailCodeFields({ scene, email, onEmailChange, code, onCodeChange, errors, onEmailInvalid, withCode = true, disabled }: EmailCodeFieldsProps) {
@@ -100,7 +105,7 @@ export function EmailCodeFields({ scene, email, onEmailChange, code, onCodeChang
         <Input size="lg" icon="mail" type="email" name="email" autoComplete="email" autoCapitalize="none" spellCheck={false} autoFocus disabled={disabled} value={email} onValueChange={onEmailChange} />
       </FormField>
       {withCode && (
-      <FormField label={T.code} error={errors.code}>
+      <FormField label={T.code} error={errors.code} help={T.codeHelp}>
         <div className="gp-inline">
           <Input
             size="lg"
@@ -108,8 +113,8 @@ export function EmailCodeFields({ scene, email, onEmailChange, code, onCodeChang
             name="email_code"
             inputMode="numeric"
             autoComplete="one-time-code"
-            maxLength={emailCodeLength(scene)}
-            placeholder={T.codePlaceholder(emailCodeLength(scene))}
+            maxLength={EMAIL_CODE_MAX}
+            placeholder={T.codePlaceholder}
             disabled={disabled}
             value={code}
             onValueChange={(v) => onCodeChange(v.replace(/\D/g, ''))}

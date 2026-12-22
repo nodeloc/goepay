@@ -55,6 +55,7 @@ GoePay 是一个单一二进制，前端页面和数据库迁移脚本都内嵌�
 | `GOEPAY_TRUSTED_PROXIES` | 反向代理的 IP 或网段。**不设置就不会采信任何代理头**，所有请求的来源 IP 都会是反向代理的地址，按 IP 的限流与黑名单会失效。`prod` 下只监听本机地址却没有设置它时启动会打一条警告 |
 | `GOEPAY_ALLOW_PRIVATE_NOTIFY`、`GOEPAY_ENABLE_MOCK_CHANNEL` | 保持 `false`（`prod` 下开启会拒绝启动） |
 | `GOEPAY_DEV_SMS_ENDPOINT`、`GOEPAY_DEV_WECHAT_OPEN_BASE`、`GOEPAY_DEV_WECHAT_API_BASE` | 仅开发联调用，生产不要设置（`prod` 下设置会拒绝启动） |
+| `GOEPAY_NOTIFY_WORKERS`、`GOEPAY_NOTIFY_MERCHANT_WORKERS` | 可选。商户回调的总并发（默认 16）与单个商户的并发上限（默认为总并发的 1/4）。某个商户的回调地址很慢时，可以调低后者 |
 | `GOEPAY_IP2REGION_V4`、`GOEPAY_IP2REGION_V6` | 可选。IP 归属地离线库路径，默认工作目录下的 `./data/ip2region_v4.xdb`、`./data/ip2region_v6.xdb`，见[第 10 节](#10-日常运维)「IP 归属地库」。systemd 部署请写绝对路径 |
 | `GOEPAY_METRICS_ADDR` | 可选，默认关闭。`/metrics` 与本机健康检查的独立监听地址，**只能是本机或内网地址**，见[第 10 节](#10-日常运维)「监控与健康检查」。`prod` 下配置为非回环地址会拒绝启动，除非同时设置 `GOEPAY_METRICS_ALLOW_REMOTE=true` |
 | `GOEPAY_METRICS_ALLOW_REMOTE` | 默认 `false`。确认指标端口所在的网络只有监控系统能访问（内网网段、容器网络并有防火墙 / 安全组限制）后，才设为 `true` 以允许 `GOEPAY_METRICS_ADDR` 监听非回环地址 |
@@ -253,7 +254,7 @@ GoePay 自己只讲 HTTP，HTTPS 由前面的反向代理负责。仓库里有�
 
 其它建议：
 
-- 请求体上限设为 2MB 左右即可（GoePay 自身的上限是 1MB，证书等内容以文本形式提交）。
+- 请求体上限设为 2MB 左右即可（GoePay 自身的上限是 1MB，证书等内容以文本形式提交）。例外是进件材料上传 `/admin/api/applyments/upload` 与 `/merchant/api/applyments/upload`：单个文件最大 5MB，这两个地址要放宽到 7MB，否则较大的证件照片会被代理以 413 拒绝。两份示例都已按此配置；沿用旧版示例的站点请补上。
 - 管理后台（`/admin`）可以在代理层加一道来源 IP 白名单，两份示例里都有注释掉的写法。
 - HSTS 等安全响应头由 GoePay 在生产模式下自行下发，代理层不要重复添加。
 - 如果前面还有 CDN，要把 CDN 的回源地址段也纳入「可信代理」的考虑，并确认 CDN 不会缓存接口响应。支付回调建议不走 CDN。
@@ -342,6 +343,33 @@ docker compose up -d
   是平台的另一个收款账户的，改为单独建一条通道。升级前可以用这条查询找出涉及的通道（参数是密文，需要到后台逐个查看填了哪些项）：
   `SELECT s.id, s.channel_id, s.merchant_id, s.name FROM sub_channels s JOIN channels c ON c.id = s.channel_id WHERE c.mode = 0;`
 - 支付宝、微信（V2 / V3）、易支付上游的支付结果现在必须带有大于 0 的人民币金额，否则不入账并记录风控事件；标价币种不是人民币的交易同样不入账。正常交易不受影响。
+
+**升级到含迁移 `0019_money_fixes` 的版本时注意**：
+
+- 迁移给 `ps_order_items`、`refunds`、`transfers`、`merchant_group_terms` 加列（不重写表），回填发生过分账回退的少量明细，并替换账本对账函数。
+- **代付与结算打款只能使用平台代收通道**：系统设置里各代付方式的默认通道如果是商户直清通道，升级后不能再打款，请先改成平台代收通道。
+- 已归入批次的结算单只能线下打款，不能再在后台在线打款。
+- 升级前因退款失败而挂账的分账款，无法判断是否已补付给接收方，一律按「已处理」对待，对账会留下差额提示，请人工核对：
+  `SELECT share_no, id, resettled FROM ps_order_items WHERE resettled > 0;`（升级后执行）
+- `refund_query` / `transfer_query` 任务在整个通道都查询失败时会显示为失败，这是对原有故障的如实提示，请检查对应通道的参数。
+
+**升级到含迁移 `0020_refund_reason` 的版本时注意**：
+
+- 迁移给 `refunds` 表加一列 `reason`（带常量默认值，不重写表）。
+- **平台代收通道下的子通道不能再改变收款方**：子商户号（`sub_mchid` / `sub_mch_id`）、商户授权令牌（`app_auth_token`）、卖家支付宝用户 ID（`appmchid`）
+  只能用在商户直清通道下，否则钱直接进了商户账户、平台又给商户记一遍余额。子商户 AppID 不受影响。
+  升级后这类子通道不再参与选路（新订单改用平台通道的参数），已选定它但还没付款的订单不能再发起支付；已经付款的照常验签、查单、退款。
+- **子通道的收款凭证必须成套**：只覆盖了一部分必填凭证的子通道（例如只换了支付宝公钥、只换了 AppID）停止使用，它名下的订单在补齐之前
+  也不能验签、查单和退款。没有填写的选填凭证（微信 V2 的商户证书、V3 的微信支付公钥）不再沿用平台通道的，需要的请在子通道里填写。
+- 排查方法：后台子通道列表与详情会显示停用原因（`config_error`），日志里每个受影响的子通道有一条「已停止」告警。
+  升级前可以先列出需要逐个查看的子通道（参数是密文，要到后台看填了哪些项）；`mode` 为 0 是平台代收，1 是商户直清：
+  `SELECT s.id, s.channel_id, c.plugin, c.mode, s.merchant_id, s.name FROM sub_channels s JOIN channels c ON c.id = s.channel_id WHERE s.status = 1 ORDER BY c.mode, c.id;`
+- **BEpusdt 通道的「计价法币」只支持人民币**：设成其它法币的通道不能下单，也不再接受支付结果。升级前先停用这类通道、等未付款的订单结束，
+  再把计价法币改为人民币：`SELECT id, name, status FROM channels WHERE plugin = 'bepusdt';`
+- Stripe、PayPal 设置了汇率的通道，没有外币报价的旧订单不再自动入账，会记风控事件；到上游后台核对后，用管理接口
+  `POST /orders/{trade_no}/settle-foreign` 处理（见 CONSOLE_API_ADMIN.md）。
+- 同一个上游单号记在两笔已支付的订单上时，两笔都不能自动退款，需要到上游核实：
+  `SELECT api_trade_no, array_agg(trade_no) FROM orders WHERE api_trade_no <> '' AND status <> 0 GROUP BY api_trade_no HAVING count(*) > 1;`
 
 **回退**：迁移只有向前的脚本，没有自动的向后迁移。需要回退到旧版本时，用升级前的数据库备份恢复。因此升级务必先备份，并尽量安排在低峰期。
 

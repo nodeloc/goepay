@@ -130,6 +130,18 @@ func (c *config) orderQuote(o *channel.Order) (*channel.FX, error) {
 	return c.quote(o.Amount)
 }
 
+// Quote 实现 channel.Quoter：网关在下单之前取得报价并保存，Submit 随后使用同一份报价。
+func (p *Plugin) Quote(ch *channel.Channel, o *channel.Order) (*channel.FX, error) {
+	if ch == nil || o == nil {
+		return nil, errors.New("paypal: 报价请求不完整")
+	}
+	c, err := loadConfig(ch)
+	if err != nil {
+		return nil, err
+	}
+	return c.orderQuote(o)
+}
+
 // refundAmount 生成部分退款的金额对象：优先使用网关按下单时的报价折算好的外币金额；
 // 订单的外币报价与通道当前的收款货币不一致（下单后改过货币）时拒绝。
 func (c *config) refundAmount(req *channel.RefundRequest) (*amountJSON, error) {

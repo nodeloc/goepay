@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
-	"time"
 
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
@@ -71,9 +70,9 @@ const mailPasswordResetBody = `{{define "body"}}
 
 const mailResetBlockedBody = `{{define "body"}}
 <p style="margin:0 0 12px 0;">你好，</p>
-<p style="margin:0 0 16px 0;">有人在尝试找回商户号 <strong>{{.MerchantID}}</strong> 的登录密码时，连续多次输错验证码。为保护账号安全，该账号的「找回密码」已于 {{.Time}} 起暂停 {{.Hours}} 小时。</p>
+<p style="margin:0 0 16px 0;">有人在尝试找回商户号 <strong>{{.MerchantID}}</strong> 的登录密码时，连续多次输错验证码。为保护账号安全，系统已于 {{.Time}} 暂停输错次数过多的来源，并加强了该账号的验证码。</p>
 <p style="margin:0 0 16px 0;">你的密码<strong>没有</strong>被修改，现有的登录不受影响。</p>
-<p style="margin:0;color:#8a94a3;">如果是你本人在操作，请在暂停结束后重新获取验证码；急需找回密码可以联系平台处理。如果不是你本人，无需任何操作——但请不要把收到的验证码告诉任何人。</p>
+<p style="margin:0;color:#8a94a3;">你仍然可以照常找回密码：重新获取验证码，并在同一个浏览器里填写即可。如果不是你本人在操作，无需任何处理——但请不要把收到的验证码告诉任何人。</p>
 {{end}}`
 
 var (
@@ -99,7 +98,6 @@ type mailData struct {
 	Bindings   []string // 密码已重置邮件：仍然有效的第三方登录绑定
 	KeyLogin   bool     // 密码已重置邮件：是否开启了密钥登录
 	Reclaimed  bool     // 密码已重置邮件：本次同时收回了账号（清除旧的登录方式与凭据）
-	Hours      int      // 找回密码暂停提醒：暂停时长
 }
 
 func (s *Service) mailBase(ctx context.Context, subject string) mailData {
@@ -171,14 +169,13 @@ func identityName(provider string) string {
 	return ""
 }
 
-// resetBlockedMail 生成「找回密码已暂停」提醒邮件。
+// resetBlockedMail 生成「有人在尝试找回密码」提醒邮件。
 func (s *Service) resetBlockedMail(ctx context.Context, merchantID int64) (Message, error) {
-	d := s.mailBase(ctx, "找回密码已暂停")
+	d := s.mailBase(ctx, "有人在尝试找回你的密码")
 	d.MerchantID = merchantID
 	d.Time = s.d.Now().In(model.Location).Format("2006-01-02 15:04")
-	d.Hours = int(codeLockFor / time.Hour)
-	text := fmt.Sprintf("你好，\n\n有人在尝试找回商户号 %d 的登录密码时，连续多次输错验证码。为保护账号安全，该账号的「找回密码」已于 %s 起暂停 %d 小时。\n你的密码没有被修改，现有的登录不受影响。\n如果不是你本人在操作，无需任何操作，但请不要把收到的验证码告诉任何人。\n\n%s",
-		merchantID, d.Time, d.Hours, d.Site)
+	text := fmt.Sprintf("你好，\n\n有人在尝试找回商户号 %d 的登录密码时，连续多次输错验证码。为保护账号安全，系统已于 %s 暂停输错次数过多的来源，并加强了该账号的验证码。\n你的密码没有被修改，现有的登录不受影响；你仍然可以照常找回密码。\n如果不是你本人在操作，无需任何操作，但请不要把收到的验证码告诉任何人。\n\n%s",
+		merchantID, d.Time, d.Site)
 	return render(tplResetBlocked, d, text)
 }
 

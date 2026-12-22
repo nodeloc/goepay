@@ -248,6 +248,17 @@ type myApplyBody struct {
 	MchType        string         `json:"mch_type"`
 	Info           map[string]any `json:"info"`
 	Submit         bool           `json:"submit"`
+	Password       string         `json:"password"` // submit 为 true 时必填：当前登录密码
+}
+
+// applyReauth 二次验证登录密码：提交进件、签约 / 授权、启停收款都会决定货款进谁的账户，只凭会话不够。
+// 不通过时输出响应并返回 false。
+func (h *handler) applyReauth(w http.ResponseWriter, r *http.Request, password string) bool {
+	if err := h.a.Account.Reauth(r.Context(), current(r).ID, password, httpx.ClientIP(r)); err != nil {
+		httpx.Fail(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (h *handler) myApplySaved(w http.ResponseWriter, r *http.Request, a *model.ApplyMerchant, err error) {
@@ -263,6 +274,9 @@ func (h *handler) myApplyCreate(w http.ResponseWriter, r *http.Request) {
 	var in myApplyBody
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if in.Submit && !h.applyReauth(w, r, in.Password) {
 		return
 	}
 	a, err := h.a.Applyment.Create(r.Context(), applyment.SaveInput{
@@ -281,6 +295,9 @@ func (h *handler) myApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if in.Submit && !h.applyReauth(w, r, in.Password) {
+		return
+	}
 	m := current(r)
 	id := pathID(r, "id")
 	a, err := h.a.Applyment.Update(r.Context(), id, m.ID, applyment.SaveInput{MchType: in.MchType, Info: in.Info, Submit: in.Submit}, m)
@@ -290,8 +307,18 @@ func (h *handler) myApplyUpdate(w http.ResponseWriter, r *http.Request) {
 	h.myApplySaved(w, r, a, err)
 }
 
-// POST /applyments/{id}/submit
+// POST /applyments/{id}/submit {password}
 func (h *handler) myApplySubmit(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := httpx.BindJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if !h.applyReauth(w, r, in.Password) {
+		return
+	}
 	id := pathID(r, "id")
 	a, err := h.a.Applyment.Submit(r.Context(), id, current(r).ID)
 	if a != nil {
@@ -310,37 +337,45 @@ func (h *handler) myApplyQuery(w http.ResponseWriter, r *http.Request) {
 	h.myApplyOut(w, r, a)
 }
 
-// POST /applyments/{id}/op {op}
+// POST /applyments/{id}/op {op, password}。url 是本次操作新生成的签约 / 授权链接（没有时为空）。
 func (h *handler) myApplyOp(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Op string `json:"op"`
+		Op       string `json:"op"`
+		Password string `json:"password"`
 	}
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if !h.applyReauth(w, r, in.Password) {
+		return
+	}
 	id := pathID(r, "id")
-	a, msg, err := h.a.Applyment.Operate(r.Context(), id, current(r).ID, in.Op)
+	res, err := h.a.Applyment.Operate(r.Context(), id, current(r).ID, in.Op)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	applyAudit(r, h, "op", id, map[string]any{"op": in.Op})
-	v, err := h.a.Applyment.View(r.Context(), a, true)
+	v, err := h.a.Applyment.View(r.Context(), res.Row, true)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.OK(w, map[string]any{"msg": msg, "applyment": v.Applyment, "form": v.Form, "info": v.Info, "operations": v.Operations})
+	httpx.OK(w, map[string]any{"msg": res.Msg, "url": res.URL, "applyment": v.Applyment, "form": v.Form, "info": v.Info, "operations": v.Operations})
 }
 
-// POST /applyments/{id}/pay-status {enabled}
+// POST /applyments/{id}/pay-status {enabled, password}
 func (h *handler) myApplyPayStatus(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Enabled bool `json:"enabled"`
+		Enabled  bool   `json:"enabled"`
+		Password string `json:"password"`
 	}
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if !h.applyReauth(w, r, in.Password) {
 		return
 	}
 	id := pathID(r, "id")

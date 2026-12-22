@@ -12,6 +12,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/service/auth"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/store"
@@ -381,8 +382,8 @@ func (s *Service) ResetPasswordResult(ctx context.Context, in ResetPasswordInput
 		if err := auth.ValidatePassword(in.Password); err != nil {
 			return nil, err
 		}
-		onLock := func() { s.notifyResetBlocked(ctx, email, "") }
-		if err := s.verifyCodeAs(ctx, SceneReset, email, strings.TrimSpace(in.EmailCode), errBadCode, onLock); err != nil {
+		onAlert := func() { s.notifyResetBlocked(ctx, email, "") }
+		if err := s.verifyCodeAs(ctx, SceneReset, email, strings.TrimSpace(in.EmailCode), errBadCode, onAlert); err != nil {
 			return nil, feed(email, err)
 		}
 		m, err = store.MerchantGetByEmail(ctx, s.d.Pool, email)
@@ -480,7 +481,7 @@ func (s *Service) loginMethods(ctx context.Context, merchantID int64) (bindings 
 	return bindings, keyLogin
 }
 
-// notifyResetBlocked 在找回密码因验证码连续错误被暂停时，给账号主人发一封提醒邮件（后台发送，失败只记日志）。
+// notifyResetBlocked 在找回密码的验证码连续输错过多时，给账号主人发一封提醒邮件（后台发送，失败只记日志）。
 // email 与 phone 二选一：按手机号找回时发到该手机号所属账号的邮箱。账号不存在或没有邮箱时什么也不做。
 func (s *Service) notifyResetBlocked(ctx context.Context, email, phone string) {
 	mailer, mode := s.mailerFor(ctx)
@@ -488,7 +489,7 @@ func (s *Service) notifyResetBlocked(ctx context.Context, email, phone string) {
 		return
 	}
 	s.bg.Add(1)
-	go func() {
+	safego.Go(s.d.Logger, "account: 发送找回密码暂停提醒", func() {
 		defer s.bg.Done()
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
@@ -511,9 +512,9 @@ func (s *Service) notifyResetBlocked(ctx context.Context, email, phone string) {
 		}
 		msg.To = *m.Email
 		if err := mailer.Send(sctx, msg); err != nil {
-			s.d.Logger.WarnContext(ctx, "account: 找回密码暂停提醒邮件发送失败", "merchant_id", m.ID, "err", err)
+			s.d.Logger.WarnContext(ctx, "account: 找回密码提醒邮件发送失败", "merchant_id", m.ID, "err", err)
 		}
-	}()
+	})
 }
 
 // RequireVerifiedEmail 在绑定第三方账号 / 手机号、开启密钥登录之前调用：账号的邮箱从未验证过归属、

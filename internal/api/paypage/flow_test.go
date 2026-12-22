@@ -381,6 +381,16 @@ func TestReturnWithReturnerPlugin(t *testing.T) {
 	if e.order(other.TradeNo).Status != model.OrderUnpaid {
 		t.Fatal("另一笔订单不应受影响")
 	}
+
+	// 回归：同一订单每分钟只处理有限次跳转参数，超出后不再调用插件（页面照常显示，等异步通知或查单）
+	third, ret3 := mk()
+	for i := 0; i < 10; i++ {
+		wantStatus(t, e.get(ret3+args("forged", third.TradeNo, "paid")), http.StatusOK)
+	}
+	wantStatus(t, e.get(ret3+args("valid", third.TradeNo, "paid")), http.StatusOK)
+	if e.order(third.TradeNo).Status != model.OrderUnpaid {
+		t.Fatal("超过次数后不应再处理跳转参数")
+	}
 }
 
 // 已关闭、已超时的订单给出明确提示，不再发起支付。

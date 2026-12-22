@@ -704,6 +704,25 @@ func TestReturnTradeNoComesFromUpstream(t *testing.T) {
 	}
 }
 
+// 回跳参数里的 token 与下单时保存的 PayPal 订单号不一致：不请求上游，更不扣款。
+func TestReturnRejectsForeignToken(t *testing.T) {
+	s := newPPServer(t)
+	s.reply("POST /v2/checkout/orders/"+testOrderID+"/capture", 201, completedOrder())
+	p, _ := newPlugin(s.srv.Client())
+	req := returnReq(testChannel(s.srv.URL), testOrderID)
+	req.APITradeNo = "ANOTHERORDER12345"
+	if res, err := p.Return(ctx, req); bizError(err) == nil || res != nil {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	if n, _ := s.stats(); n != 0 || s.keys() != "" {
+		t.Fatalf("不应请求上游：%s", s.keys())
+	}
+	req.APITradeNo = testOrderID
+	if res, err := p.Return(ctx, req); err != nil || res.Paid == nil {
+		t.Fatalf("一致时应照常扣款：%+v %v", res, err)
+	}
+}
+
 func TestReturnRejectsBadToken(t *testing.T) {
 	s := newPPServer(t)
 	p, _ := newPlugin(s.srv.Client())

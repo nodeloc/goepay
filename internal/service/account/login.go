@@ -58,23 +58,35 @@ const dummyKey = "00000000000000000000000000000000"
 //
 // 短信登录、登录票据登录在需要二次验证时返回 *LoginPending（同样是 Code=1002，另带 login_ticket）。
 func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error) {
-	res, err := s.login(ctx, in)
+	res, byPassword, err := s.login(ctx, in)
 	if err == nil && strings.TrimSpace(in.BindTicket) != "" {
-		s.bindAfterLogin(ctx, res, in)
+		if byPassword {
+			s.bindAfterLogin(ctx, res, in)
+		} else {
+			// 绑定等于新增一种长期有效的登录方式，与「安全设置」里的绑定一样必须出示登录密码。
+			// 只拿到接口密钥或一条短信验证码的人不能借此留下后门；票据不核销，可以改用密码登录后再绑定
+			res.BindErr = errBindNeedPassword
+		}
 	}
 	return res, err
 }
 
-func (s *Service) login(ctx context.Context, in LoginInput) (*LoginResult, error) {
+var errBindNeedPassword = model.Rejected("第三方账号未绑定：请使用账号密码登录来完成绑定，或登录后在「安全设置」中绑定")
+
+// login 按入参选择登录方式；byPassword 表示本次出示了登录密码。
+func (s *Service) login(ctx context.Context, in LoginInput) (res *LoginResult, byPassword bool, err error) {
 	switch {
 	case strings.TrimSpace(in.LoginTicket) != "":
-		return s.loginByTicket(ctx, in)
+		res, err = s.loginByTicket(ctx, in)
 	case strings.TrimSpace(in.Phone) != "" || strings.TrimSpace(in.SMSCode) != "":
-		return s.loginBySMS(ctx, in)
+		res, err = s.loginBySMS(ctx, in)
 	case in.PID != 0 || in.Key != "":
-		return s.loginByKey(ctx, in)
+		res, err = s.loginByKey(ctx, in)
+	default:
+		res, err = s.loginByPassword(ctx, in)
+		byPassword = true
 	}
-	return s.loginByPassword(ctx, in)
+	return res, byPassword, err
 }
 
 // 登录限速对象（见 auth 包 throttle.go）：客户端提交的账号串只落在「登录」用途里，

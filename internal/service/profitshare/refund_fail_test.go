@@ -125,7 +125,7 @@ func TestRefundFailUndoesReturns(t *testing.T) {
 	if p := e.payable(); p != yuan("30.00") {
 		t.Fatalf("多退的 30 元仍欠接收方，应记在分账待付：%s", p)
 	}
-	e.verifyLedger(model.AcctPSPayable)
+	e.verifyLedger()
 
 	// 已归属的回退不会被之后的退款重复认领（否则那笔退款失败时会再冲回一次）
 	first := e.share(o.TradeNo).Returns[0].RefundNo
@@ -136,7 +136,17 @@ func TestRefundFailUndoesReturns(t *testing.T) {
 	if v := e.share(o.TradeNo); v.Returns[0].RefundNo != first || len(v.Returns) != 1 {
 		t.Fatalf("回退单归属不应变化：%+v", v.Returns)
 	}
-	e.verifyLedger(model.AcctPSPayable)
+	// 全额退款成功：接收方没有分到钱，挂在分账待付的 30 元要还给商户，商户余额恰好为 0
+	if b := e.balance(); b != 0 {
+		t.Fatalf("全额退款后余额应为 0：%s", b)
+	}
+	if p := e.payable(); p != 0 {
+		t.Fatalf("全额退款后分账待付应清零：%s", p)
+	}
+	if it := e.share(o.TradeNo).Items[0]; it.Owed != 0 || it.OwedMerchant != 0 {
+		t.Fatalf("明细不应再有欠付：%+v", it)
+	}
+	e.verifyLedger()
 }
 
 // 退款处理中时分账已按调低后的金额完成，之后退款查询失败：无法恢复分账，少分的金额从商户余额扣回、记分账待付。
@@ -176,7 +186,17 @@ func TestRefundFailAfterShareDoneDebitsMerchant(t *testing.T) {
 	if e.riskCount(model.RiskPSReturnFail) == 0 {
 		t.Fatal("应记风控事件提示人工补分")
 	}
-	e.verifyLedger(model.AcctPSPayable)
+	e.verifyLedger()
+
+	// 再退 50 成功：接收方只应得 15（已分到），挂账的 15 元退回商户：70 + 15 - 50 = 35
+	e.exec(`UPDATE channels SET config = $1 WHERE id = $2`, `{"secret":"`+mockSecret+`"}`, e.ch.ID)
+	e.a.Trade.InvalidateChannels(e.ctx)
+	e.mustRefund(o, yuan("50.00"))
+	e.wantMoney("35.00", "0.00")
+	// 退掉剩下的 50：回退已分出的 15，余额 0
+	e.mustRefund(o, 0)
+	e.wantMoney("0.00", "0.00")
+	e.verifyLedger()
 }
 
 func (e *env) exec(sql string, args ...any) {

@@ -637,6 +637,52 @@ func TestPlatformCertRefresh(t *testing.T) {
 	}
 }
 
+// 下载失败后要间隔一段时间再试；换了密钥则立即重试。
+func TestPlatformCertBackoffAfterFailure(t *testing.T) {
+	s := newWxServer(t)
+	clk := &clock{now: fixedNow}
+	s.now = clk.Now
+	s.noSign = true
+	p := newPlugin(s.srv.Client())
+	p.deps.Now = clk.Now
+	ch := certChannel(t, s.srv.URL)
+	notify := func(ch *channel.Channel) error {
+		_, err := p.Notify(context.Background(), signedNotify(t, ch, paidTransaction(), notifyOpt{ts: clk.Now()}))
+		return err
+	}
+	var first error
+	for i := 0; i < 5; i++ {
+		err := notify(ch)
+		if err == nil {
+			t.Fatal("应失败")
+		}
+		if first == nil {
+			first = err
+		} else if err.Error() != first.Error() {
+			t.Fatalf("等待期内应返回同样的原因：%v / %v", err, first)
+		}
+	}
+	if n := s.count("GET /v3/certificates"); n != 1 {
+		t.Fatalf("失败后一分钟内不应重复下载, got %d", n)
+	}
+	// 改过凭证：不必等待
+	changed := certChannel(t, s.srv.URL)
+	changed.Config["apiv3_key"] = strings.Repeat("k", 32)
+	_ = notify(changed)
+	if n := s.count("GET /v3/certificates"); n != 2 {
+		t.Fatalf("换了凭证应立即重试, got %d", n)
+	}
+	// 过了间隔、上游恢复：重新下载并通过
+	s.noSign = false
+	clk.add(61 * time.Second)
+	if err := notify(ch); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.count("GET /v3/certificates"); n != 3 {
+		t.Fatalf("下载次数 = %d", n)
+	}
+}
+
 func TestPlatformCertFailures(t *testing.T) {
 	cases := []struct {
 		name    string

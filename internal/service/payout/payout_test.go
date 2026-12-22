@@ -621,14 +621,16 @@ func TestCreateTransferOutcomes(t *testing.T) {
 			t.Fatalf("%+v %v", got, err)
 		}
 	}
-	_, err = e.a.Payout.FailTransfer(e.ctx, tr.BizNo, "x")
+	_, err = e.a.Payout.FailTransfer(e.ctx, tr.BizNo, "x", true)
 	wantBiz(t, err, 409)
 	if e.balance(m.ID) != 79800 {
 		t.Fatalf("失败只应退回一次：%s", e.balance(m.ID))
 	}
 
-	// 一直处理中 → 管理员作废，并发调用只退一次
-	tr, _ = e.a.Payout.CreateTransfer(e.ctx, e.input(m, ch, "pendingforever@example.com", 10000))
+	// 上游查不到结果 → 管理员核实后作废，并发调用只退一次
+	flaky.set(lostTransfer, notFoundQuery)
+	tr, _ = e.a.Payout.CreateTransfer(e.ctx, e.input(m, e.flakyChannel(), "payee@example.com", 10000))
+	e.backdate(tr.BizNo)
 	if got, _ := e.a.Payout.SyncTransfer(e.ctx, tr.BizNo); got.Status != model.TransferProcessing {
 		t.Fatalf("%+v", got)
 	}
@@ -638,7 +640,7 @@ func TestCreateTransferOutcomes(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = e.a.Payout.FailTransfer(e.ctx, tr.BizNo, "上游确认未出款")
+			_, _ = e.a.Payout.FailTransfer(e.ctx, tr.BizNo, "上游确认未出款", true)
 		}()
 	}
 	wg.Wait()
@@ -882,12 +884,14 @@ func TestPaySettle(t *testing.T) {
 	}
 
 	// 处理中 → 管理员作废代付单：结算单退回待结算
-	st = mk("pendingforever@example.com")
-	_, tr, err = e.a.Payout.PaySettle(e.ctx, st.ID, ch.ID)
+	st = mk("payee@example.com")
+	flaky.set(lostTransfer, notFoundQuery)
+	_, tr, err = e.a.Payout.PaySettle(e.ctx, st.ID, e.flakyChannel().ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.a.Payout.FailTransfer(e.ctx, tr.BizNo, ""); err != nil {
+	e.backdate(tr.BizNo)
+	if _, err := e.a.Payout.FailTransfer(e.ctx, tr.BizNo, "", true); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = store.SettlementGet(e.ctx, pool, st.ID); got.Status != model.SettlePending {

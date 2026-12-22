@@ -267,7 +267,7 @@ func TestTransfers(t *testing.T) {
 
 	// 处理中（transfer_query 任务）
 	pend, err := store.TransfersProcessing(ctx, pool, time.Now().Add(-time.Minute), 10)
-	if err != nil || len(pend) != 1 || pend[0].BizNo != p2.BizNo {
+	if err != nil || len(pend) != 1 || pend[0].No != p2.BizNo {
 		t.Fatalf("%d %v", len(pend), err)
 	}
 	if pend, _ := store.TransfersProcessing(ctx, pool, time.Now().Add(time.Minute), 0); len(pend) != 3 {

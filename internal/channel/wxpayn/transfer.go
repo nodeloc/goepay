@@ -177,7 +177,7 @@ func (p *Plugin) TransferQuery(ctx context.Context, req *channel.TransferRequest
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.notFound() && !ae.unknownOutcome() {
-			return &channel.TransferResult{Status: channel.StatusProcessing,
+			return &channel.TransferResult{Status: channel.StatusProcessing, NotFound: true,
 				Msg: "微信查无此转账单，结果未知：请使用原单号重新发起或人工核实"}, nil
 		}
 		return nil, err

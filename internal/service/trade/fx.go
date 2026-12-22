@@ -19,8 +19,10 @@ import (
 
 // 外币收款（Stripe、PayPal 等配置了结算货币 / 汇率的通道）：
 //
-//   - 下单：插件经 PayResult.FX 报告本次下单的币种、外币金额（最小货币单位）与汇率，网关存进订单 ext.fx；
+//   - 下单：请求上游之前向插件取得报价（channel.Quoter）——币种、外币金额（最小货币单位）与汇率，存进订单 ext.fx；
+//     没有实现 Quoter 的插件在下单成功后经 PayResult.FX 报告；
 //   - 入账：通知 / 查单回报的外币金额（PaidInfo.ForeignAmount）必须与 ext.fx 完全一致，币种也必须一致；
+//     没有报价、又没有可核对的人民币金额时一律不入账，由管理员核实后经 SettleForeign 处理；
 //   - 退款：按 ext.fx 的「外币金额 / 人民币实付」比例折算，每笔退款折算出的外币金额记在 ext.fx_refunds[退款单号]，
 //     同一退款单号重试时不变；累计退款等于实付时最后一笔取剩余的全部外币，保证各笔之和不超过、也不少于实收。
 //
@@ -78,7 +80,8 @@ func (s *Service) saveFX(ctx context.Context, o *model.Order, fx *channel.FX) (*
 // checkPaidAmount 核对上游回报的实付金额（MarkPaid 事务内调用）。返回非空字符串表示不一致，内容用于风控记录。
 //
 //   - 上游给出了人民币金额（Amount > 0）：必须等于订单实付；
-//   - 上游给出了外币金额：订单记录了外币报价时币种与金额都必须一致；没有报价的（升级前下单的旧订单）放行并告警；
+//   - 上游给出了外币金额：订单记录了外币报价时币种与金额都必须一致；没有报价、
+//     也没有核对过人民币金额的，视为不一致——外币金额本身证明不了买家付够了钱（旧订单见 SettleForeign）；
 //   - 插件声明了 Info.ReportsAmount（总能给出金额）却两者都没有可核对的：视为不一致；
 //   - 其它（插件不保证提供金额、且没有回报）：不核对，保持原有行为。
 func (s *Service) checkPaidAmount(ctx context.Context, o *model.Order, paid channel.PaidInfo) string {
@@ -93,10 +96,10 @@ func (s *Service) checkPaidAmount(ctx context.Context, o *model.Order, paid chan
 		fx := orderFX(o.Ext)
 		switch {
 		case fx == nil:
-			// 升级前已经下单（拿到了支付链接）的旧订单没有外币报价，无从核对：放行并告警，便于事后人工核对
-			s.d.Logger.WarnContext(ctx, "trade: 订单没有下单时的外币报价，无法核对上游外币实收金额",
-				"trade_no", o.TradeNo, "currency", paid.Currency, "foreign_amount", paid.ForeignAmount)
-			verified = true
+			if !verified {
+				return fmt.Sprintf("订单 %s 没有下单时的外币报价，无法核对上游通知的实收 %d %s，请人工核实后处理",
+					o.TradeNo, paid.ForeignAmount, strings.ToUpper(paid.Currency))
+			}
 		case !strings.EqualFold(paid.Currency, fx.Currency) || paid.ForeignAmount != fx.Minor:
 			return fmt.Sprintf("订单 %s 下单时外币金额 %d %s，上游通知实收 %d %s",
 				o.TradeNo, fx.Minor, strings.ToUpper(fx.Currency), paid.ForeignAmount, strings.ToUpper(paid.Currency))
@@ -108,6 +111,55 @@ func (s *Service) checkPaidAmount(ctx context.Context, o *model.Order, paid chan
 		return "订单 " + o.TradeNo + " 的上游支付结果没有可核对的实付金额（通道应当提供金额）"
 	}
 	return ""
+}
+
+// SettleForeign 由管理员确认一笔没有外币报价的旧订单：currency / minor 是管理员在上游后台核对过的实收币种与金额
+// （最小货币单位）。
+//
+// 它不凭管理员的输入直接入账：先向上游查单，只有上游确认已支付、且币种与金额和管理员填写的完全一致，
+// 才把它记为订单的报价并走正常的入账流程。已有报价的订单不能用它绕过核对。
+func (s *Service) SettleForeign(ctx context.Context, tradeNo, currency string, minor int64) (*model.Order, error) {
+	currency = strings.ToLower(strings.TrimSpace(currency))
+	if len(currency) != 3 || minor <= 0 {
+		return nil, model.BadRequest("请填写上游实收的币种（三位字母）与金额（最小货币单位）")
+	}
+	o, err := store.OrderGet(ctx, s.d.Pool, tradeNo)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, model.NotFound("订单不存在")
+		}
+		return nil, err
+	}
+	switch {
+	case o.Status != model.OrderUnpaid:
+		return o, model.ErrOrderPaid
+	case o.ChannelID == 0:
+		return o, model.Rejected("订单尚未选择支付通道，无法查单")
+	case orderFX(o.Ext) != nil:
+		return o, model.Rejected("订单已有下单时的外币报价，请使用补单")
+	}
+	_, plugin, ch, err := s.channelFor(ctx, o)
+	if err != nil {
+		return o, err
+	}
+	q, ok := plugin.(channel.Querier)
+	if !ok {
+		return o, model.Rejected("当前支付通道不支持查单")
+	}
+	paid, err := q.Query(ctx, ch, channelOrder(o))
+	if err != nil {
+		return o, s.upstreamError(ctx, "查单", tradeNo, err)
+	}
+	if paid == nil {
+		return o, model.Rejected("上游没有查到这笔订单的支付记录")
+	}
+	if paid.ForeignAmount != minor || !strings.EqualFold(paid.Currency, currency) {
+		return o, model.Rejected("上游实收为 %d %s，与填写的不一致", paid.ForeignAmount, strings.ToUpper(paid.Currency))
+	}
+	if _, err := s.saveFX(ctx, o, &channel.FX{Currency: currency, Minor: minor}); err != nil {
+		return o, err
+	}
+	return s.MarkPaid(ctx, tradeNo, *paid)
 }
 
 // reportsAmount 判断通道插件是否声明了「总能给出实付金额」。

@@ -72,7 +72,7 @@ func TestRegisterAll(t *testing.T) {
 	RegisterAll(channel.Deps{}, false)
 }
 
-// 平台代收通道下子通道可以覆盖的参数是一份白名单（Input.SubIdent）：只有收款主体的标识，没有任何凭证。
+// 平台代收通道下子通道可以覆盖的参数是一份白名单（Input.SubIdent 且不改变收款方，即没有 Input.SubPayee）：只有收款主体的标识，没有任何凭证。
 // 新增可覆盖项时默认不在其中（只能用于商户直清通道）；确实要加进白名单时在这里登记，并确认它既不参与
 // 请求签名，也不参与通知验签。
 func TestSubIdentWhitelist(t *testing.T) {
@@ -86,6 +86,13 @@ func TestSubIdentWhitelist(t *testing.T) {
 		"wxpayn": "sub_mchid,sub_appid",
 		"mock":   "refund_result,sub_mchid,app_auth_token",
 		"epay":   "", "paypal": "", "stripe": "", "bepusdt": "",
+	}
+	// 会改变收款方的标识：只有商户直清通道的子通道能覆盖
+	wantPayee := map[string]string{
+		"alipay": "appmchid,app_auth_token",
+		"wxpay":  "sub_mch_id",
+		"wxpayn": "sub_mchid",
+		"mock":   "sub_mchid,app_auth_token",
 	}
 	// 这些键是验签 / 签名所用的凭证，任何时候都不能进白名单
 	credentials := map[string]bool{
@@ -112,14 +119,28 @@ func TestSubIdentWhitelist(t *testing.T) {
 			continue
 		}
 		if got := strings.Join(ident, ","); got != exp {
-			t.Errorf("%s: 平台代收通道下子通道可覆盖的参数 = %q，期望 %q", info.Name, got, exp)
+			t.Errorf("%s: 标识类参数 = %q，期望 %q", info.Name, got, exp)
+		}
+		var payee, free []string
+		for _, in := range info.Inputs {
+			if in.SubPayee && !in.SubIdent {
+				t.Errorf("%s: 参数 %s 标了 SubPayee 却没有标 SubIdent", info.Name, in.Key)
+			}
+			if in.SubPayee {
+				payee = append(payee, in.Key)
+			} else if in.SubIdent {
+				free = append(free, in.Key)
+			}
+		}
+		if got := strings.Join(payee, ","); got != wantPayee[info.Name] {
+			t.Errorf("%s: 会改变收款方的参数 = %q，期望 %q", info.Name, got, wantPayee[info.Name])
 		}
 		var forPlatform []string
 		for _, in := range info.SubInputsFor(false) {
 			forPlatform = append(forPlatform, in.Key)
 		}
-		if got := strings.Join(forPlatform, ","); got != exp {
-			t.Errorf("%s: SubInputsFor(false) = %q，期望 %q", info.Name, got, exp)
+		if got := strings.Join(forPlatform, ","); got != strings.Join(free, ",") {
+			t.Errorf("%s: SubInputsFor(false) = %q，期望 %q", info.Name, got, free)
 		}
 		if len(info.SubInputsFor(true)) != len(info.SubInputs()) {
 			t.Errorf("%s: 商户直清通道下应可覆盖全部 Sub 项", info.Name)

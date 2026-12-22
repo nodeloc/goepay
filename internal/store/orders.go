@@ -45,6 +45,17 @@ func OrderGetByAPITradeNo(ctx context.Context, q db.Querier, apiTradeNo string) 
 		ORDER BY created_at DESC LIMIT 1`, apiTradeNo)
 }
 
+// OrdersPaidByAPITradeNo 返回除 exceptTradeNo 之外、记录了同一上游单号的已支付过的订单（命中 orders_api_trade_no_idx），至多 limit 条。
+func OrdersPaidByAPITradeNo(ctx context.Context, q db.Querier, apiTradeNo, exceptTradeNo string, limit int) ([]model.Order, error) {
+	if apiTradeNo == "" {
+		return nil, nil
+	}
+	return getAll[model.Order](ctx, q, `
+		SELECT `+cols[model.Order]()+` FROM orders
+		WHERE api_trade_no = $1 AND api_trade_no <> '' AND trade_no <> $2 AND status <> 0
+		ORDER BY created_at, trade_no LIMIT $3`, apiTradeNo, exceptTradeNo, limit)
+}
+
 // OrderGetByUpstreamNo 按「发给上游通道的商户订单号」查询订单（上游通知 / 投诉等只带回这个单号时用）。
 //
 // 上游订单号是 orders.upstream_no；该列为空的订单（未设置前缀时下的单）就是 trade_no 本身。带前缀的单号形如
@@ -152,6 +163,16 @@ func OrderSetChannel(ctx context.Context, q db.Querier, tradeNo string, expect R
 func OrderMergeExt(ctx context.Context, q db.Querier, tradeNo string, patch json.RawMessage) (bool, error) {
 	return hit(ctx, q, `UPDATE orders SET ext = ext || $2::jsonb WHERE trade_no = $1 AND status = 0`,
 		tradeNo, jsonOr(patch, "{}"))
+}
+
+// OrderSetIntercepted 设置 / 清除订单的「已拦截」标记（ext.intercepted，见 model.Order.Intercepted）。
+func OrderSetIntercepted(ctx context.Context, q db.Querier, tradeNo string, on bool) error {
+	sql := `UPDATE orders SET ext = ext || '{"intercepted":true}'::jsonb WHERE trade_no = $1`
+	if !on {
+		sql = `UPDATE orders SET ext = ext - 'intercepted' WHERE trade_no = $1`
+	}
+	_, err := q.Exec(ctx, sql, tradeNo)
+	return err
 }
 
 // OrderSetFXRefund 在订单 ext.fx_refunds 里记下一笔退款折算的外币金额（键为平台退款单号）。

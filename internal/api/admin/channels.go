@@ -530,6 +530,18 @@ func (h *handler) channelUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if cur.Mode == model.ChannelModeDirect && c.Mode != model.ChannelModeDirect {
+		// 进件得到的子通道由上游直接结算给商户：改成平台代收后，同一笔钱还会再计入商户余额
+		used, err := store.ChannelUsedByApplyments(r.Context(), h.a.Pool, cur.ID)
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		if used {
+			httpx.Fail(w, r, model.Rejected("该通道已用于商户进件，不能改为「平台代收」：请另建一条平台代收的通道"))
+			return
+		}
+	}
 	f := store.Fields{
 		"pay_type_id": c.PayTypeID, "name": c.Name, "mode": c.Mode, "rate_bp": c.RateBP, "cost_bp": c.CostBP, "status": c.Status,
 		"app_types": c.AppTypes, "pay_min": c.PayMin, "pay_max": c.PayMax, "day_limit": c.DayLimit, "day_max_orders": c.DayMaxOrders,

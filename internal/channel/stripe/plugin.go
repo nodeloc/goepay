@@ -78,5 +78,6 @@ func (p *Plugin) Info() channel.Info {
 			"所选支付方式需已在 Stripe 账户中开通，且支持所填的结算货币。",
 		ReportsAmount:    true,
 		WebhookByChannel: true,
+		GlobalTradeNo:    true,
 	}
 }

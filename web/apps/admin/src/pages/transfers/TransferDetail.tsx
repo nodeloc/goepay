@@ -20,7 +20,9 @@ const T = {
   syncOk: (s: number) => (s === 0 ? '上游仍在处理中' : s === 1 ? '已同步：代付成功' : '已同步：代付失败，扣款已退回'),
   fail: '人工作废',
   failTitle: '人工作废代付单',
-  failWarn: '仅在已向上游确认「该笔代付没有出款」后使用！作废后代付单置为失败、商户扣款原路退回；由结算打款产生的，结算单同时退回待结算。如上游实际已出款，作废会造成资金损失。',
+  failWarn: '作废前系统会先向上游查询：已付款或仍在处理中的不能作废。作废后代付单置为失败、商户扣款原路退回；由结算打款产生的，结算单同时退回待结算。',
+  failForce: '已核实未出款',
+  failForceHint: '仅当上游查不到这笔代付、或无法查询时才需要勾选：请先到上游后台核实确实没有出款。如实际已出款，作废会造成资金损失。',
   failReason: '作废原因',
   failReasonPh: '如：已联系上游确认未出款',
   failOk: '已作废，扣款已退回',
@@ -38,6 +40,7 @@ const T = {
   created: '创建时间',
   paid: '完成时间',
   result: '上游结果',
+  confirmPackage: '收款确认凭据',
   money: '金额',
   amount: '代付金额',
   fee: '手续费',
@@ -115,8 +118,10 @@ function View({ d, path }: { d: Detail; path: string }) {
       tone: 'danger',
       submitText: T.fail,
       description: <Alert tone="danger">{T.failWarn}</Alert>,
-      fields: [{ name: 'reason', label: T.failReason, type: 'textarea', required: true, maxLength: 200, rows: 2, placeholder: T.failReasonPh }],
-      onSubmit: (v) => api.post<Detail>(`${path}/fail`, { reason: v.reason }),
+      fields: [{ name: 'reason', label: T.failReason, type: 'textarea', required: true, maxLength: 200, rows: 2, placeholder: T.failReasonPh },
+        { name: 'force', label: T.failForce, type: 'checkbox', help: T.failForceHint },
+      ],
+      onSubmit: (v) => api.post<Detail>(`${path}/fail`, { reason: v.reason, force: !!v.force }),
     });
     if (x) {
       setData(path, x);
@@ -190,6 +195,7 @@ function View({ d, path }: { d: Detail; path: string }) {
                   { label: T.created, value: formatTime(t.created_at) },
                   { label: T.paid, value: formatTime(t.paid_at) },
                   { label: T.result, value: t.result || '-', wide: true },
+                  ...(t.confirm_package ? [{ label: T.confirmPackage, value: t.confirm_package, mono: true, wide: true }] : []),
                 ]}
               />
             </Card>

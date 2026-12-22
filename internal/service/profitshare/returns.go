@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -99,8 +100,14 @@ func (s *Service) returnSharesTracked(ctx context.Context, shareNo string, remai
 	}
 	var failed, processing []string
 	for i := range created {
-		r, err := s.callReturn(ctx, &created[i])
+		r, err := s.callReturn(ctx, &created[i], false)
 		if err != nil {
+			// 退款不会发起：还没向上游发出的回退不再发出，否则任务会替一笔不存在的退款继续回退
+			for _, x := range created[i+1:] {
+				if serr := s.settleReturn(ctx, x.ReturnNo, model.PSReturnFailed, "", "前一笔回退出错，未发起"); serr != nil {
+					s.d.Logger.ErrorContext(ctx, "profitshare: 作废未发起的分账回退失败", "return_no", x.ReturnNo, "err", serr)
+				}
+			}
 			return nos, err
 		}
 		switch r.Status {
@@ -175,11 +182,15 @@ func (s *Service) SyncReturn(ctx context.Context, returnNo string) (*model.PSRet
 	if r.Status != model.PSReturnProcessing {
 		return r, nil
 	}
-	return s.callReturn(ctx, r)
+	return s.callReturn(ctx, r, true)
 }
 
 // callReturn 调用上游回退并收敛回退单。
-func (s *Service) callReturn(ctx context.Context, r *model.PSReturn) (*model.PSReturn, error) {
+//
+// resync 表示这张回退单之前已经请求过上游、结果未知：此时本地的确定性错误（参数、密钥、通道配置等，请求没有发出）
+// 只说明这一次没查成，不代表上一次没有回退成功，必须保持处理中，只有上游明确返回失败才算失败。
+// 首次请求（resync 为 false）时，确定没有发出的请求直接记为失败。
+func (s *Service) callReturn(ctx context.Context, r *model.PSReturn, resync bool) (*model.PSReturn, error) {
 	ps, err := store.PSOrderGet(ctx, s.d.Pool, r.ShareNo)
 	if err != nil {
 		return nil, err
@@ -188,16 +199,27 @@ func (s *Service) callReturn(ctx context.Context, r *model.PSReturn) (*model.PSR
 	if err != nil {
 		return nil, err
 	}
-	up, err := s.upstreamOf(ctx, ps.TradeNo)
-	if err != nil {
-		return nil, err
-	}
-	recv, err := s.receiverOf(it)
-	if err != nil {
-		return nil, err
-	}
 	uctx, cancel := detach(ctx)
 	defer cancel()
+	up, err := s.upstreamOf(ctx, ps.TradeNo)
+	var recv channel.PSReceiver
+	if err == nil {
+		recv, err = s.receiverOf(it)
+	}
+	if err != nil {
+		if resync {
+			return nil, err
+		}
+		s.d.Logger.ErrorContext(ctx, "profitshare: 分账回退未发起", "return_no", r.ReturnNo, "err", err)
+		msg := "支付通道或接收方信息不可用"
+		if be, ok := model.AsBizError(err); ok {
+			msg = be.Msg
+		}
+		if err := s.settleReturn(uctx, r.ReturnNo, model.PSReturnFailed, "", msg); err != nil {
+			return nil, err
+		}
+		return store.PSReturnGet(uctx, s.d.Pool, r.ReturnNo)
+	}
 	res, uerr := up.sharer.ProfitShareReturn(uctx, &channel.ProfitShareReturnRequest{
 		Channel: up.ch, Order: channelOrder(up.order), ReturnNo: r.ReturnNo, ShareNo: ps.RequestNo(),
 		APIShareNo: ps.APIShareNo, Receiver: recv, Amount: r.Amount, Desc: "订单退款，分账回退",
@@ -209,7 +231,7 @@ func (s *Service) callReturn(ctx context.Context, r *model.PSReturn) (*model.PSR
 		outcome = model.PSReturnSuccess
 	case uerr == nil && res != nil && res.Status == channel.StatusFailed:
 		outcome, msg = model.PSReturnFailed, chutilFirst(res.Msg, "上游拒绝回退")
-	case uerr != nil && isDefinite(uerr):
+	case uerr != nil && isDefinite(uerr) && !resync:
 		outcome, msg = model.PSReturnFailed, errText(uerr)
 	case uerr != nil:
 		s.d.Logger.WarnContext(ctx, "profitshare: 分账回退结果未知，保持处理中", "return_no", r.ReturnNo, "err", uerr)
@@ -224,7 +246,12 @@ func (s *Service) callReturn(ctx context.Context, r *model.PSReturn) (*model.PSR
 	return store.PSReturnGet(uctx, s.d.Pool, r.ReturnNo)
 }
 
+// orphanReturnAfter：退款联动的回退单创建后这么久仍未归属任何退款，说明当时的退款已经中断（如进程退出），按退款未生成处理。
+// 正常流程里前置回退到退款事务只隔几秒到几十秒。
+const orphanReturnAfter = 10 * time.Minute
+
 // settleReturn 在事务内收敛回退单（加锁顺序：分账单 → 回退单 → 商户）。幂等：回退单已不在处理中时什么都不做。
+// 为退款做的回退在退款已放弃之后才成功的，退回商户的钱随即按 parkAbortedTx 挂为欠接收方。
 func (s *Service) settleReturn(ctx context.Context, returnNo string, outcome int16, apiNo, msg string) error {
 	now := s.now()
 	return db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
@@ -289,23 +316,47 @@ func (s *Service) settleReturn(ctx context.Context, returnNo string, outcome int
 		if _, err := store.PSOrderUpdate(ctx, tx, ps.ShareNo, psf); err != nil {
 			return err
 		}
-		if ps.ChannelMode == model.ChannelModeDirect {
-			return nil // 直清通道：钱回到商户自己的上游账户，平台账本不记
+		if all {
+			ps.Status = model.PSReturned
 		}
-		if !reserves(ps.ChannelMode, it.Bearer) {
-			// 平台承担：钱回到平台代收通道，冲减平台承担的分账。借 通道待清算 / 贷 平台承担的分账
-			_, err := s.d.Ledger.Post(ctx, tx, ledger.Entry{
-				BizType: model.JournalPSReturned, BizNo: returnNo, MerchantID: ps.MerchantID, Memo: "分账回退（平台承担部分）" + returnNo,
-				Lines: []ledger.Line{ledger.Dr(ledger.Clearing(ps.ChannelID), r.Amount), ledger.Cr(model.AcctExpProfitShare, r.Amount)},
-			})
+		if err := s.creditReturnTx(ctx, tx, ps, it, r); err != nil {
 			return err
 		}
-		// 商户承担：钱回到平台代收通道，退回商户余额。借 通道待清算 / 贷 商户可用余额
-		_, err = s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
-			MerchantID: ps.MerchantID, Direction: model.DirIncome, Amount: r.Amount,
-			BizType: model.BalProfitShareReturn, TradeNo: ps.TradeNo, Remark: "分账回退退回 " + returnNo,
-			BizNo: returnNo, Lines: []ledger.Line{ledger.Dr(ledger.Clearing(ps.ChannelID), r.Amount)},
+		if r.Source != model.PSReturnByRefund {
+			return nil
+		}
+		aborted := r.RefundNo == "-"
+		if r.RefundNo == "" && now.Sub(r.CreatedAt) > orphanReturnAfter {
+			if err := store.PSReturnsDisown(ctx, tx, []string{returnNo}); err != nil {
+				return err
+			}
+			aborted = true
+		}
+		if !aborted {
+			return nil // 属于进行中的退款
+		}
+		return s.parkAbortedTx(ctx, tx, ps)
+	})
+}
+
+// creditReturnTx 为一张回退成功的回退单记账。
+func (s *Service) creditReturnTx(ctx context.Context, tx pgx.Tx, ps *model.PSOrder, it *model.PSOrderItem, r *model.PSReturn) error {
+	if ps.ChannelMode == model.ChannelModeDirect {
+		return nil // 直清通道：钱回到商户自己的上游账户，平台账本不记
+	}
+	if !reserves(ps.ChannelMode, it.Bearer) {
+		// 平台承担：钱回到平台代收通道，冲减平台承担的分账。借 通道待清算 / 贷 平台承担的分账
+		_, err := s.d.Ledger.Post(ctx, tx, ledger.Entry{
+			BizType: model.JournalPSReturned, BizNo: r.ReturnNo, MerchantID: ps.MerchantID, Memo: "分账回退（平台承担部分）" + r.ReturnNo,
+			Lines: []ledger.Line{ledger.Dr(ledger.Clearing(ps.ChannelID), r.Amount), ledger.Cr(model.AcctExpProfitShare, r.Amount)},
 		})
 		return err
+	}
+	// 商户承担：钱回到平台代收通道，退回商户余额。借 通道待清算 / 贷 商户可用余额
+	_, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
+		MerchantID: ps.MerchantID, Direction: model.DirIncome, Amount: r.Amount,
+		BizType: model.BalProfitShareReturn, TradeNo: ps.TradeNo, Remark: "分账回退退回 " + r.ReturnNo,
+		BizNo: r.ReturnNo, Lines: []ledger.Line{ledger.Dr(ledger.Clearing(ps.ChannelID), r.Amount)},
 	})
+	return err
 }

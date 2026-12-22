@@ -78,6 +78,10 @@ func (s *Service) MerchantReturnURL(ctx context.Context, o *model.Order) (string
 	if o.BizType != model.BizAPI || o.Status == model.OrderUnpaid {
 		return o.ReturnURL, nil
 	}
+	if o.Intercepted() {
+		// 被拦截并退款的订单：不能给买家签名的支付成功参数（拿去请求 notify_url 就能骗商户发货），由平台结果页收尾
+		return "", nil
+	}
 	params, err := s.NotifyParams(ctx, o)
 	if err != nil {
 		return "", err

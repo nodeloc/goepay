@@ -19,7 +19,7 @@
 //
 // 以上接口与报文已在 BEpusdt v1.24.4 上实测；查询订单接口是较新的版本才有的，旧版本上查单与关单不可用（回调不受影响）。
 //
-// 金额：订单金额以法币（默认人民币）原样交给 BEpusdt，由它按自己的汇率换算成加密货币数量并锁定收款地址；
+// 金额：订单金额以人民币原样交给 BEpusdt，由它按自己的汇率换算成加密货币数量并锁定收款地址；
 // 回调 / 查单里的法币金额与订单金额核对一致才入账。加密货币数量由 BEpusdt 决定（同一地址上金额相同的订单会被
 // 错开一个最小单位），所以插件不向网关报告外币报价（PayResult.FX），只在日志里记录实付数量与链上交易哈希。
 //
@@ -63,13 +63,12 @@ var tradeTypes = []string{
 	"tron.trx", "ethereum.eth", "bsc.bnb", "ton.gram",
 }
 
-// fiats 是 BEpusdt 支持的计价法币。
+// fiats 是可选的计价法币：只有人民币。
+//
+// BEpusdt 自身还支持 USD / EUR / GBP / JPY，但平台订单金额是人民币，换成别的法币等于把 10 元当作 10 美元去收，
+// 回调里的数字却仍与订单金额相同，会按 1:1 入账。填了其它法币的通道不能下单，也不接受它的支付结果。
 var fiats = []channel.Option{
 	{Value: "CNY", Label: "人民币 (CNY)"},
-	{Value: "USD", Label: "美元 (USD)"},
-	{Value: "EUR", Label: "欧元 (EUR)"},
-	{Value: "GBP", Label: "英镑 (GBP)"},
-	{Value: "JPY", Label: "日元 (JPY)"},
 }
 
 // Info 返回插件描述。
@@ -87,7 +86,7 @@ func (p *Plugin) Info() channel.Info {
 				Note: "币种.网络，如 usdt.trc20、usdt.bep20、usdc.polygon、tron.trx，完整列表见 BEpusdt 文档。" +
 					"留空时：通道的支付方式调用值本身就是交易类型（如 usdt.trc20）则使用它，否则使用 " + defaultTradeType},
 			{Key: "fiat", Label: "计价法币", Type: channel.InputSelect, Default: "CNY", Options: fiats,
-				Note: "订单金额按哪种法币交给 BEpusdt 换算。平台订单金额是人民币，一般保持人民币"},
+				Note: "平台订单金额是人民币，只能使用人民币计价"},
 			{Key: "rate", Label: "订单汇率", Type: channel.InputText,
 				Note: "可留空，使用 BEpusdt 自己的汇率。固定汇率填数字（如 7.4）；在最新汇率上浮动：~1.02 上浮 2%、~0.97 下浮 3%、+0.3 加 0.3、-0.2 减 0.2"},
 			{Key: "address", Label: "指定收款钱包", Type: channel.InputText,

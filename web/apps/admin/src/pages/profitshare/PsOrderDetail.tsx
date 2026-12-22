@@ -44,6 +44,7 @@ const T = {
   colRate: '比例',
   colAmount: '金额',
   colReturned: '已回退 / 回退中',
+  colOwed: '欠付 / 已补付',
   colStatus: '状态',
   colErr: '原因',
   returns: '回退记录',
@@ -59,6 +60,7 @@ const T = {
     cancel: { label: '取消分账', title: '取消这张分账单？', body: '取消后不再分账，预扣的金额退回商户余额，并随即尝试解冻上游冻结的资金。', ok: '已取消' },
     return: { label: '全部回退', title: '把已分出的金额全部回退？', body: '每个接收方生成一张回退单，向上游请求把分出的钱退回；回退全部成功后状态为「已回退」。', ok: '已提交回退' },
     finish: { label: '解冻资金', title: '解冻上游的剩余冻结资金？', body: '用于「待解冻」或「解冻失败」的分账单；结果未知时任务会继续重试。', ok: '已提交解冻' },
+    'resolve-owed': { label: '登记已补付', title: '确认已把欠付的钱补给接收方？', body: '退款失败后，已回退或少分的钱仍欠接收方。请先在系统外（如上游商户平台）把「欠付」金额付给接收方，再在这里登记。登记后同一订单再次退款时，这笔钱不会退给商户；没有实际付款请勿登记。', ok: '已登记补付' },
   },
 };
 
@@ -79,6 +81,7 @@ function available(o: PsOrder): Op[] {
   if (o.status === 1) ops.push('query');
   if (o.status === 2) ops.push('return');
   if (o.finish_status === 1 || o.finish_status === 3) ops.push('finish');
+  if (o.items?.some((it) => moneyToNumber(it.owed) > 0)) ops.push('resolve-owed');
   return ops;
 }
 
@@ -90,7 +93,7 @@ function View({ o, path }: { o: PsOrder; path: string }) {
 
   const run = async (op: Op) => {
     const m = T.ops[op];
-    if (!(await confirm({ title: m.title, content: m.body, confirmText: m.label, tone: op === 'cancel' || op === 'return' ? 'danger' : 'primary' }))) return;
+    if (!(await confirm({ title: m.title, content: m.body, confirmText: m.label, tone: op === 'cancel' || op === 'return' || op === 'resolve-owed' ? 'danger' : 'primary' }))) return;
     setBusy(op);
     try {
       const next = await api.post<PsOrder>(`${path}/${op}`, {});
@@ -121,6 +124,7 @@ function View({ o, path }: { o: PsOrder; path: string }) {
     { key: 'rate', title: T.colRate, align: 'right', render: (it) => formatRate(it.rate_bp) },
     { key: 'amt', title: T.colAmount, align: 'right', render: (it) => <Money value={it.amount} /> },
     { key: 'ret', title: T.colReturned, align: 'right', render: (it) => <TwoLine top={formatMoney(it.returned)} bottom={moneyToNumber(it.in_return) > 0 ? formatMoney(it.in_return) : undefined} /> },
+    { key: 'owed', title: T.colOwed, align: 'right', render: (it) => <TwoLine top={formatMoney(it.owed)} bottom={moneyToNumber(it.resettled) > 0 ? formatMoney(it.resettled) : undefined} /> },
     { key: 'st', title: T.colStatus, render: (it) => <Tag tone={PS_ITEM_TONE[it.status] ?? 'neutral'}>{it.status_text}</Tag> },
     { key: 'err', title: T.colErr, wrap: true, render: (it) => it.err_msg || '-' },
   ];
@@ -167,7 +171,7 @@ function View({ o, path }: { o: PsOrder; path: string }) {
           ops.length > 0 ? (
             <Can perm={P.psOperate}>
               {ops.map((op) => (
-                <Button key={op} variant={op === 'submit' || op === 'query' ? 'primary' : op === 'cancel' || op === 'return' ? 'danger' : undefined} loading={busy === op} disabled={busy !== null && busy !== op} onClick={() => void run(op)}>
+                <Button key={op} variant={op === 'submit' || op === 'query' ? 'primary' : op === 'cancel' || op === 'return' || op === 'resolve-owed' ? 'danger' : undefined} loading={busy === op} disabled={busy !== null && busy !== op} onClick={() => void run(op)}>
                   {T.ops[op].label}
                 </Button>
               ))}

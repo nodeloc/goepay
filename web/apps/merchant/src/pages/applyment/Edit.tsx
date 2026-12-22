@@ -2,6 +2,7 @@ import { Alert, ApplyEditor, ApplyExtView, ButtonLink, Card, applyEditable, useP
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { Async } from '../../components/Async';
 import { DetailHead } from '../../components/DetailHead';
+import { useSensitive } from '../../components/useSensitive';
 import { useGet, useInvalidate } from '../../lib/query';
 
 const T = {
@@ -29,16 +30,19 @@ function NewForm() {
   const [sp] = useSearchParams();
   const navigate = useNavigate();
   const invalidate = useInvalidate();
+  const [authorize, dialog] = useSensitive();
   const channelId = Number(sp.get('channel') ?? '');
   const mchType = sp.get('mch_type') ?? undefined;
   return (
     <>
+      {dialog}
       <DetailHead backTo="/applyment/channels" backLabel={T.back} title={T.newTitle} sub={T.newSub} />
       <Card>
         {!channelId ? (
           <Alert tone="warning">{T.noChannel}</Alert>
         ) : (
           <ApplyEditor
+            authorize={authorize}
             channelId={channelId}
             mchType={mchType}
             onSaved={(id, submitted) => {
@@ -66,9 +70,11 @@ function EditLoader({ id }: { id: string }) {
 function EditForm({ d }: { d: ApplymentDetail }) {
   const navigate = useNavigate();
   const invalidate = useInvalidate();
+  const [authorize, dialog] = useSensitive();
   const a = d.applyment;
   return (
     <>
+      {dialog}
       <DetailHead backTo={`/applyment/records/${a.id}`} backLabel={T.backDetail} title={T.editTitle} sub={`${a.apply_no} · ${a.apply_channel_name}`} />
       <Card>
         {!applyEditable(a.status, a.submitting) ? (
@@ -77,6 +83,7 @@ function EditForm({ d }: { d: ApplymentDetail }) {
           <>
             {a.status === 5 && <ApplyExtView a={a} form={d.form} />}
             <ApplyEditor
+              authorize={authorize}
               channelId={a.apply_channel_id}
               applymentId={a.id}
               mchType={a.mch_type}

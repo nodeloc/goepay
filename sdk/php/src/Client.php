@@ -232,6 +232,11 @@ class Client
      */
     public function verifyNotify(array $params): bool
     {
+        // 平台的 RSA 密钥由所有商户共用：别的商户收到的真实通知签名同样有效，必须核对 pid
+        $pid = $params['pid'] ?? null;
+        if (!is_scalar($pid) || (string) $pid !== $this->pid) {
+            return false;
+        }
         $signType = $params['sign_type'] ?? null;
         if ($signType === 'RSA') {
             return $this->platformPublicKey !== null && Sign::rsaVerify($params, $this->platformPublicKey);

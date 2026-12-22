@@ -61,6 +61,13 @@ func ApplyChannelInUse(ctx context.Context, q db.Querier, id int64) (bool, error
 	return scalar[bool](ctx, q, `SELECT EXISTS (SELECT 1 FROM apply_merchants WHERE apply_channel_id = $1)`, id)
 }
 
+// ChannelUsedByApplyments 判断支付通道是否用于商户进件：有进件渠道关联它，或它下面有进件创建的子通道
+// （进件渠道之后改为关联别的通道时，已创建的子通道仍在原通道下）。
+func ChannelUsedByApplyments(ctx context.Context, q db.Querier, channelID int64) (bool, error) {
+	return scalar[bool](ctx, q, `SELECT EXISTS (SELECT 1 FROM apply_channels WHERE channel_id = $1)
+		OR EXISTS (SELECT 1 FROM apply_merchants a JOIN sub_channels s ON s.id = a.sub_channel_id WHERE s.channel_id = $1)`, channelID)
+}
+
 func int64sOr(v []int64) []int64 {
 	if v == nil {
 		return []int64{}

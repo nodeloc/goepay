@@ -55,12 +55,14 @@ func GroupTermGetForUpdate(ctx context.Context, q db.Querier, merchantID int64) 
 // GroupTermUpsert 写入（存在则覆盖）商户的用户组期限。
 func GroupTermUpsert(ctx context.Context, q db.Querier, t *model.GroupTerm) error {
 	_, err := q.Exec(ctx, `
-		INSERT INTO merchant_group_terms (merchant_id, group_id, fallback_group_id, unit_price, unit_days, started_at, expire_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+		INSERT INTO merchant_group_terms (merchant_id, group_id, fallback_group_id, unit_price, unit_days, started_at, expire_at,
+			paid_value, value_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
 		ON CONFLICT (merchant_id) DO UPDATE
 		SET group_id = EXCLUDED.group_id, fallback_group_id = EXCLUDED.fallback_group_id, unit_price = EXCLUDED.unit_price,
-		    unit_days = EXCLUDED.unit_days, started_at = EXCLUDED.started_at, expire_at = EXCLUDED.expire_at, updated_at = now()`,
-		t.MerchantID, t.GroupID, t.FallbackGroupID, t.UnitPrice, t.UnitDays, t.StartedAt, t.ExpireAt)
+		    unit_days = EXCLUDED.unit_days, started_at = EXCLUDED.started_at, expire_at = EXCLUDED.expire_at,
+		    paid_value = EXCLUDED.paid_value, value_at = EXCLUDED.value_at, updated_at = now()`,
+		t.MerchantID, t.GroupID, t.FallbackGroupID, t.UnitPrice, t.UnitDays, t.StartedAt, t.ExpireAt, t.PaidValue, t.ValueAt)
 	return err
 }
 

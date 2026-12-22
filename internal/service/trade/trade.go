@@ -104,21 +104,26 @@ func New(d Deps) *Service {
 // CreateOrderInput 是下单入参（验签与参数格式校验由 gateway 完成，这里做业务校验、选路、计费、落库）。
 type CreateOrderInput struct {
 	MerchantID  int64
-	BizType     int16          // model.BizAPI / BizRecharge / BizQRCode / BizTest
-	PayType     string         // 支付方式调用值（alipay / wxpay …）；空串 = 收银台，由买家稍后选择
-	OutTradeNo  string         // 商户订单号（同一商户唯一）
-	Name        string         // 商品名
-	Amount      money.Amount   // 订单金额
-	NotifyURL   string         // 异步通知地址（充值 / 测试等内部订单可空）
-	ReturnURL   string         // 同步跳转地址
-	Param       string         // 业务扩展参数，回调时原样返回
-	SignVersion int16          // model.SignV1 / SignV2，决定回调签名方式
-	ClientIP    string         // 买家 IP
-	Device      string         // 买家设备：pc / mobile / wechat / alipay / qq
-	Domain      string         // 来源域名（授权域名校验用）
-	FeeMode     *int16         // nil = 使用商户配置；否则 model.FeeModeMerchant / FeeModeBuyer
-	ChannelID   int64          // 0 = 自动选路；>0 = 指定通道（仅内部/后台场景允许）
-	Ext         map[string]any // 写入 orders.ext 的扩展信息
+	BizType     int16        // model.BizAPI / BizRecharge / BizQRCode / BizTest
+	PayType     string       // 支付方式调用值（alipay / wxpay …）；空串 = 收银台，由买家稍后选择
+	OutTradeNo  string       // 商户订单号（同一商户唯一）
+	Name        string       // 商品名
+	Amount      money.Amount // 订单金额
+	NotifyURL   string       // 异步通知地址（充值 / 测试等内部订单可空）
+	ReturnURL   string       // 同步跳转地址
+	Param       string       // 业务扩展参数，回调时原样返回
+	SignVersion int16        // model.SignV1 / SignV2，决定回调签名方式
+	ClientIP    string       // 买家 IP
+
+	// ClientIPReported 表示 ClientIP 是商户在请求里填的（clientip 参数），不是本站看到的来源地址：
+	// 按 IP 的下单限速此时只在该商户范围内计数，商户填什么都影响不到别的商户的买家。
+	ClientIPReported bool
+
+	Device    string         // 买家设备：pc / mobile / wechat / alipay / qq
+	Domain    string         // 来源域名（授权域名校验用）
+	FeeMode   *int16         // nil = 使用商户配置；否则 model.FeeModeMerchant / FeeModeBuyer
+	ChannelID int64          // 0 = 自动选路；>0 = 指定通道（仅内部/后台场景允许）
+	Ext       map[string]any // 写入 orders.ext 的扩展信息
 
 	// SubChannelID 可选（追加字段）：商户指定使用自己的某个子通道（商户 API 的 channel_id 参数）；0 = 自动。
 	// 子通道必须属于该商户且已启用，其所属通道须与支付方式匹配，否则下单失败。ChannelID > 0 时忽略。

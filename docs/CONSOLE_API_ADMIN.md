@@ -241,17 +241,19 @@
 | 通道 | `POST /channels`、`PUT /channels/{id}`、`POST /channels/{id}/status`、`POST /channels/{id}/copy`、`DELETE /channels/{id}`、`POST /channels/{id}/test`、`PUT /channels/{id}/features` |
 | 子通道 | `POST /sub-channels`、`PUT /sub-channels/{id}`、`POST /sub-channels/{id}/status`、`POST /sub-channels/{id}/review`、`DELETE /sub-channels/{id}` |
 | 公众号 / 小程序 | `POST /wx-accounts`、`PUT /wx-accounts/{id}`、`DELETE /wx-accounts/{id}` |
+| 进件申请 | `POST /applyments/{id}/submit`、`POST /applyments/{id}/op`、`POST /applyments/{id}/pay-status`、`PUT /applyments/{id}/merchant`、`PUT /applyments/{id}/status`，以及 `submit = true` 的 `POST /applyments`、`PUT /applyments/{id}`（只存草稿不需要） |
 | 进件渠道 | `POST /apply-channels`、`PUT /apply-channels/{id}`、`POST /apply-channels/{id}/status`、`DELETE /apply-channels/{id}` |
 | 结算 | `POST /settlements`、`POST /settlements/auto-run`、`POST /settlements/{id}/complete`、`POST /settlements/{id}/pay`、`POST /settle-batches/{batch_no}/complete` |
 | 代付 | `POST /transfers`、`POST /transfers/{biz_no}/fail` |
-| 分账 | `POST /profit-share/receivers`、`PUT /profit-share/receivers/{id}`、`POST /profit-share/receivers/{id}/reveal`、`POST /profit-share/orders/{share_no}/submit`、`POST /profit-share/orders/{share_no}/return` |
+| 分账 | `POST /profit-share/orders/{share_no}/resolve-owed`、`POST /profit-share/receivers`、`PUT /profit-share/receivers/{id}`、`POST /profit-share/receivers/{id}/reveal`、`POST /profit-share/orders/{share_no}/submit`、`POST /profit-share/orders/{share_no}/return` |
 | 保证金、邀请 | `PUT /deposits/{id}/required`、`POST /deposits/{id}/refund`、`POST /deposits/{id}/offset`、`POST /deposits/{id}/penalty`、`PUT /merchants/{id}/inviter` |
 | 系统 | `PUT /settings`、`DELETE /settings/{key}`、`PUT /jobs/{name}`、`POST /jobs/{name}/run`（仅清理类任务 `cleanup`、`messaging_clean`） |
 
 以下接口沿用各自原有的「每次都在请求体里带本人密码」的做法（字段名见各节），不走宽限期，也不返回 1006：
 商户安全设置（`admin_password`，含编辑商户时改动安全字段）、`POST /merchants/{id}/impersonate`、`POST /platform-key/regenerate`、
 `POST /realname/{id}/reveal`、个人设置里绑定 / 关闭二次验证（均为 `password`）。它们的密码错误同样返回 422 / 1007，校验通过同样会开启本会话的宽限期。
-（`POST /profile/password` 改密校验的是原密码，错误返回 422「原密码不正确」；改密后全部会话下线，需要重新登录。）
+`POST /profile/password` 改密校验的是原密码（字段 `old_password`，开启了二次验证时另带 `totp_code`），错误同样返回 422 / 1007、写审计 `admin.reauth.fail`
+并计入同一套阶梯锁定（429 / 1003）；改密后全部会话下线，需要重新登录。
 
 ## 2. 认证与个人
 
@@ -303,7 +305,8 @@
 
 ### 个人设置
 
-- `POST /profile/password`：`{"old_password": "…", "new_password": "…"}`。成功返回 `{"relogin": true}`，
+- `POST /profile/password`：`{"old_password": "…", "new_password": "…", "totp_code": "123456"}`。`totp_code` 仅在本人开启了二次验证时需要，
+  缺少或不正确返回 422 / 1007 且 `data.totp_required = true`。成功返回 `{"relogin": true}`，
   并吊销该管理员的全部会话（含当前会话）、清除 Cookie，前端应回到登录页。
 - `POST /profile/totp/setup`：`{"password": "当前登录密码"}`。返回
   `{"secret": "BASE32…", "otpauth_url": "otpauth://totp/…", "qr_data_url": "data:image/png;base64,…", "expires_in": 600}`。
@@ -311,7 +314,7 @@
 - `POST /profile/totp/enable`：`{"code": "123456"}`。校验通过后生效，返回 `{"totp_enabled": true}`，其它设备上的会话被下线（当前会话保留）。
   暂存过期返回 422「绑定已过期，请重新生成二维码」。
 - `POST /profile/totp/disable`：`{"password": "…", "code": "123456"}`，返回 `{"totp_enabled": false}`。
-- 密码不正确统一返回 422「登录密码不正确」（`POST /profile/password` 的原密码错误返回 422「原密码不正确」）；动态码不正确返回 422「动态验证码不正确」。
+- 密码不正确统一返回 422 / 1007「登录密码不正确」（含 `POST /profile/password` 的原密码），连续输错被锁定返回 429 / 1003；动态码不正确返回 422「动态验证码不正确」。
 - `GET /profile/login-logs`：分页，项为审计日志（`action` 为 `login` / `login_fail` / `logout`）：
   `{"id": 2, "actor_type": 1, "actor_id": 1, "action": "login", "target": "admin", "detail": {}, "ip": "192.0.2.10", "created_at": "…"}`。
 - `GET /profile/sessions`：`{"items": [{"id": "2d99270a561df4d0", "ip": "192.0.2.10", "ua": "Mozilla/5.0 …", "created_at": "…", "expires_at": "…", "current": true}]}`。
@@ -555,11 +558,23 @@
 | GET | `/orders/{trade_no}` | `order.view` | 订单详情 |
 | POST | `/orders/{trade_no}/refund` | `order.refund` | 退款 |
 | POST | `/orders/{trade_no}/sync` | `order.operate` | 补单（向上游查询并同步状态） |
+| POST | `/orders/{trade_no}/settle-foreign` | `order.operate`（需要二次验证） | 核对外币实收后入账（没有外币报价的旧订单） |
 | POST | `/orders/{trade_no}/renotify` | `order.operate` | 重发商户通知 |
 | POST | `/orders/{trade_no}/freeze` | `order.operate` | 冻结 |
 | POST | `/orders/{trade_no}/unfreeze` | `order.operate` | 解冻 |
 | POST | `/orders/{trade_no}/close` | `order.operate` | 关闭未支付订单 |
 | POST | `/orders/{trade_no}/channel` | `order.operate` | 更换未支付订单的通道（当前返回 501） |
+
+### POST /orders/{trade_no}/settle-foreign
+
+外币收款（Stripe、PayPal）的订单没有下单时的外币报价时，网关不会自动入账。管理员在上游后台核对实收之后提交：
+
+```json
+{"currency": "usd", "foreign_amount": 171}
+```
+
+`foreign_amount` 是最小货币单位的整数（1.71 美元为 171）。接口会先向上游查单，上游确认已支付、且币种与金额和提交的完全一致才入账；
+订单已有报价、上游未支付或不一致时返回 422。成功时返回最新的订单详情。
 
 ### GET /orders
 
@@ -848,6 +863,9 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 `POST /merchants/{id}/impersonate`（仅超管）：`{"password": "管理员自己的登录密码"}`。校验通过后为浏览器写入商户会话 Cookie，
 返回 `{"redirect": "/merchant/"}`，前端跳转即可。商户状态不是「正常」返回 422。该操作在管理员与商户两侧各写一条审计日志。
 
+这种商户会话 30 分钟无操作或满 1 小时即失效，并且每次请求都重新核对签发它的管理员：被停用、不再是超级管理员、改了密码
+或会话版本号变化后立即失效。会话期间在商户中心产生的审计日志，`detail` 带 `impersonated_by`（管理员 ID）与 `impersonated_by_name`。
+
 ### POST /merchants/{id}/balance
 
 ```json
@@ -1060,6 +1078,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
   **生产环境（`GOEPAY_ENV=prod`）必须是 `https://`**。运行时通道插件同样拒绝不合规的地址（`chutil.BaseURL`），且不跟随上游的重定向。
 
 两者都返回通道详情（结构同 `GET /channels/{id}`）。审计日志只记录被修改的密钥字段名（`secrets_changed`），不记录值。
+已有进件渠道或进件子通道使用的通道不能从「商户直清」改为「平台代收」（422）：进件的货款由上游直接结算给商户，再计入余额会重复付款。
 通道的新增、编辑、开关、复制、删除、测试都需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）。
 
 ### 其它操作
@@ -1180,7 +1199,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `POST /settlements/{id}/complete`（请求体可省略）：`{"result": "已线下转账"}`，处理说明最长 200。
 - `POST /settlements/{id}/reject`：`{"reason": "收款账号有误"}`，必填，最长 200。结算金额原路退回商户余额。
 - `POST /settlements/{id}/pay`（请求体可省略）：`{"channel_id": 1}`。经代付通道把 `real_amount` 打给收款账号；
-  `channel_id` 不传时按系统设置里各代付方式的默认通道 / 自动选择。结果：
+  `channel_id` 不传时按系统设置里各代付方式的默认通道 / 自动选择；商户直清通道不能用于打款（422）。已归入批次的结算单走线下打款，返回 422。结果：
   - 上游成功：结算单变为已完成；
   - 上游明确失败：结算单退回待结算，失败原因写入 `result`（可更换通道重试或驳回）——此时接口仍是成功信封，需看 `settlement.status` 与 `transfer.status`；
   - 结果未知：结算单为处理中，由定时任务 `transfer_query` 继续查询收敛。
@@ -1195,6 +1214,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `POST /settle-batches`（请求体可省略）：`{"limit": 500}`。把「待结算且尚未归批」的结算单按 ID 升序归入一个新批次，
   `limit` 不传或 ≤ 0 表示不限。没有可归批的结算单返回 422。返回批次对象。
 - `GET /settle-batches/{batch_no}`：`{"batch": {...}, "items": [结算单列表项]}`。
+- `GET /settle-batches/{batch_no}/export`：CSV，只包含批次内**仍待结算**的结算单（已完成、已驳回、处理中的不导出，避免重复打款）。
 - `POST /settle-batches/{batch_no}/complete`：无请求体。把批次内仍待结算的结算单全部标记已完成，返回 `{"completed": 2}`。
 
 ## 15. 转账付款（代付）
@@ -1216,14 +1236,16 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 ```json
 {"biz_no": "2026010215040500005", "out_biz_no": "", "merchant_id": 1000, "pay_type": "alipay", "channel_id": 1,
  "account": "payee@example.com", "name": "测试收款人", "amount": "40.00", "cost_amount": "41.00", "status": 1,
- "api_order_no": "…", "source": 2, "remark": "", "result": "", "created_at": "…", "paid_at": "…",
+ "api_order_no": "…", "source": 2, "remark": "", "result": "", "created_at": "…", "paid_at": "…", "confirm_package": "",
  "status_text": "成功", "source_text": "管理后台", "merchant_name": "shop@example.com", "channel_name": "通道 A"}
 ```
 
 `cost_amount` 是从商户余额扣除的总额（金额 + 手续费）；平台出资的代付为 `"0.00"`。
+`confirm_package` 是需要收款人确认的转账（微信商家转账）的确认凭据，只在处理中时有值，需交给收款人拉起收款确认。
+`checked_at` 是定时任务最近一次向上游查询的时间（未查过为 null）；退款项同样带有该字段。
 
 `GET /transfers/channels`：`{"items": [{"id": 1, "name": "通道 A", "plugin": "mock", "status": 1, "trans_types": ["alipay", "wxpay", "bank"]}]}`，
-含未开启的通道，前端按 `status` 展示；`trans_types` 是该通道支持的代付方式。
+只列平台代收通道（商户直清通道不能用于代付），含未开启的，前端按 `status` 展示；`trans_types` 是该通道支持的代付方式。
 
 `GET /transfers/{biz_no}`：
 
@@ -1247,7 +1269,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | `pay_type` | 代付方式：`alipay`、`wxpay`、`bank`（以通道的 `trans_types` 为准） |
 | `account`、`name` | 收款账号、收款人姓名 |
 | `amount` | 代付金额 |
-| `channel_id` | 代付通道；不传按系统设置 / 自动选择 |
+| `channel_id` | 代付通道，必须是平台代收通道；不传按系统设置 / 自动选择 |
 | `merchant_id` | 不传或 0：平台出资，不扣任何商户余额。指定商户：从该商户余额扣除「金额 + 手续费」，并**遵守与商户自助代付相同的规则**（平台已开放代付、商户已开通代付、单笔限额、余额足够） |
 | `out_biz_no` | 幂等键（与 `merchant_id` 组合）：重复提交返回已有代付单；同号但金额 / 账号 / 方式不同返回 409 |
 | `remark` | 备注 |
@@ -1261,8 +1283,11 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 - `POST /transfers/{biz_no}/sync`：无请求体。向上游查询并同步状态，返回最新详情。上游查询不成功时返回失败信封，
   同时在 `data` 里带上当前详情（代付单保持处理中）：`{"code": 422, "msg": "查询代付结果失败：…", "data": {"transfer": {...}, "actions": {...}, ...}}`。
-- `POST /transfers/{biz_no}/fail`：`{"reason": "上游确认未出款"}`，必填，最长 200。**确认上游未出款后**才能使用：
-  把代付单置为失败并退回商户扣款；由结算打款产生的同时把结算单退回待结算。只对处理中的代付单生效，重复调用返回 409。
+- `POST /transfers/{biz_no}/fail`：`{"reason": "上游确认未出款", "force": false}`，`reason` 必填，最长 200。
+  把代付单置为失败并退回商户扣款；由结算打款产生的同时把结算单退回待结算。只对处理中的代付单生效，重复调用返回 409。作废前先向上游查询：
+  - 上游已付款：代付单更新为成功，返回 409；上游已失败 / 已关单：按上游结果置为失败，返回详情；
+  - 上游仍在处理（含等待收款人确认）：409，`force` 也不能绕过；
+  - 上游查不到该单、查询不成功或通道不支持查询：409；管理员到上游后台核实没有出款后传 `force: true` 才作废（代付单须已创建 5 分钟以上）。
 - 处理中的代付单由定时任务 `transfer_query` 自动查询收敛，通常无需人工干预。
 
 ## 16. 投诉
@@ -1528,7 +1553,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | 风控（4） | `GET /blacklist`、`POST /blacklist`、`DELETE /blacklist/{id}`、`GET /risk-events` |
 | 系统（21） | `GET /settings`、`PUT /settings`、`DELETE /settings/{key}`、`GET /platform-key`、`POST /platform-key/regenerate`、`GET /announcements`、`POST /announcements`、`PUT /announcements/{id}`、`DELETE /announcements/{id}`、`GET /jobs`、`PUT /jobs/{name}`、`POST /jobs/{name}/run`、`GET /system/info`、`GET /audit-logs`、`GET /admins`、`POST /admins`、`PUT /admins/{id}`、`DELETE /admins/{id}`、`POST /admins/{id}/reset-password`、`POST /admins/{id}/kick`、`POST /admins/{id}/reset-totp` |
 | 商户增值（24，扩展，见第 21 节） | `GET /growth/badges`、`GET /growth/dict`、`GET /merchants/{id}/growth`、`GET /inner-transfers`、`GET /inner-transfers/{transfer_no}`、`GET /group-plans`、`PUT /group-plans/{id}`、`GET /group-orders`、`PUT /merchants/{id}/group-term`、`GET /deposits`、`GET /deposit-records`、`PUT /deposits/{id}/required`、`POST /deposits/{id}/refund`、`POST /deposits/{id}/offset`、`POST /deposits/{id}/penalty`（后三个是同一条路由 `POST /deposits/{id}/{op}`）、`GET /invites`、`PUT /merchants/{id}/inviter`、`GET /invite-rebates`、`POST /invite-rebates/{id}/cancel`、`GET /realname`、`GET /realname/{id}`、`POST /realname/{id}/reveal`、`POST /realname/{id}/approve`、`POST /realname/{id}/reject`、`POST /merchants/{id}/realname/revoke`、`POST /merchants/{id}/realname/exempt` |
-| 分账与子通道（26，扩展，见第 22 节） | `GET /sub-channels`、`GET /sub-channels/pending-count`、`GET /sub-channels/{id}`、`GET /channels/{id}/sub-inputs`、`POST /sub-channels`、`PUT /sub-channels/{id}`、`POST /sub-channels/{id}/status`、`POST /sub-channels/{id}/review`、`DELETE /sub-channels/{id}`、`PUT /channels/{id}/features`、`GET /profit-share/dict`、`GET /profit-share/channels`、`GET /profit-share/receivers`、`POST /profit-share/receivers`、`GET /profit-share/receivers/{id}`、`PUT /profit-share/receivers/{id}`、`DELETE /profit-share/receivers/{id}`、`POST /profit-share/receivers/{id}/reveal`、`GET /profit-share/orders`、`GET /profit-share/orders/{share_no}`、`POST /profit-share/orders/{share_no}/submit`、`POST /profit-share/orders/{share_no}/query`、`POST /profit-share/orders/{share_no}/cancel`、`POST /profit-share/orders/{share_no}/return`、`POST /profit-share/orders/{share_no}/finish`、`POST /profit-share/returns/{return_no}/sync` |
+| 分账与子通道（27，扩展，见第 22 节） | `GET /sub-channels`、`GET /sub-channels/pending-count`、`GET /sub-channels/{id}`、`GET /channels/{id}/sub-inputs`、`POST /sub-channels`、`PUT /sub-channels/{id}`、`POST /sub-channels/{id}/status`、`POST /sub-channels/{id}/review`、`DELETE /sub-channels/{id}`、`PUT /channels/{id}/features`、`GET /profit-share/dict`、`GET /profit-share/channels`、`GET /profit-share/receivers`、`POST /profit-share/receivers`、`GET /profit-share/receivers/{id}`、`PUT /profit-share/receivers/{id}`、`DELETE /profit-share/receivers/{id}`、`POST /profit-share/receivers/{id}/reveal`、`GET /profit-share/orders`、`GET /profit-share/orders/{share_no}`、`POST /profit-share/orders/{share_no}/submit`、`POST /profit-share/orders/{share_no}/query`、`POST /profit-share/orders/{share_no}/cancel`、`POST /profit-share/orders/{share_no}/return`、`POST /profit-share/orders/{share_no}/finish`、`POST /profit-share/orders/{share_no}/resolve-owed`、`POST /profit-share/returns/{return_no}/sync` |
 | 账户与触达（19，扩展，见第 23 节） | `GET /messaging/sms/status`、`POST /messaging/sms/test`、`GET /messaging/sms/logs`、`GET /messaging/notice/config`、`GET /messaging/notice/receivers`、`POST /messaging/notice/receivers`、`PUT /messaging/notice/receivers/{id}`、`DELETE /messaging/notice/receivers/{id}`、`POST /messaging/notice/receivers/{id}/test`、`GET /messaging/notice/subscriptions`、`PUT /messaging/notice/subscriptions/{event}`、`GET /messaging/notice/templates`、`PUT /messaging/notice/templates/{event}`、`DELETE /messaging/notice/templates/{event}`、`POST /messaging/notice/templates/{event}/preview`、`GET /messaging/notice/deliveries`、`POST /messaging/notice/deliveries/{id}/resend`、`GET /merchants/{id}/identities`、`DELETE /merchants/{id}/identities/{provider}` |
 | 统计补充（7，见第 4 节） | `GET /stats/region`、`GET /stats/region/export`、`GET /stats/buyers`、`GET /stats/buyers/export`、`GET /stats/transfers`、`GET /stats/transfers/export`、`GET /stats/complaints` |
 | 财务总账（8，扩展，见第 24 节） | `GET /ledger/accounts`、`GET /ledger/accounts/export`、`GET /ledger/entries`、`GET /ledger/entries/export`、`GET /ledger/entries/{key}`、`GET /ledger/checks`、`POST /ledger/checks`、`POST /ledger/rollup` |
@@ -1693,7 +1718,10 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - **购买**：当前组不是买来的 → 买入新组，到期 = 现在 + 周期数 × 周期天数；购买前所在的组记为回落组。
 - **续费**：购买当前所在且是买来的组 → 在原到期时间上顺延（已过期但还没回落的从现在起算）；永久组不能续费。
 - **更换**（升级或降级）：已有未到期的买来的组时买另一个组 → 新组从现在起算；开启 `group_switch_credit` 时，
-  原组剩余时长按「最近一次购买的周期单价 × 剩余时长 ÷ 周期时长」折算为 `credit` 抵扣新组价格（向下取整到分、不超过新组总价、不找零）；回落组保持最初的那个。
+  原组剩余时长按已付金额折算为 `credit` 抵扣新组价格（向下取整到分、不超过新组总价、不找零）；回落组保持最初的那个。
+- **剩余价值**（到期记录的 `paid_value`，`value_at` 时的金额）：购买时等于总价，随时间线性减少；续费时等于「续费前的剩余价值 + 本次总价」，
+  已付的时长不会按之后的新单价重新定价。后台延长到期时间或改为永久时价值不变（赠送的时长不值钱），缩短时按比例减少。
+  升级前的记录（`paid_value` 为 null）仍按最近一次的周期单价折算。
 - **到期**：任务 `group_expire` 把商户移回回落组（回落组已删除则回默认组），写一条「到期回落」记录并让交易路由缓存失效。
   后台在到期前手动改过商户的组时，到期只清除记录、不改组。
 
@@ -1902,7 +1930,10 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 **服务商模式**：平台通道填写服务商（或支付宝第三方应用）自己的凭据，每个商户的子通道只填子商户标识——
 `wxpayn` 为 `sub_mchid`（另可选 `sub_appid`，平台通道需 `sp_mode = 1`），`wxpay` 为 `sub_mch_id` / `sub_appid`，
 `alipay` 为 `app_auth_token`（密钥类，只回显掩码）。各键的含义见 [插件开发指南 3.4](plugin-development.md#34-子通道与服务商模式)。
-服务商模式的资金直接进子商户账户，这类通道应设为「商户直清」。
+服务商模式的资金直接进子商户账户，这类通道必须设为「商户直清」：平台代收通道下不能填写会改变收款方的参数（`sub_payee = true`）。
+
+收款凭证必须成套填写：换了商户号、密钥、证书中的任何一项，其余必填的凭证也要一起填写，否则 400 并说明缺少哪些。
+库里已有的不符合规则的子通道不参与收款，列表与详情的 `config_error` 说明原因；启用、审核通过时同样检查。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
@@ -1944,7 +1975,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 
 - `config`：各可覆盖参数的当前值，**密钥项恒为空串**；`config_masked`：已设置的密钥项的掩码；`config_set`：各项是否已填写。
 - 参数无法解密（主密钥更换过）时 `config*` 为空并带 `config_error` 文案，重新填写保存即可。
-- 平台代收通道（`channel_mode = 0`）下的子通道只能填写标识类参数（子商户号、授权令牌等，`inputs` 里 `sub_ident = true` 的项）。
+- 平台代收通道（`channel_mode = 0`）下的子通道只能填写标识类参数（`inputs` 里 `sub_ident = true` 且 `sub_payee` 不为 `true` 的项，如子商户 AppID）。
   历史上在这类通道下覆盖了商户号、密钥等收款凭证的子通道不再参与收款，详情带 `config_error` 说明；
   重新保存会去掉这些凭证项，或者把所属通道改为商户直清。
 - `weight`：0 ~ 10000，同一商户同一通道下按权重随机；0 表示不参与自动选择（目前没有按 ID 指定子通道下单的入口，
@@ -2057,15 +2088,17 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
   - 分账成功：先向上游回退超出「退款后应分金额」的部分（全额退款即全部回退），回退成功后再退款；
     回退处理中返回 409 / 1301；回退失败时，默认拦下退款返回 422 / 1302 并记风控事件 `ps_return_fail`，
     系统设置 `ps_refund_on_return_fail = 1` 时放行退款（同样记风控事件，分出的钱需人工追回）。
-  - 退款成功后若发现已分金额仍超出应分金额（并发场景），记风控事件 `ps_over_share`，在本页「回退」处理。
+  - 退款成功后若发现已分金额仍超出应分金额（并发场景），记风控事件 `ps_over_share`，在本页「回退」处理（已登记补付的部分无法经上游回退，需线下追回）。
   - 顺序保证：退款先完成全部校验（状态、可退金额、余额）再动分账；待分账 / 分账失败的调低与退款扣款在同一事务里；
     分账成功时的回退在上游退款之前进行（同一订单的退款按订单串行，并发的第二笔返回 409「该订单有退款正在处理，请稍后再试」），
-    若之后退款失败，已回退给商户的预扣按超出部分扣回，并记风控事件 `ps_return_fail`，提示人工重新分账。
+    若之后退款没有完成（含回退在退款放弃之后才成功），已回退给商户的部分按超出部分扣回、记为欠接收方（`items[].owed`），
+    并记风控事件 `ps_return_fail`，提示人工补付；同一订单再次退款时，不再欠接收方的部分自动退回商户。
   - 退款失败（上游明确失败，或异常待人工后「确认失败」）时，在退回商户余额的同一事务里恢复本次退款对分账的改动：
     调低的接收方金额与预扣、全额退款取消的分账单在分账单仍为待分账 / 分账失败（或被本次退款取消）时原样恢复；
-    分账单已在其间被发起或完结时，不再改分账单，只把应补的预扣记为待付（商户承担部分从商户余额扣回）并记风控事件 `ps_return_fail`，提示人工补分。
+    分账单已在其间被发起或完结时，不再改分账单，只把应补的金额记为欠接收方（商户承担部分从商户余额扣回）并记风控事件 `ps_return_fail`，提示人工补付。
+    管理员已取消的分账单不欠任何接收方，退款失败后不扣回。
     逐笔调整记录在 `ps_refund_adjusts`，回退单按 `ps_returns.refund_no` 归属到退款单，保证恢复只做一次。
-- 账本自洽：所有余额变化都经资金明细记录；一张分账单的 `profit_share` 合计减去 `profit_share_return` 合计，等于「商户承担且已分出、未回退」的金额加上仍预扣的 `reserved`。
+- 账本自洽：所有余额变化都经资金明细记录；一张分账单的 `profit_share` 合计减去 `profit_share_return` 合计，等于「商户承担且已分出、未回退」的金额加上仍预扣的 `reserved` 与挂账的 `owed_merchant`（再加上已登记补付的部分）。
 
 ### 22.4 枚举（GET /profit-share/dict）
 
@@ -2176,6 +2209,9 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - `order_amount`：订单实付；`amount`：应分（发起前）/ 实际分出（成功后）金额；`returned`：已回退金额。
 - `reserved`：从商户余额预扣、尚未分出也未退回的金额（只有平台代收 + 商户承担时非 0）。
 - `items[].in_return`：处理中的回退金额。
+- `items[].owed`：退款没有完成时，已经回退或少分、仍欠接收方的金额（挂在分账待付，其中 `owed_merchant` 从商户余额扣出）。
+  同一订单再次退款时按新的剩余金额自动退回商户；需要补给接收方时，线下付款后用 `resolve-owed` 登记，计入 `items[].resettled`。
+  `items[].short`：因退款调低、退款失败后没法恢复的金额。升级前已挂账的欠付无法判断是否处理过，一律计入 `resettled`，请人工核对。
 - `returns` 只在详情里出现（列表不带），`source`：0 退款联动、1 后台手动。
 
 **GET /profit-share/orders**：参数 `merchant_id`、`channel_id`、`receiver_id`、`share_no`、`trade_no`、`status`、`finish_status`、
@@ -2192,7 +2228,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 **GET /profit-share/orders/{share_no}**：分账单项（带 `returns`）；不存在 404。
 
 人工操作（`profitshare.operate`，限流 60 次 / 分钟，请求体 `{}`，成功时返回最新的分账单项，无论成败都写审计）。
-其中「立即发起」（`submit`）与「回退」（`return`）会让资金发生划转，需要二次验证（宽限期档，见 1.9 节）；查询、取消、完结、同步回退结果不需要：
+其中「立即发起」（`submit`）与「回退」（`return`）会让资金发生划转、「登记已补付」（`resolve-owed`）之后这笔钱不再退给商户，需要二次验证（宽限期档，见 1.9 节）；查询、取消、完结、同步回退结果不需要：
 
 | 路由 | 说明 |
 | --- | --- |
@@ -2201,6 +2237,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | `POST /profit-share/orders/{share_no}/cancel` | 取消待分账 / 分账失败的分账单：不再分账，退回预扣，随即尝试解冻上游冻结资金；其它状态 422 |
 | `POST /profit-share/orders/{share_no}/return` | 把分账成功的分账单已分出的金额全部回退（每个接收方一张回退单）；回退全部成功后状态为已回退。其它状态 422；回退处理中 409 / 1301；回退失败 422 / 1302 |
 | `POST /profit-share/orders/{share_no}/finish` | 解冻上游的剩余冻结资金：处理待解冻或解冻失败的；没有需要解冻的 422；结果未知 409 / 1301（任务会继续重试） |
+| `POST /profit-share/orders/{share_no}/resolve-owed` | 登记「欠接收方的钱（各明细 `owed` 之和）已在系统外补付」：`owed` 转为 `resettled`，之后再退款不会退给商户。只登记、不付款；没有欠付时 422 |
 | `POST /profit-share/returns/{return_no}/sync` | 用同一回退单号向上游再请求一次，收敛处理中的回退单；返回所属分账单项 |
 
 ### 22.8 订单与退款
@@ -2215,7 +2252,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 | 模块 | 动作 |
 | --- | --- |
 | 子通道 | `subchannel.create`、`subchannel.update`、`subchannel.status`、`subchannel.review`、`subchannel.delete`、`channel.features` |
-| 分账 | `profitshare.receiver.create`、`profitshare.receiver.update`、`profitshare.receiver.delete`、`profitshare.receiver.reveal`、`profitshare.submit`、`profitshare.query`、`profitshare.cancel`、`profitshare.return`、`profitshare.finish`、`profitshare.return.sync` |
+| 分账 | `profitshare.receiver.create`、`profitshare.receiver.update`、`profitshare.receiver.delete`、`profitshare.receiver.reveal`、`profitshare.submit`、`profitshare.query`、`profitshare.cancel`、`profitshare.return`、`profitshare.finish`、`profitshare.return.sync`、`profitshare.resolve_owed` |
 | 商户（`actor_type = 2`） | `merchant.subchannel.create`、`merchant.subchannel.update`、`merchant.subchannel.status`、`merchant.subchannel.delete`、`merchant.profitshare.receiver.create`、`merchant.profitshare.receiver.update`、`merchant.profitshare.receiver.delete` |
 
 ## 23. 账户与触达（扩展）
@@ -2523,6 +2560,10 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 公开回调 `GET|POST /applyment/notify/{apply_channel_id}`（不在 `/admin/api` 下）：上游的商户违规通知、支付宝授权回跳等，
 真实性由插件验签 / 校验 state，按 IP 与支付回调共用限速。
 
+支付宝授权链接里的 `state` 由登录后的操作（提交、「重新获取授权链接」「重新授权」）签发：30 分钟有效、只能用一次，重新获取后旧链接作废。
+申请已完成时，只有用「重新授权」得到的链接才会被接受；授权的支付宝账号（`user_id`）与原来不同时一律拒绝，换账号需要新建申请。
+成功与拒绝都写审计 `applyment.authorized` / `applyment.authorize_rejected`。
+
 ### 25.2 进件插件与进件渠道
 
 内置插件：
@@ -2538,7 +2579,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
   `{id, plugin, plugin_title, channel_id, channel_name, name, description, price, sort, group_ids, status, created_at, updated_at}`。
 - `GET /apply-channels/{id}`：`{apply_channel, inputs, config, config_masked, config_set, config_error?, actions, notify_url, plugin_ok, mch_types}`，
   密钥项只给掩码。`notify_url` 需登记到上游（如支付宝应用的授权回调地址）。
-- `POST /apply-channels` `{plugin, channel_id, name, description, price, sort, group_ids, status, config}`：关联通道的插件必须是该进件插件支持的；
+- `POST /apply-channels` `{plugin, channel_id, name, description, price, sort, group_ids, status, config}`：关联通道的插件必须是该进件插件支持的，且为「商户直清」模式（否则 422；提交进件、创建与启用子通道时会再查一次）；
   `group_ids` 为空表示所有商户组可见。`PUT /apply-channels/{id}`：同上（`plugin` 不可改），未出现的字段不修改，密钥项留空或原样提交掩码 = 不修改。
 - `POST /apply-channels/{id}/status` `{enabled}`；`DELETE /apply-channels/{id}`：已有进件申请的不能删除（422）。
 - 进件渠道的新增、编辑、启停、删除需要二次验证（宽限期档，见 [1.9 节](#19-敏感操作二次验证)）。编辑时与支付通道适用同一条规则：
@@ -2550,9 +2591,11 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 - 表单辅助接口与商户端相同：`GET /applyments/form`、`/applyments/banks`、`/applyments/branches`、`/applyments/regions`、
   `GET /applyments/files/{id}`（可读取任意商户的材料，每次读取写审计）；`POST /applyments/upload` 另需 `merchant_id` 字段。
 - `GET /applyments?merchant_id=&apply_channel_id=&status=&keyword=&page=&page_size=`：分页 + `status_counts`。
-- `GET /applyments/{id}`：`{applyment, form, info, operations, form_error?}`，敏感字段为掩码。
+- `GET /applyments/{id}`：`{applyment, form, info, operations, form_error?}`，敏感字段为掩码。签约 / 授权链接（`sign_url`、`ext` 里的验证链接）只在等待签约时返回；
+  没有 `applyment.operate` 权限的管理员看不到链接与操作按钮（列表同理）。
 - `POST /applyments` `{apply_channel_id, merchant_id, mch_type, info, submit}`：代商户填写（不受渠道启用状态与商户组限制）；
-  `PUT /applyments/{id}`、`POST /applyments/{id}/submit`、`/query`、`/op`、`/pay-status` 与商户端相同（进件费同样从商户余额扣除）。
+  `PUT /applyments/{id}`、`POST /applyments/{id}/submit`、`/query`、`/op`、`/pay-status` 与商户端相同（进件费同样从商户余额扣除），
+  只是二次验证用 `admin_password` / `admin_totp`（见 1.9 节），不用 `password`。更换商户、手工改状态同样需要二次验证。
 - `DELETE /applyments/{id}`：任意状态可删除（已关联的子通道保留，需要时在子通道页面处理）。
 - `PUT /applyments/{id}/remark` `{remark}`；`PUT /applyments/{id}/merchant` `{merchant_id}`：更换所属商户（已关联子通道的不能更换，材料随之转移）。
 - `PUT /applyments/{id}/status` `{status, reason?}`：手工改状态。改为 4（已完成）时按上游返回的子商户参数自动创建子通道（没有参数时在
@@ -2569,7 +2612,7 @@ HTTP 501 `{"code": 1999, "msg": "当前版本暂不支持更换未支付订单�
 审计动作（只记录动作、ID 与状态，不记录表单内容、文件名与密钥）：`applyment.channel_create`、`applyment.channel_update`（`secrets_changed` 只列字段名）、
 `applyment.channel_status`、`applyment.channel_action`、`applyment.channel_delete`、`applyment.create`、`applyment.update`、`applyment.submit`、
 `applyment.query`、`applyment.op`、`applyment.pay_status`、`applyment.delete`、`applyment.remark`、`applyment.merchant`、`applyment.status`、
-`applyment.upload`、`applyment.file_view`、`applyment.risk_status`。
+`applyment.upload`、`applyment.file_view`、`applyment.risk_status`；授权回调（操作人为系统，`detail.issued_by` 是签发链接的人）：`applyment.authorized`、`applyment.authorize_rejected`。
 
 共 28 条。`applyment.view`：`GET /applyment-plugins`、`GET /apply-channels`、`GET /apply-channels/{id}`、`GET /applyments`、
 `GET /applyments/form`、`GET /applyments/banks`、`GET /applyments/branches`、`GET /applyments/regions`、`GET /applyments/{id}`、

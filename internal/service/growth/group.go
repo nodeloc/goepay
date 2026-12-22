@@ -23,8 +23,10 @@ import (
 //   - 续费：购买当前所在且是买来的组 → 到期时间在原到期时间上顺延（已过期但尚未回落的从现在起算）；
 //     当前组已是永久有效时不能续费；
 //   - 更换（升级 / 降级）：已有买来的组时购买另一个组 → 新组从现在起算；原组剩余时长按
-//     「最近一次购买的周期单价 × 剩余时长 ÷ 周期时长」折算成金额抵扣新组价格（向下取整、不超过新组总价、不找零），
+//     已付金额折算成剩余价值抵扣新组价格（向下取整、不超过新组总价、不找零，见 termValue），
 //     系统设置「更换用户组时折抵剩余时长」关闭时剩余时长直接作废；回落组保持不变；
+//   - 剩余价值：购买时等于新组总价，随时间线性减少到到期时为 0；续费时等于「续费前的剩余价值 + 本次总价」。
+//     已付的时长不会因为之后调价而重新定价——否则可以先按低价囤很多周期、涨价后续费一个周期，再按新单价折抵全部剩余时长；
 //   - 到期：后台任务把商户移回回落组（该组已被删除则回到默认组 0），写一条「到期回落」记录；
 //     商户已被后台手动改到其它组时只清除到期记录，不再改组。
 type (
@@ -79,6 +81,7 @@ type (
 		ExpireAfter  *time.Time   `json:"expire_after"` // null = 永久
 		fallback     int64
 		startedAt    time.Time
+		value        money.Amount // 购买后剩余时长所值的金额（写入到期记录）
 	}
 )
 
@@ -100,6 +103,27 @@ func mulDiv(a, b, c int64) int64 {
 	return int64(q)
 }
 
+// termValue 返回到期记录在 now 时剩余时长所值的金额（已过期为 0）。
+// 有 PaidValue 时按它在 ValueAt ~ ExpireAt 之间线性减少；迁移 0019 之前的记录没有，按最近一次的单价折算。
+// 永久有效（由后台改成永久）时价值不随时间减少，原样返回。
+func termValue(t *model.GroupTerm, now time.Time) money.Amount {
+	if t == nil {
+		return 0
+	}
+	if t.PaidValue != nil && t.ValueAt != nil {
+		if t.ExpireAt == nil {
+			return *t.PaidValue
+		}
+		remain := int64(t.ExpireAt.Sub(now) / time.Second)
+		span := int64(t.ExpireAt.Sub(*t.ValueAt) / time.Second)
+		return money.Amount(mulDiv(int64(*t.PaidValue), min(remain, span), span))
+	}
+	if t.ExpireAt == nil || t.UnitDays <= 0 {
+		return 0
+	}
+	return money.Amount(mulDiv(int64(t.UnitPrice), int64(t.ExpireAt.Sub(now)/time.Second), int64(t.UnitDays)*86400))
+}
+
 // quoteGroup 计算报价。m、term 应是同一时刻（最好是锁定后）读到的值。
 func quoteGroup(m *model.Merchant, term *model.GroupTerm, plan *model.GroupPlan, periods int, now time.Time, creditOn bool, maxPeriods int) (*GroupQuote, error) {
 	if plan == nil || !plan.Buyable {
@@ -116,7 +140,7 @@ func quoteGroup(m *model.Merchant, term *model.GroupTerm, plan *model.GroupPlan,
 		return nil, model.BadRequest("购买金额超出范围")
 	}
 	span := time.Duration(periods) * time.Duration(plan.DurationDays) * oneDay
-	q := &GroupQuote{GroupID: plan.GroupID, Periods: periods, UnitPrice: plan.Price, DurationDays: plan.DurationDays, Total: total, Amount: total}
+	q := &GroupQuote{GroupID: plan.GroupID, Periods: periods, UnitPrice: plan.Price, DurationDays: plan.DurationDays, Total: total, Amount: total, value: total}
 
 	// 到期记录只有在「它记录的组就是商户当前所在的组」时才有效（后台手动改组后作废）
 	if term != nil && term.GroupID != m.GroupID {
@@ -135,6 +159,7 @@ func quoteGroup(m *model.Merchant, term *model.GroupTerm, plan *model.GroupPlan,
 			return nil, model.Rejected("当前用户组已是永久有效，无需续费")
 		}
 		q.Kind, q.fallback, q.startedAt = model.GroupOrderRenew, term.FallbackGroupID, term.StartedAt
+		q.value = min(termValue(term, now)+total, money.MaxAmount)
 		if plan.DurationDays > 0 {
 			base := *term.ExpireAt
 			if base.Before(now) {
@@ -153,10 +178,8 @@ func quoteGroup(m *model.Merchant, term *model.GroupTerm, plan *model.GroupPlan,
 	}
 	if alive {
 		q.Kind = model.GroupOrderSwitch
-		if creditOn && term.ExpireAt != nil && term.UnitDays > 0 && term.UnitPrice > 0 {
-			remain := int64(term.ExpireAt.Sub(now) / time.Second)
-			credit := money.Amount(mulDiv(int64(term.UnitPrice), remain, int64(term.UnitDays)*86400))
-			q.Credit = min(credit, total)
+		if creditOn && term.ExpireAt != nil {
+			q.Credit = min(termValue(term, now), total)
 			q.Amount = total - q.Credit
 		}
 	}
@@ -386,6 +409,7 @@ func (s *Service) BuyGroup(ctx context.Context, in GroupBuyInput) (o *model.Grou
 			if err := store.GroupTermUpsert(ctx, tx, &model.GroupTerm{
 				MerchantID: m.ID, GroupID: plan.GroupID, FallbackGroupID: q.fallback, UnitPrice: plan.Price,
 				UnitDays: plan.DurationDays, StartedAt: q.startedAt, ExpireAt: q.ExpireAfter,
+				PaidValue: &q.value, ValueAt: &now,
 			}); err != nil {
 				return err
 			}
@@ -587,6 +611,8 @@ func (s *Service) GroupPlanRows(ctx context.Context) ([]GroupPlanRow, error) {
 
 // SetGroupTerm 由后台调整商户当前用户组的到期时间：expireAt 为 nil 表示改为永久；clear 为 true 表示清除到期记录
 // （当前组变成「不是买来的」，不再到期）。商户当前组没有到期记录时，会以默认组为回落组新建一条。
+//
+// 折抵用的剩余价值只反映商户付过的钱：延长（赠送时长）或改为永久时价值不变，缩短时按剩余时长的比例减少。
 func (s *Service) SetGroupTerm(ctx context.Context, merchantID int64, expireAt *time.Time, clear bool) (*model.GroupTerm, error) {
 	var out *model.GroupTerm
 	err := db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
@@ -611,6 +637,12 @@ func (s *Service) SetGroupTerm(ctx context.Context, merchantID int64, expireAt *
 		if term == nil || term.GroupID != m.GroupID {
 			term = &model.GroupTerm{MerchantID: merchantID, GroupID: m.GroupID, FallbackGroupID: 0, StartedAt: s.now()}
 		}
+		now := s.now()
+		value := termValue(term, now)
+		if term.ExpireAt != nil && expireAt != nil && expireAt.Before(*term.ExpireAt) {
+			value = money.Amount(mulDiv(int64(value), int64(expireAt.Sub(now)/time.Second), int64(term.ExpireAt.Sub(now)/time.Second)))
+		}
+		term.PaidValue, term.ValueAt = &value, &now
 		term.ExpireAt = expireAt
 		if err := store.GroupTermUpsert(ctx, tx, term); err != nil {
 			return err

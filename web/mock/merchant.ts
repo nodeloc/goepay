@@ -1841,5 +1841,12 @@ export const merchantMock: MockRoutes = {
     }),
   ),
   // 商户进件（mock/applyment.ts）
-  ...applymentRoutes('merchant', (h) => authed((req, m) => h(req, m.id))),
+  ...applymentRoutes(
+    'merchant',
+    (h) => authed((req, m) => h(req, m.id)),
+    (req, id) => {
+      const m = ACCOUNTS.find((a) => a.id === id);
+      if (m) checkPassword(req, m);
+    },
+  ),
 };

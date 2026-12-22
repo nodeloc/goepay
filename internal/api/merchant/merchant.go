@@ -45,7 +45,7 @@ type handler struct {
 func Mount(r chi.Router, a *app.App) {
 	h := &handler{a: a}
 	r.Route(Prefix, func(r chi.Router) {
-		r.Use(noStore)
+		r.Use(noStore, withRequester)
 		r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, r, model.NotFound("接口不存在"))
 		})

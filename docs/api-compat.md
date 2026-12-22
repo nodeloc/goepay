@@ -190,14 +190,16 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
 - **背景**：待签名串是把参数按名排序后以 `k=v` 用 `&` 连接，**值不做任何转义**。于是「某个值里带着 `&out_trade_no=A`」与「多出一个 `out_trade_no=A` 参数」
   得到的是同一个串、同一个签名。买家只要能影响下单请求里某一个参与签名的值（商品名、`param`，或浏览器里能看到的 `/submit.php` 地址），
   就可以在不知道密钥的情况下把参数重新切分成另一组——例如换掉 `out_trade_no` 或 `notify_url`——而签名照样通过。这是协议本身的性质，易支付同样存在。
-- **GoePay**：四个下单入口（`/submit.php`、`/mapi.php`、`/api/pay/submit`、`/api/pay/create`）拒绝以下请求，返回 `code=-1`（页面跳转接口为提示页）：
+- **GoePay**：所有验签的接口（下单、查询、退款、关单、代付等）拒绝以下请求，返回 `code=-1`（页面跳转接口为提示页）：
   - 任何参数的**值**里出现 `&<接口参数名>=`（如 `&out_trade_no=`、`&money=`、`&notify_url=`、`&param=`、`&trade_status=`）：
     「参数(name)的值中含有「&out_trade_no=」，与接口参数同名会造成签名歧义，请去掉或更换该字段名」；
   - 任何参数**名**里带 `&` 或 `=`：「参数名不能包含 & 或 =」。
 
-  名单是下单请求与支付结果通知里参与签名的参数名：`pid, type, out_trade_no, notify_url, return_url, name, money, param, clientip, device, timestamp, method, auth_code, sub_openid, sub_appid, is_applet, fee_mode, trade_no, trade_status, api_trade_no, buyer, addtime, endtime`。
+  名单是下单请求与支付结果通知里参与签名的参数名：`pid, type, out_trade_no, notify_url, return_url, name, money, param, clientip, device, timestamp, method, auth_code, sub_openid, sub_appid, is_applet, fee_mode, trade_no, trade_status, api_trade_no, buyer, addtime, endtime`，以及退款与代付的单号 `out_refund_no, refund_no, out_biz_no, biz_no`。
   普通的 `&`、`=` 不受影响：`name=A&B 套餐`、`param=uid=1&sku=2`、`return_url=https://shop.example/back?a=b&c=d` 都可以；
   `sign`、`sign_type` 不参与签名，回调地址里自带 `&sign=` 也不受影响。只有查询参数恰好与接口参数同名（如回调地址里的 `&type=1`、`&name=x`）才会被拒绝。
+- **下单签名不能用于其它接口**：签名不包含接口路径，买家在浏览器里能看到页面跳转支付的签名。因此下单以外的 V2 接口拒绝带 `notify_url` 或 `return_url` 的请求：
+  「该接口不接受下单参数(notify_url / return_url)」。`out_refund_no` 的字符集与 `out_trade_no` 相同（字母、数字与 `. _ - |`，最长 64），其它写法返回「格式不正确」。
 - **这项检查的边界**：它保证订单号、金额、回调地址等接口参数不能被换成「串里另一处」的内容。值仍可能在原位置被截短或加长——
   例如商户签名的 `notify_url=https://shop.example/n?a=1&o=2` 可以被改写成 `notify_url=https://shop.example/n?a=1` 外加一个平台不读取的参数 `o=2`
   （要求 `o` 不是接口参数，且按参数名排序恰好落在 `notify_url` 与下一个参数之间）。这只是在相邻字段之间挪动商户自己签过的文本，
@@ -207,7 +209,9 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
   协议也无法阻止值里的其它 `&`。V2 通知（RSA）带 `timestamp`、由平台私钥签名，但待签名串的拼接规则相同。
 - **你需要做什么**：
   - 透传数据（`param`）和回调地址里不要使用与接口参数同名的字段；需要结构化数据时用 JSON 或 Base64 编码后再放进 `param`；
-  - 验签通过之后，**以自己系统里该 `out_trade_no` 的订单为准核对 `money`**（以及 `pid`、`trade_status`），不要只信任通知里带回的字段；
+  - 验签通过之后，**以自己系统里该 `out_trade_no` 的订单为准核对 `money`**，并确认 `pid` 是自己的商户 ID、`trade_status` 为 `TRADE_SUCCESS`，不要只信任通知里带回的字段；
+  - **V2 通知必须核对 `pid`**：平台私钥由所有商户共用，发给别的商户的真实通知用同一把公钥验签也会通过。不核对时，别人可以用自己商户号下的
+    同单号、同金额订单付款，再把收到的通知转发给你。0.1.2 起四种语言的 SDK 在验签方法里自动核对，旧版 SDK 与自写代码请补上；
   - 能改代码的商户改用 V2（RSA）下单：此时通知由平台私钥签名，商户密钥不参与，伪造与重放都更难；配合上一条核对金额。
 - 依据：`internal/api/gateway/resplit.go`（`resplitRisk`）、`internal/api/gateway/v1.go`（`parseOrderParams`）；网关测试 `TestOrderParamsRejectResplit`
   （构造了一份签名相同、参数被重新切分的请求）。对接上游易支付通道时的同类处理见 2.13。
@@ -284,6 +288,7 @@ V1 接口（`/mapi.php`、`/submit.php`、`/api.php`）为了与易支付商户�
 - [ ] V2 请求都带 `timestamp`（MD5 签名也要）；V2 退款带 `out_refund_no`、代付带 `out_biz_no`（2.12）。
 - [ ] V2 退款、代付接口使用 RSA 签名，已在商户中心登记公钥（2.14）。
 - [ ] `name`、`param`、回调地址里没有 `&out_trade_no=`、`&money=`、`&type=` 这类与接口参数同名的片段；验签后以自己系统里的订单核对金额（2.15）。
+- [ ] 验签后核对通知里的 `pid` 等于自己的商户 ID（2.15）。
 - [ ] 通知与同步跳转只用来确认「已支付」；是否已退款以订单查询为准（2.19）。
 
 官方 SDK（仓库 `sdk/` 目录，Go / PHP / Python / Node.js）已经按上述规则实现：金额只接受两位小数以内的字符串、验签使用全部参数、通知处理示例只输出 `success`、429 作为接口错误抛出并带重试秒数。

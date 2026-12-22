@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nodeloc/goepay/internal/cache"
+	"github.com/nodeloc/goepay/internal/httpx"
 	"github.com/nodeloc/goepay/internal/localcache"
 	"github.com/nodeloc/goepay/internal/model"
 	"github.com/nodeloc/goepay/internal/secret"
@@ -402,12 +403,22 @@ func (s *Service) CheckDomain(ctx context.Context, merchantID int64, host string
 // ---------------------------------------------------------------- 限速
 
 // CheckRate 下单限速：按买家 IP 与按商户各一个每分钟上限（系统设置，0 为不限）。Redis 故障时放行。
+//
+// ip 是本站看到的来源地址，全站共用一个计数；商户在接口里填写的 clientip 不可信，见 OrderCheck.ClientIPReported。
 func (s *Service) CheckRate(ctx context.Context, merchantID int64, ip string) error {
+	return s.checkRate(ctx, merchantID, ip, false)
+}
+
+func (s *Service) checkRate(ctx context.Context, merchantID int64, ip string, reported bool) error {
 	if s.d.Conf == nil || s.d.Cache == nil {
 		return nil
 	}
 	if limit := int(s.d.Conf.GetInt(ctx, sysconf.KeyOrderLimitPerMinute)); limit > 0 && ip != "" {
-		res, err := s.d.Cache.AllowFixed(ctx, "order:ip:"+ip, limit, time.Minute)
+		key := "order:ip:" + httpx.IPKey(ip)
+		if reported {
+			key = "order:ip:m" + strconv.FormatInt(merchantID, 10) + ":" + httpx.IPKey(ip)
+		}
+		res, err := s.d.Cache.AllowFixed(ctx, key, limit, time.Minute)
 		if err != nil {
 			s.d.Logger.WarnContext(ctx, "risk: 限速计数失败，已放行", "err", err)
 		} else if !res.Allowed {
@@ -434,8 +445,10 @@ type OrderCheck struct {
 	MerchantID int64
 	Name       string // 商品名
 	ClientIP   string // 买家 IP
-	Domain     string // 来源域名（通常取 notify_url 的主机名）；为空则不做域名校验
-	URL        string // 记录到风控事件里的地址（便于排查）
+	// ClientIPReported：ClientIP 由商户填写，限速只在该商户范围内计数
+	ClientIPReported bool
+	Domain           string // 来源域名（通常取 notify_url 的主机名）；为空则不做域名校验
+	URL              string // 记录到风控事件里的地址（便于排查）
 }
 
 // CheckOrder 依次执行：违禁词 → 买家 IP 黑名单 → 授权域名（开启时）→ 下单限速。任何一项拦截即返回。
@@ -451,7 +464,7 @@ func (s *Service) CheckOrder(ctx context.Context, in OrderCheck) error {
 			return err
 		}
 	}
-	return s.CheckRate(ctx, in.MerchantID, in.ClientIP)
+	return s.checkRate(ctx, in.MerchantID, in.ClientIP, in.ClientIPReported)
 }
 
 // ---------------------------------------------------------------- 风控事件

@@ -149,7 +149,7 @@ func (h *handler) writeSettlement(w http.ResponseWriter, r *http.Request, s *mod
 	out["actions"] = map[string]bool{
 		"complete": s.Status == model.SettlePending,
 		"reject":   s.Status == model.SettlePending,
-		"pay":      s.Status == model.SettlePending && s.RealAmount > 0,
+		"pay":      s.Status == model.SettlePending && s.RealAmount > 0 && s.BatchNo == "", // 已归批的走线下打款
 	}
 	httpx.OK(w, out)
 }
@@ -385,6 +385,7 @@ func (h *handler) batchDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /settle-batches/{batch_no}/export
+// 只包含仍待结算的结算单。
 func (h *handler) batchExport(w http.ResponseWriter, r *http.Request) {
 	no, err := pathNo(r, "batch_no")
 	if err != nil {
@@ -396,10 +397,17 @@ func (h *handler) batchExport(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, notFound(err, "批次不存在"))
 		return
 	}
-	h.audit(r, "settle.batch.export", no, map[string]any{"count": len(d.Items)})
-	c := newCSV(w, "settle-batch-"+no+".csv", settlementCSVHeader)
+	// 导出文件用来线下打款：已完成、已驳回（钱已退回商户）或正在线上打款的不能再付一次，只导出仍待结算的
+	pending := make([]*model.Settlement, 0, len(d.Items))
 	for i := range d.Items {
-		if err := settlementCSVRow(c, &d.Items[i]); err != nil {
+		if d.Items[i].Status == model.SettlePending {
+			pending = append(pending, &d.Items[i])
+		}
+	}
+	h.audit(r, "settle.batch.export", no, map[string]any{"count": len(pending), "skipped": len(d.Items) - len(pending)})
+	c := newCSV(w, "settle-batch-"+no+".csv", settlementCSVHeader)
+	for _, st := range pending {
+		if err := settlementCSVRow(c, st); err != nil {
 			break
 		}
 	}
@@ -590,8 +598,8 @@ func (h *handler) transferSync(w http.ResponseWriter, r *http.Request) {
 	h.writeTransfer(w, r, t, 0, nil)
 }
 
-// POST /transfers/{biz_no}/fail {reason}
-// 把处理中的代付单作废并退回扣款（仅在确认上游未出款后使用）。
+// POST /transfers/{biz_no}/fail {reason, force?}
+// 把处理中的代付单作废并退回扣款。会先向上游查询：已付款或仍在处理的拒绝；状态未知时要求 force（管理员已在上游核实未出款）。
 func (h *handler) transferFail(w http.ResponseWriter, r *http.Request) {
 	no, err := pathNo(r, "biz_no")
 	if err != nil {
@@ -600,6 +608,7 @@ func (h *handler) transferFail(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Reason string `json:"reason"`
+		Force  bool   `json:"force"`
 	}
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
@@ -612,12 +621,12 @@ func (h *handler) transferFail(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	t, err := h.a.Payout.FailTransfer(r.Context(), no, in.Reason+"（操作人："+me(r).Name+"）")
+	t, err := h.a.Payout.FailTransfer(r.Context(), no, in.Reason+"（操作人："+me(r).Name+"）", in.Force)
 	if err != nil {
 		httpx.Fail(w, r, notFound(err, "代付单不存在"))
 		return
 	}
-	h.audit(r, actTransferFail, no, map[string]any{"merchant_id": t.MerchantID, "cost_amount": t.CostAmount.String(), "reason": in.Reason})
+	h.audit(r, actTransferFail, no, map[string]any{"merchant_id": t.MerchantID, "cost_amount": t.CostAmount.String(), "reason": in.Reason, "force": in.Force})
 	h.writeTransfer(w, r, t, 0, nil)
 }
 

@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"github.com/nodeloc/goepay/internal/channel"
+	"github.com/nodeloc/goepay/internal/fanout"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/store"
 )
@@ -18,6 +20,7 @@ type QueryStats struct {
 	Checked int // 实际向上游查询的笔数
 	Settled int // 得到终态的笔数（查单：已补单；退款：成功或失败）
 	Failed  int // 查询出错的笔数
+	Skipped int // 退款：因所属通道连续出错或任务超时，本轮没有查询的笔数
 }
 
 // orderQueryState 是主动查单在进程内的状态：各档的轮转游标，以及 Redis 不可用时的「最近查过」本地兜底标记。
@@ -128,7 +131,12 @@ func (s *Service) QueryUnpaid(ctx context.Context) (QueryStats, error) {
 		wg.Add(1)
 		go func(no string) {
 			defer func() { <-sem; wg.Done() }()
-			cur, err := s.SyncUpstream(ctx, no)
+			// 插件解析上游应答、入账钩子里的 panic 只算这一笔查单失败，不能带走整个进程
+			var cur *model.Order
+			err := safego.Do(func() (e error) {
+				cur, e = s.SyncUpstream(ctx, no)
+				return e
+			})
 			mu.Lock()
 			defer mu.Unlock()
 			st.Checked++
@@ -264,25 +272,44 @@ func (q *orderQueryState) prune(now time.Time) {
 }
 
 // SyncRefunds 收敛创建超过 minAge、仍在处理中的退款（refund_query 任务用），每轮最多 limit 笔。
+//
+// 各通道轮流取、按最久没查过的优先，不同通道并发、同一通道串行；某个通道连续出错时本轮跳过它剩下的退款
+// （见 store.RefundsProcessing 与 fanout 包），所以一个卡住的通道不会让其它通道的退款得不到查询。
 func (s *Service) SyncRefunds(ctx context.Context, minAge time.Duration, limit int) (QueryStats, error) {
-	var st QueryStats
+	var (
+		st QueryStats
+		mu sync.Mutex
+	)
 	list, err := store.RefundsProcessing(ctx, s.d.Pool, s.now().Add(-minAge), limit)
 	if err != nil {
 		return st, err
 	}
-	for i := range list {
-		if ctx.Err() != nil {
-			break
+	st.Skipped = fanout.ByKey(ctx, list, func(p *store.PendingRef) int64 { return p.ChannelID }, func(ctx context.Context, p *store.PendingRef) (err error) {
+		settled, done := false, false
+		defer func() {
+			mu.Lock()
+			defer mu.Unlock()
+			st.Checked++
+			if err != nil || !done { // !done：panic
+				st.Failed++
+			}
+			if settled {
+				st.Settled++
+			}
+		}()
+		if err = store.RefundTouchChecked(ctx, s.d.Pool, p.No, s.now()); err != nil {
+			return err
 		}
-		st.Checked++
-		rf, err := s.RefundSync(ctx, list[i].RefundNo)
-		switch {
-		case err != nil:
-			st.Failed++
-			s.d.Logger.WarnContext(ctx, "trade: 退款查询失败", "refund_no", list[i].RefundNo, "err", err)
-		case rf != nil && rf.Status != model.RefundProcessing:
-			st.Settled++
+		rf, uerr, err := s.refundSync(ctx, p.No)
+		if err == nil {
+			err = uerr
 		}
-	}
+		if err != nil {
+			s.d.Logger.WarnContext(ctx, "trade: 退款查询失败", "refund_no", p.No, "channel_id", p.ChannelID, "err", err)
+		}
+		settled = rf != nil && rf.Status != model.RefundProcessing
+		done = true
+		return err
+	})
 	return st, nil
 }

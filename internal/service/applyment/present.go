@@ -3,6 +3,7 @@ package applyment
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	ap "github.com/nodeloc/goepay/internal/applyment"
 	"github.com/nodeloc/goepay/internal/model"
@@ -20,6 +21,52 @@ type Item struct {
 	Price            string `json:"price"`
 	SignURL          string `json:"sign_url"`
 	PayEnabled       *bool  `json:"pay_enabled"`
+}
+
+// 上游信息里的链接：打开它的人就能完成签约 / 授权，只在等待这一步时输出。
+const (
+	extSignURL  = "sign_url"             // 待签约
+	extLegalURL = "legal_validation_url" // 待账户验证
+)
+
+// liveExt 返回可以输出的上游信息：去掉当前状态用不上的、已过期的链接。
+func (s *Service) liveExt(a *model.ApplyMerchant) map[string]any {
+	ext := extOf(a)
+	if a.Status != model.ApplyToConfirm {
+		delete(ext, extLegalURL)
+	}
+	live := a.Status == model.ApplyToSign
+	if exp, _ := ext[ap.ExtSignURLExpires].(string); exp != "" {
+		if t, err := time.Parse(time.RFC3339, exp); err != nil || !s.d.Now().Before(t) {
+			live = false
+		}
+	}
+	if !live {
+		delete(ext, extSignURL)
+		delete(ext, ap.ExtSignURLExpires)
+	}
+	return ext
+}
+
+// HideLinks 去掉签约 / 授权链接，用于没有操作权限的查看者。
+func (it *Item) HideLinks() {
+	it.SignURL = ""
+	row := *it.ApplyMerchant
+	ext := extOf(&row)
+	delete(ext, extSignURL)
+	delete(ext, extLegalURL)
+	if raw, err := json.Marshal(ext); err == nil {
+		row.Ext = raw
+	} else {
+		row.Ext = json.RawMessage("{}")
+	}
+	it.ApplyMerchant = &row
+}
+
+// HideLinks 去掉详情里的签约 / 授权链接与全部操作按钮。
+func (v *DetailView) HideLinks() {
+	v.Applyment.HideLinks()
+	v.Operations = []ap.Operation{}
 }
 
 // Items 把申请转换成对外形状。forMerchant 为 true 时去掉仅后台可见的字段（备注）。
@@ -43,10 +90,11 @@ func (s *Service) Items(ctx context.Context, rows []model.ApplyMerchant, forMerc
 			it.ApplyChannelName, it.Plugin, it.Price = c.Name, c.Plugin, c.Price.String()
 		}
 		it.MchTypeText = MchTypeLabel(it.Plugin, row.MchType)
-		if v, ok := extOf(&row)["sign_url"].(string); ok {
-			it.SignURL = v
-		}
-		if len(row.Ext) == 0 {
+		ext := s.liveExt(&row)
+		it.SignURL, _ = ext[extSignURL].(string)
+		if raw, err := json.Marshal(ext); err == nil {
+			row.Ext = raw
+		} else {
 			row.Ext = json.RawMessage("{}")
 		}
 		out = append(out, it)

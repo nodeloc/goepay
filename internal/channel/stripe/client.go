@@ -143,6 +143,31 @@ func (c *config) quote(a money.Amount) (*channel.FX, error) {
 	return &channel.FX{Currency: c.currency, Minor: minor, Rate: c.rateText}, nil
 }
 
+// orderQuote 给出本次下单使用的外币报价：订单已有报价时原样沿用（Stripe 要求同一幂等键的参数不变，
+// 且网关按已保存的报价核对实收），没有才按通道当前的汇率换算；下单后改过货币的拒绝。
+func (c *config) orderQuote(o *channel.Order) (*channel.FX, error) {
+	if fx := o.FX; fx != nil && fx.Minor > 0 {
+		if !strings.EqualFold(fx.Currency, c.currency) {
+			return nil, channel.NewError("", "订单下单时的结算货币（"+strings.ToUpper(fx.Currency)+"）与通道当前配置不一致，请重新下单")
+		}
+		cp := *fx
+		return &cp, nil
+	}
+	return c.quote(o.Amount)
+}
+
+// Quote 实现 channel.Quoter：网关在下单之前取得报价并保存，Submit 随后使用同一份报价。
+func (p *Plugin) Quote(ch *channel.Channel, o *channel.Order) (*channel.FX, error) {
+	if ch == nil || o == nil {
+		return nil, errors.New("stripe: 报价请求不完整")
+	}
+	c, err := loadConfig(ch, true)
+	if err != nil {
+		return nil, err
+	}
+	return c.orderQuote(o)
+}
+
 // toCNY 把上游金额还原为人民币金额，用于让网关核对实付金额。
 //
 // 只有未设置汇率（数值 1:1）时才能精确还原；设置了汇率后换算存在舍入、不可逆，返回 ok=false，

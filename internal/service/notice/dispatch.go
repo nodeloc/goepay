@@ -13,6 +13,7 @@ import (
 
 	"github.com/nodeloc/goepay/internal/db"
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 	"github.com/nodeloc/goepay/internal/store"
 )
@@ -237,7 +238,11 @@ func (s *Service) Deliver(ctx context.Context) (DeliverStats, error) {
 		sem <- struct{}{}
 		go func(d *model.NoticeDelivery) {
 			defer func() { <-sem; wg.Done() }()
-			res := s.deliverOne(ctx, d)
+			var res int
+			if err := safego.Do(func() error { res = s.deliverOne(ctx, d); return nil }); err != nil {
+				// 没能写回结果：租约到期后重新领取
+				s.d.Logger.ErrorContext(ctx, "notice: 投递时发生 panic，已恢复", "id", d.ID, "err", err)
+			}
 			mu.Lock()
 			switch res {
 			case 1:
@@ -276,11 +281,17 @@ func (s *Service) deliverOne(ctx context.Context, d *model.NoticeDelivery) int {
 		var data map[string]string
 		_ = json.Unmarshal(d.Payload, &data)
 		sctx, cancel := context.WithTimeout(ctx, sendTimeout)
-		sendErr = s.deliver(sctx, d.Kind, cfg, Message{
-			Event: d.Event, EventTitle: eventTitle(d.Event), Title: d.Title, Content: d.Content,
-			MerchantID: d.MerchantID, DeliveryID: d.ID, Data: data, At: s.now(),
+		sendErr = safego.Do(func() error {
+			return s.deliver(sctx, d.Kind, cfg, Message{
+				Event: d.Event, EventTitle: eventTitle(d.Event), Title: d.Title, Content: d.Content,
+				MerchantID: d.MerchantID, DeliveryID: d.ID, Data: data, At: s.now(),
+			})
 		})
 		cancel()
+		if safego.IsPanic(sendErr) {
+			s.d.Logger.ErrorContext(ctx, "notice: 投递时发生 panic，已恢复", "id", d.ID, "kind", d.Kind, "err", sendErr)
+			sendErr = failf("系统内部错误")
+		}
 	}
 	now := s.now()
 	if sendErr == nil {

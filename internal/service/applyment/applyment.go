@@ -19,7 +19,6 @@ package applyment
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -82,7 +81,6 @@ const (
 	maxRemarkRunes = 200
 	maxValueLen    = 16384
 	maxInfoBytes   = 128 << 10 // 表单数据序列化后的上限
-	statePurpose   = "applyment-state"
 )
 
 // ---------------------------------------------------------------- 插件
@@ -261,7 +259,9 @@ func checkChannelText(name, desc string) error {
 	return nil
 }
 
-// checkLinked 校验关联的支付通道：存在且插件匹配。
+// checkLinked 校验关联的支付通道：存在、插件匹配，且为商户直清。
+//
+// 进件得到的子通道让上游把钱直接结算给商户；通道若是平台代收，同一笔钱还会再计入商户余额，等于付两次。
 func (s *Service) checkLinked(ctx context.Context, info ap.Info, channelID int64) error {
 	mc, err := store.ChannelGet(ctx, s.d.Pool, channelID)
 	if err != nil {
@@ -272,6 +272,26 @@ func (s *Service) checkLinked(ctx context.Context, info ap.Info, channelID int64
 	}
 	if !slices.Contains(info.ChannelPlugins, mc.Plugin) {
 		return model.BadRequest("「%s」需要关联 %s 插件的支付通道", info.Title, strings.Join(info.ChannelPlugins, " / "))
+	}
+	if mc.Mode != model.ChannelModeDirect {
+		return errNotDirect
+	}
+	return nil
+}
+
+var errNotDirect = model.Rejected("进件需要关联「商户直清」模式的支付通道：平台代收的通道会把同一笔款项重复计入商户余额")
+
+// requireDirect 确认支付通道仍是商户直清（创建、重新启用进件子通道与提交之前都要再查一次）。
+func (s *Service) requireDirect(ctx context.Context, channelID int64) error {
+	mc, err := store.ChannelGet(ctx, s.d.Pool, channelID)
+	if errors.Is(err, store.ErrNotFound) {
+		return model.Rejected("进件渠道关联的支付通道不存在")
+	}
+	if err != nil {
+		return err
+	}
+	if mc.Mode != model.ChannelModeDirect {
+		return errNotDirect
 	}
 	return nil
 }
@@ -387,6 +407,11 @@ func (s *Service) UpdateChannel(ctx context.Context, id int64, in ChannelInput) 
 	if in.Status != nil {
 		if *in.Status != model.ApplyChannelOff && *in.Status != model.ApplyChannelOn {
 			return nil, nil, model.BadRequest("状态取值不正确")
+		}
+		if _, relinked := f["channel_id"]; *in.Status == model.ApplyChannelOn && c.Status != model.ApplyChannelOn && !relinked {
+			if err := s.checkLinked(ctx, info, c.ChannelID); err != nil {
+				return nil, nil, err
+			}
 		}
 		f["status"] = *in.Status
 	}
@@ -550,26 +575,16 @@ func (s *Service) env(ctx context.Context, c *model.ApplyChannel) (*ap.Env, erro
 		Channel:        &channel.Channel{ID: mc.ID, Plugin: mc.Plugin, AppTypes: mc.AppTypes, Config: chCfg},
 		NotifyURL:      s.NotifyURL(ctx, c.ID),
 		SiteURL:        site,
-		State:          s.state,
-		CheckState:     s.checkState,
+		State:          func(applyNo string) (string, error) { return s.issueState(ctx, applyNo) },
+		StateTTL:       stateTTL,
+		CheckState: func(state string) (string, bool) {
+			g := s.takeState(ctx, state)
+			if g == nil {
+				return "", false
+			}
+			return g.ApplyNo, true
+		},
 	}, nil
-}
-
-// state 生成授权回调携带的 state：申请单号 + 用途隔离的 MAC，不可伪造。
-func (s *Service) state(applyNo string) string {
-	return applyNo + "." + s.d.Secret.MAC(statePurpose, applyNo)[:32]
-}
-
-func (s *Service) checkState(state string) (string, bool) {
-	no, mac, ok := strings.Cut(state, ".")
-	if !ok || no == "" || len(no) > 64 || len(mac) != 32 {
-		return "", false
-	}
-	want := s.d.Secret.MAC(statePurpose, no)[:32]
-	if subtle.ConstantTimeCompare([]byte(want), []byte(mac)) != 1 {
-		return "", false
-	}
-	return no, true
 }
 
 // upstreamErr 把插件错误转成可展示的业务错误：*channel.Error 原样展示，其它错误不泄露细节。

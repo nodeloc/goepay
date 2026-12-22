@@ -26,6 +26,28 @@ func TestSubmitReportsFXQuote(t *testing.T) {
 	}
 }
 
+// 网关先取报价并保存，再提交：提交的金额必须与保存的报价一致，不受其间汇率调整的影响。
+func TestSubmitUsesStoredQuote(t *testing.T) {
+	f := newFakeStripe(t)
+	f.reply("POST /v1/checkout/sessions", 200,
+		sessionJSON("cs_test_fx", "open", "unpaid", 171, "usd", `"url":"https://checkout.example.com/c/pay/cs_test_fx"`))
+	p := newPlugin(f.srv.Client())
+	req := payRequest(testChannel(f.srv.URL, "bank", "currency", "USD", "exchange_rate", "7.2"))
+	fx, err := p.Quote(req.Channel, req.Order)
+	if err != nil || *fx != (channel.FX{Currency: "usd", Minor: 171, Rate: "7.2"}) {
+		t.Fatalf("Quote = %+v %v", fx, err)
+	}
+	req.Order.FX = fx
+	req.Channel.Config["exchange_rate"] = "6.5"
+	res, err := p.Submit(context.Background(), req)
+	if err != nil || *res.FX != *fx {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	if got := f.last().Form.Get("line_items[0][price_data][unit_amount]"); got != "171" {
+		t.Fatalf("unit_amount = %s", got)
+	}
+}
+
 func TestNotifyReportsForeignAmount(t *testing.T) {
 	p := newPlugin(http.DefaultClient)
 	body := eventJSON("checkout.session.completed", sessionJSON("cs_test_1", "complete", "paid", 171, "usd", `"payment_intent":"pi_test_9"`))

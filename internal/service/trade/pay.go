@@ -12,6 +12,34 @@ import (
 	"github.com/nodeloc/goepay/internal/store"
 )
 
+// merchantCanPay 检查商户当前能否收款：状态必须正常；对外收款（external）还要求开启了收款功能。
+// 下单（CreateOrder）与发起支付（PayOrder）用同一套规则。
+func merchantCanPay(m *model.Merchant, external bool) error {
+	switch m.Status {
+	case model.MerchantNormal:
+	case model.MerchantPending:
+		return model.Rejected("商户未通过审核，无法支付！")
+	default:
+		return model.Rejected("商户已被封禁，无法支付！")
+	}
+	if external && m.PayStatus != model.StatusOn {
+		return model.Rejected("商户未开启收款功能，无法支付！")
+	}
+	return nil
+}
+
+// externalOrder 判断已有的订单是否属于对外收款，与 CreateOrder 的判断一致（测试支付见 selfTestPay）。
+func externalOrder(o *model.Order) bool {
+	switch o.BizType {
+	case model.BizAPI, model.BizQRCode:
+		return true
+	case model.BizTest:
+		from, ok := extInt(o.Ext, "from_merchant")
+		return ok && from == o.MerchantID
+	}
+	return false
+}
+
 // Pay 向上游发起支付并返回调起参数。付款码支付（ResultScan）成功时内部已完成 MarkPaid。
 // 需要先获取 openid 时原样返回 channel.ErrNeedOpenID（由 paypage 完成 OAuth 后重试）。
 func (s *Service) Pay(ctx context.Context, in PayInput) (*model.Order, *channel.PayResult, error) {
@@ -42,14 +70,19 @@ func (s *Service) PayOrder(ctx context.Context, o *model.Order, in PayInput) (*m
 		return o, nil, model.ErrOrderExpired
 	}
 
+	// 下单之后商户可能已被封禁或关闭收款：每次发起支付都重新检查，不能只在下单时把关
+	m, err := s.merchant(ctx, o.MerchantID)
+	if err != nil {
+		return o, nil, err
+	}
+	if err := merchantCanPay(m, externalOrder(o)); err != nil {
+		return o, nil, err
+	}
+
 	// 收银台：买家此刻才选定支付方式
 	if o.PayTypeID == 0 || o.ChannelID == 0 {
 		if in.PayType == "" {
 			return o, nil, model.BadRequest("请选择支付方式")
-		}
-		m, err := s.merchant(ctx, o.MerchantID)
-		if err != nil {
-			return o, nil, err
 		}
 		rt, err := s.snapshot(ctx)
 		if err != nil {
@@ -72,6 +105,19 @@ func (s *Service) PayOrder(ctx context.Context, o *model.Order, in PayInput) (*m
 	_, plugin, ch, err := s.channelFor(ctx, o)
 	if err != nil {
 		return o, nil, err
+	}
+	if err := s.checkSubPayee(ctx, o, plugin, ch); err != nil {
+		return o, nil, err
+	}
+	// 外币收款：先把报价存进订单再请求上游。这样不论下单成功、失败还是超时，之后到来的支付结果都有报价可核对
+	if q, ok := plugin.(channel.Quoter); ok {
+		fx, err := q.Quote(ch, channelOrder(o))
+		if err != nil {
+			return o, nil, s.upstreamError(ctx, "报价", o.TradeNo, err)
+		}
+		if o, err = s.saveFX(ctx, o, fx); err != nil {
+			return o, nil, err
+		}
 	}
 	method := in.Method
 	if method == "" {

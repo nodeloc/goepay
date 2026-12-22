@@ -33,9 +33,10 @@ type flaky struct {
 	shareUnknown  atomic.Int32 // >0：接下来这么多次 ProfitShare 返回结果未知
 	queryUnknown  atomic.Int32
 	returnUnknown atomic.Int32
+	returnNotSent atomic.Int32 // >0：接下来这么多次 ProfitShareReturn 在本地就失败（请求没有发出）
 	shareCalls    atomic.Int32
 	returnCalls   atomic.Int32
-	lastSubMch    atomic.Value // 最近一次分账请求所用通道参数里的 sub_mchid（核对子通道叠加）
+	lastSubMch    atomic.Value // 最近一次分账请求所用通道参数里的 refund_result（核对子通道叠加）
 	lastSubID     atomic.Int64
 }
 
@@ -50,7 +51,7 @@ func (f *flaky) Info() channel.Info {
 func (f *flaky) ProfitShare(ctx context.Context, req *channel.ProfitShareRequest) (*channel.ProfitShareResult, error) {
 	f.shareCalls.Add(1)
 	if req.Channel != nil {
-		f.lastSubMch.Store(req.Channel.Config["sub_mchid"])
+		f.lastSubMch.Store(req.Channel.Config["refund_result"])
 		f.lastSubID.Store(req.Channel.SubID)
 	}
 	res, err := f.Plugin.ProfitShare(ctx, req)
@@ -69,6 +70,9 @@ func (f *flaky) ProfitShareQuery(ctx context.Context, req *channel.ProfitShareRe
 
 func (f *flaky) ProfitShareReturn(ctx context.Context, req *channel.ProfitShareReturnRequest) (*channel.ProfitShareResult, error) {
 	f.returnCalls.Add(1)
+	if f.returnNotSent.Add(-1) >= 0 {
+		return nil, channel.NewError("", "测试：本地参数错误，请求未发出")
+	}
 	res, err := f.Plugin.ProfitShareReturn(ctx, req)
 	if f.returnUnknown.Add(-1) >= 0 {
 		return nil, errLost
@@ -850,11 +854,11 @@ func TestAlarm(t *testing.T) {
 
 func TestSubChannelOrderShares(t *testing.T) {
 	e := newEnv(t)
-	// 平台代收通道下的子通道只能填子商户号这类标识（不能覆盖通知密钥等收款凭证）
-	const subMch = "1900000109"
+	// 平台代收通道下的子通道只能填不改变收款方的标识（不能覆盖子商户号与收款凭证）
+	const subMch = "processing"
 	name := "自有参数"
 	sc, err := e.a.SubChannel.Create(e.ctx, subchannel.Input{
-		ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: &name, Config: map[string]string{"sub_mchid": subMch},
+		ChannelID: e.ch.ID, MerchantID: e.m.ID, Name: &name, Config: map[string]string{"refund_result": subMch},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -880,7 +884,7 @@ func TestSubChannelOrderShares(t *testing.T) {
 	}
 	e.runDue()
 	if got := testPlugin.lastSubMch.Load(); got != subMch || testPlugin.lastSubID.Load() != sc.ID {
-		t.Fatalf("分账应使用叠加了子通道参数的通道：sub_mchid=%v sub=%d", got, testPlugin.lastSubID.Load())
+		t.Fatalf("分账应使用叠加了子通道参数的通道：refund_result=%v sub=%d", got, testPlugin.lastSubID.Load())
 	}
 	if v = e.share(o.TradeNo); v.Status != model.PSSuccess {
 		t.Fatalf("应分账成功：%+v", v.PSOrder)

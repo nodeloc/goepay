@@ -1170,6 +1170,9 @@ func TestTransfer(t *testing.T) {
 		{name: "余额不足→失败", node: `{"code":"40004","msg":"Business Failed","sub_code":"PAYER_BALANCE_NOT_ENOUGH","sub_msg":"付款方余额不足"}`,
 			wantStatus: channel.StatusFailed, wantMsg: "[PAYER_BALANCE_NOT_ENOUGH]付款方余额不足"},
 		{name: "系统异常→未知", node: `{"code":"40004","msg":"Business Failed","sub_code":"SYSTEM_ERROR","sub_msg":"系统繁忙"}`, unknown: true},
+		{name: "处理中的错误码→未知", node: `{"code":"40004","msg":"Business Failed","sub_code":"REQUEST_PROCESSING","sub_msg":"系统处理中，请稍后再试"}`, unknown: true},
+		{name: "没有业务错误码→未知", node: `{"code":"40004","msg":"Business Failed"}`, unknown: true},
+		{name: "没有见过的状态→未知", node: `{"code":"10000","msg":"Success","order_id":"O1","status":"AUDITING"}`, unknown: true},
 		{name: "银行卡缺姓名", mutate: func(r *channel.TransferRequest) { r.Type = "bank"; r.Name = "" }, wantBizErr: "姓名"},
 		{name: "不支持的方式", mutate: func(r *channel.TransferRequest) { r.Type = "wxpay" }, wantBizErr: "不支持"},
 		{name: "金额为 0", mutate: func(r *channel.TransferRequest) { r.Amount = 0 }, wantBizErr: "金额"},
@@ -1246,6 +1249,16 @@ func TestTransferQuery(t *testing.T) {
 				t.Errorf("biz = %v", g.last().Biz)
 			}
 		})
+	}
+}
+
+// 没有见过的单据状态不能当作失败（失败会把钱退回商户余额）。
+func TestTransferQueryUnknownStatus(t *testing.T) {
+	g := newGateway(t)
+	g.on("alipay.fund.trans.common.query", func(c gwCall) string { return `{"code":"10000","msg":"Success","status":"AUDITING"}` })
+	res, err := newPlugin(g.srv.Client()).TransferQuery(context.Background(), transferReq(certChannel(g.srv.URL)))
+	if res != nil || !chutil.IsUnknownOutcome(err) {
+		t.Fatalf("res = %+v err = %v", res, err)
 	}
 }
 

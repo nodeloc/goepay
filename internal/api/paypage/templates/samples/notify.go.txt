@@ -9,18 +9,23 @@ func notifyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fail", http.StatusBadRequest)
 		return
 	}
-	// 2. 只处理成功状态
+	// 2. 核对商户 ID：平台公钥由所有商户共用，别的商户收到的通知签名同样有效
+	if params["pid"] != merchantPID {
+		http.Error(w, "fail", http.StatusBadRequest)
+		return
+	}
+	// 3. 只处理成功状态
 	if params["trade_status"] != "TRADE_SUCCESS" {
 		fmt.Fprint(w, "success")
 		return
 	}
-	// 3. 核对订单与金额，并保证重复通知不会重复发货
+	// 4. 核对订单与金额，并保证重复通知不会重复发货
 	order := findOrder(params["out_trade_no"])
 	if order == nil || order.Money != params["money"] {
 		http.Error(w, "fail", http.StatusBadRequest)
 		return
 	}
 	markPaidOnce(order, params["trade_no"])
-	// 4. 返回 success（纯文本，不要带其它内容）
+	// 5. 返回 success（纯文本，不要带其它内容）
 	fmt.Fprint(w, "success")
 }

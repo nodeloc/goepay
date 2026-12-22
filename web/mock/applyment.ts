@@ -8,6 +8,8 @@ import { fail, ok, paginate, str, type MockHandler, type MockRequest, type MockR
 type Handler = (req: MockRequest, merchantId: number) => MockResponse;
 /** 把处理器包成「需要登录」的路由；merchantId 为当前商户（后台为 0，表示不限）。 */
 export type Wrap = (h: Handler) => MockHandler;
+/** 二次验证登录密码（商户端）；不通过时抛出由 wrap 处理的异常。 */
+export type Verify = (req: MockRequest, merchantId: number) => void;
 
 const now = Date.now();
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -280,6 +282,7 @@ function view(a: ApplyRow, admin: boolean) {
 function detail(a: ApplyRow, admin: boolean) {
   const operations = [
     ...(a.status === 3 && a.sign_url ? [{ key: 'sign', label: '打开签约页', type: 'link', url: a.sign_url }] : []),
+    ...(a.status === 3 ? [{ key: 'auth_link', label: '重新获取授权链接', type: 'action' }] : []),
     ...(a.status === 1 || a.status === 2 || a.status === 3 ? [{ key: 'cancel', label: '撤销申请', type: 'action', confirm: '撤销后需要重新提交申请。' }] : []),
   ];
   return { applyment: view(a, admin), form: formSchema(a.mch_type), info: a.info, operations };
@@ -315,7 +318,7 @@ function submit(a: ApplyRow): MockResponse | null {
 }
 
 /** 进件路由（静态路径在前，`:id` 在后）。 */
-export function applymentRoutes(side: 'admin' | 'merchant', wrap: Wrap): MockRoutes {
+export function applymentRoutes(side: 'admin' | 'merchant', wrap: Wrap, verify: Verify = () => undefined): MockRoutes {
   const admin = side === 'admin';
   const routes: MockRoutes = {
     'GET /applyments/form': wrap((req) => {
@@ -363,6 +366,7 @@ export function applymentRoutes(side: 'admin' | 'merchant', wrap: Wrap): MockRou
       return ok({ ...paginate(rows.map((a) => view(a, admin)), req.query), status_counts: counts });
     }),
     'POST /applyments': wrap((req, mid) => {
+      if (req.body.submit === true) verify(req, mid);
       const c = channelOf(num(req.body.apply_channel_id));
       if (!c) return fail(404, '进件渠道不存在');
       const merchantId = admin ? num(req.body.merchant_id) : mid;
@@ -391,12 +395,14 @@ export function applymentRoutes(side: 'admin' | 'merchant', wrap: Wrap): MockRou
     'PUT /applyments/:id': wrap((req, mid) => {
       const a = findApply(req.params.id, mid);
       if (!a) return fail(404, '进件申请不存在');
+      if (req.body.submit === true) verify(req, mid);
       if (a.status !== 0 && a.status !== 5) return fail(422, '只有草稿或已驳回的申请可以修改');
       return save(a, req.body) ?? ok({ applyment: view(a, admin) });
     }),
     'POST /applyments/:id/submit': wrap((req, mid) => {
       const a = findApply(req.params.id, mid);
       if (!a) return fail(404, '进件申请不存在');
+      verify(req, mid);
       return submit(a) ?? ok({ applyment: view(a, admin) });
     }),
     'POST /applyments/:id/query': wrap((req, mid) => {
@@ -418,6 +424,11 @@ export function applymentRoutes(side: 'admin' | 'merchant', wrap: Wrap): MockRou
     'POST /applyments/:id/op': wrap((req, mid) => {
       const a = findApply(req.params.id, mid);
       if (!a) return fail(404, '进件申请不存在');
+      verify(req, mid);
+      if (str(req.body.op) === 'auth_link') {
+        a.sign_url = `https://pay.example.com/sign/mock-${a.id}-${Date.now()}`;
+        return ok({ msg: '已生成新的授权链接', url: a.sign_url });
+      }
       if (str(req.body.op) === 'cancel') {
         a.status = 6;
         a.reason = '申请人撤销';
@@ -427,6 +438,7 @@ export function applymentRoutes(side: 'admin' | 'merchant', wrap: Wrap): MockRou
     'POST /applyments/:id/pay-status': wrap((req, mid) => {
       const a = findApply(req.params.id, mid);
       if (!a) return fail(404, '进件申请不存在');
+      verify(req, mid);
       if (a.status !== 4 || a.sub_channel_id === null) return fail(422, '只有已完成且已关联子通道的进件可以开关支付');
       a.pay_enabled = req.body.enabled === true;
       return ok({ applyment: view(a, admin) });

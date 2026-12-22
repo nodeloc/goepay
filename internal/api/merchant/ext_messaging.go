@@ -2,6 +2,7 @@ package merchant
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -174,10 +175,23 @@ func (h *handler) noticeReceiverUpdate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, v)
 }
 
+// noticeReceiverDelete DELETE /notice/receivers/{id} {password}：删除接收地址（二次验证登录密码：
+// 否则被盗用的会话可以先关掉提醒，再做别的事）。
 func (h *handler) noticeReceiverDelete(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r, "id")
 	if id == 0 {
 		httpx.Fail(w, r, model.NotFound("接收地址不存在"))
+		return
+	}
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := httpx.BindJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if err := h.a.Account.Reauth(r.Context(), auth.MerchantID(r.Context()), in.Password, httpx.ClientIP(r)); err != nil {
+		httpx.Fail(w, r, err)
 		return
 	}
 	if err := h.a.Notice.DeleteReceiver(r.Context(), auth.MerchantID(r.Context()), id); err != nil {
@@ -211,14 +225,43 @@ func (h *handler) noticeSubscriptions(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"items": list})
 }
 
+// subscriptionReq 保存订阅的请求体。
+type subscriptionReq struct {
+	notice.SubscriptionInput
+	Password string `json:"password"`
+}
+
+// subscriptionEnabled 判断商户当前是否已启用某事件的订阅。
+func (h *handler) subscriptionEnabled(r *http.Request, event string) (bool, error) {
+	list, err := h.a.Notice.Subscriptions(r.Context(), auth.MerchantID(r.Context()))
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(list, func(v notice.SubscriptionView) bool { return v.Event == event && v.Enabled }), nil
+}
+
+// noticeSubscriptionSave PUT /notice/subscriptions/{event}：保存订阅。
+// 修改已启用的订阅要二次验证登录密码：停用、去掉接收地址、调高触发门槛都会让主人收不到提醒，规则统一、不逐项区分；
+// 新启用一个订阅不需要（接收地址本身在添加时已验证过密码）。
 func (h *handler) noticeSubscriptionSave(w http.ResponseWriter, r *http.Request) {
-	var in notice.SubscriptionInput
+	var in subscriptionReq
 	if err := httpx.BindJSON(r, &in); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	event := chi.URLParam(r, "event")
-	v, err := h.a.Notice.SaveSubscription(r.Context(), auth.MerchantID(r.Context()), event, in)
+	enabled, err := h.subscriptionEnabled(r, event)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if enabled {
+		if err := h.a.Account.Reauth(r.Context(), auth.MerchantID(r.Context()), in.Password, httpx.ClientIP(r)); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+	}
+	v, err := h.a.Notice.SaveSubscription(r.Context(), auth.MerchantID(r.Context()), event, in.SubscriptionInput)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

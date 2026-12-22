@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nodeloc/goepay/internal/model"
+	"github.com/nodeloc/goepay/internal/safego"
 	"github.com/nodeloc/goepay/internal/service/sysconf"
 )
 
@@ -269,9 +270,9 @@ func (m *MemoryMailer) LastTo(to string) (Message, bool) {
 	return Message{}, false
 }
 
-var sixDigits = regexp.MustCompile(`\b\d{6,8}\b`)
+var sixDigits = regexp.MustCompile(`\b\d{6,10}\b`)
 
-// LastCode 从发给 to 的最近一封邮件的纯文本正文里取出验证码（6~8 位数字）；没有则返回空串。
+// LastCode 从发给 to 的最近一封邮件的纯文本正文里取出验证码（6~10 位数字）；没有则返回空串。
 func (m *MemoryMailer) LastCode(to string) string {
 	msg, ok := m.LastTo(to)
 	if !ok {
@@ -337,12 +338,12 @@ func (s *Service) sendAsync(ctx context.Context, msg Message) {
 		return
 	}
 	s.bg.Add(1)
-	go func() {
+	safego.Go(s.d.Logger, "account: 发送通知邮件", func() {
 		defer s.bg.Done()
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if err := m.Send(sctx, msg); err != nil {
 			s.d.Logger.WarnContext(ctx, "account: 邮件发送失败", "subject", msg.Subject, "err", err)
 		}
-	}()
+	})
 }

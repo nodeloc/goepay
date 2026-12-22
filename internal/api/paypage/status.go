@@ -59,7 +59,10 @@ func (h *Handler) returnLanding(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if !isPaid(o) && !o.IsClosed() {
-		h.confirmByReturn(r, o)
+		// 部分插件（PayPal）处理跳转参数时要请求上游：按订单限次，反复刷新只查库
+		if h.allow(r, "return", o.TradeNo, returnConfirmPerMinute) {
+			h.confirmByReturn(r, o)
+		}
 		if !h.reloadPaid(ctx, &o) {
 			h.confirmByQuery(ctx, o)
 			h.reloadPaid(ctx, &o)
@@ -110,7 +113,7 @@ func (h *Handler) confirmByReturn(r *http.Request, o *model.Order) {
 	}
 	// 插件只认识订单在上游的商户订单号（设置了「上游订单号前缀」时带前缀）
 	upNo := o.UpstreamTradeNo()
-	req := &channel.NotifyRequest{Channel: ch, Method: r.Method, Header: r.Header, Query: r.URL.Query(), TradeNo: upNo}
+	req := &channel.NotifyRequest{Channel: ch, Method: r.Method, Header: r.Header, Query: r.URL.Query(), TradeNo: upNo, APITradeNo: o.APITradeNo}
 	if r.Method == http.MethodPost {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {

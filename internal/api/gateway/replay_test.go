@@ -31,8 +31,12 @@ func TestV2WriteReplayReturnsFirstResponse(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM orders WHERE merchant_id = $1 AND out_trade_no = $2`, e.m.ID, p["out_trade_no"]); n != 1 {
 		t.Fatalf("重放不应生成新订单：%d", n)
 	}
-	// 同一签名拿到别的写接口上：按签名错误拒绝
-	wantCode(t, e.post("/api/pay/close", signed), -3, "签名已被使用")
+	// 下单签名拿到别的接口上：不接受下单参数
+	wantCode(t, e.post("/api/pay/close", signed), -1, "不接受下单参数")
+	// 其它写接口的签名互相挪用：按签名错误拒绝
+	other := e.v2Sign(map[string]string{"trade_no": "1"})
+	wantCode(t, e.post("/api/pay/close", other), -1, "")
+	wantCode(t, e.post("/api/pay/refund", other), -3, "签名已被使用")
 
 	// 查询不做重放拦截：同一签名可以重复查询
 	q := e.v2Sign(map[string]string{"trade_no": tradeNo})
@@ -177,8 +181,8 @@ func TestV2ReplayIgnoresSignatureEncoding(t *testing.T) {
 	lower := with(md5Signed, upper)
 	lower["sign_type"] = "md5"
 	replayed(first, e.post("/api/pay/create", lower), "sign_type 小写")
-	// 换了写法的签名拿到别的写接口上：仍按签名错误拒绝
-	wantCode(t, e.post("/api/pay/close", with(md5Signed, upper)), -3, "签名已被使用")
+	// 换了写法的签名拿到别的写接口上：仍拒绝
+	wantCode(t, e.post("/api/pay/close", with(md5Signed, upper)), -1, "不接受下单参数")
 	if n := e.count(`SELECT count(*) FROM orders WHERE merchant_id = $1 AND out_trade_no = $2`, e.m.ID, p["out_trade_no"]); n != 1 {
 		t.Fatalf("重放不应生成新订单：%d", n)
 	}

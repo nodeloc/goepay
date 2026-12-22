@@ -100,7 +100,8 @@
 ### 1.5 二次验证
 
 以下操作要求在请求体里带当前登录密码 `password`：发起退款、查看 / 重置密钥、修改签名方式、设置公钥、开关密钥登录、
-修改结算账号、申请结算、发起代付、修改手机号、更换邮箱、绑定 / 解绑二次验证、新增 / 修改消息通知的接收地址。
+修改结算账号、申请结算、发起代付、修改手机号、更换邮箱、绑定 / 解绑二次验证、新增 / 修改 / 删除消息通知的接收地址、修改已启用的通知订阅、
+提交进件、执行进件操作（签约 / 授权等）、开关进件支付。
 
 - 密码为空：400；密码错误：422 / `code = 1101`；
 - 连续输错 5 次：429 / `code = 1003`，锁定 1 分钟，之后继续输错锁定时间逐级加长；锁定期间提交正确的密码同样被拒绝。二次验证按账号单独计数，与登录失败互不影响——别人在登录页输错密码不会让已登录的商户无法做二次验证；
@@ -248,9 +249,15 @@
 
 `scene`：`register` 注册、`reset` 找回密码、`bind` 绑定 / 更换邮箱（需要登录并带 CSRF 头，邮箱不能与当前邮箱相同——当前邮箱尚未验证时例外，用来补做验证）。
 
-响应 `{"expires_in": 300}`。验证码为数字：**`reset` 场景 8 位，其余场景 6 位**；5 分钟有效，只能用一次，单个验证码连续输错 5 次作废。
+响应 `{"expires_in": 300}`。验证码为数字：**`reset` 场景 8 位，其余场景 6 位**（加强防护时 10 位，见下）；5 分钟有效，只能用一次，单个验证码连续输错 5 次作废。
 
-- 校验失败跨验证码累计：同一邮箱、同一场景 24 小时内错 10 次，该场景对这个邮箱暂停 24 小时——校验与发码都返回 429（`msg` 为「验证码错误次数过多，为保护账号安全已暂停验证，请 N 小时后再试」），邮箱是否注册过表现一致。找回密码被暂停时，系统会给账号的登录邮箱发一封提醒。
+- **只能在申请它的浏览器里使用**：发码时写入 HttpOnly Cookie `gp_code`（路径 `/merchant/api`，24 小时），提交验证码的请求必须带同一个 Cookie，
+  否则按验证码错误处理（422 / 1103）。直接调用接口的脚本要保存并带回 Cookie。同一邮箱在不同浏览器申请的验证码互不覆盖。
+- 校验失败跨验证码累计 24 小时。同一来源（IPv4 地址或 IPv6 的 /64 网段）对同一邮箱、同一场景错 10 次，**只暂停这个来源** 24 小时——校验与发码都返回 429
+  （`msg` 为「验证码错误次数过多，为保护账号安全已暂停验证，请 N 小时后再试」），其它来源（包括账号主人）不受影响。
+- 不分来源累计错 5 次后进入加强防护：邮箱验证码改发 **10 位**，已经发出的短验证码每个只能试 1 次。前端输入框应接受 6～10 位。
+  累计错 10 次时，系统会给已注册账号的登录邮箱发一封提醒（找回密码场景）。
+- 没有申请过验证码就提交，只返回 422 / 1103，不计入上述累计。邮箱是否注册过，以上表现都一致。
 
 - `reset` 场景下邮箱未注册也返回成功，但不会发信（不暴露邮箱是否已注册）。
 - `register` 场景要求系统已开放注册，否则 422。
@@ -281,7 +288,7 @@
 {"email": "merchant@example.com", "email_code": "12345678", "password": "新密码"}
 ```
 
-成功后该商户的全部会话下线，登录锁定同时解除。验证码（8 位）错误与邮箱未注册都返回 422 / 1103；验证码错误会计入该来源的登录失败次数，
+成功后该商户的全部会话下线，登录锁定同时解除。验证码（8 位，加强防护时 10 位）错误与邮箱未注册都返回 422 / 1103；验证码错误会计入该来源的登录失败次数，
 累计错误过多返回 429（见 2.5）。二次验证设置不受影响。
 
 响应：
@@ -748,11 +755,15 @@
   "remark": "货款",
   "result": "",
   "created_at": "2026-01-02T16:30:00+08:00",
-  "paid_at": "2026-01-02T16:30:01+08:00"
+  "paid_at": "2026-01-02T16:30:01+08:00",
+  "confirm_package": ""
 }
 ```
 
 `source`：0 API 1 商户后台 2 管理后台 3 结算打款；`result` 是上游返回的结果或失败原因。
+
+`confirm_package`：需要收款人确认才能到账的转账（微信商家转账）的确认凭据（微信为 `package_info`），只在处理中时有值。
+把它交给收款人所在的公众号 / 小程序页面拉起收款确认；超期未确认上游会关单，代付单随后变为失败并退回扣款。
 
 ### 7.4 `POST /transfers/{biz_no}/query`
 
@@ -1030,7 +1041,7 @@
 `email` / `phone` 填账号自己的邮箱 / 手机号）获取：
 
 ```json
-{"new_password": "新密码", "email_code": "123456"}
+{"new_password": "新密码", "email_code": "12345678"}
 {"new_password": "新密码", "sms_code": "123456"}
 ```
 
@@ -1188,10 +1199,10 @@
 | GET | `/notice/receivers` | 是 | | 接收地址列表 |
 | POST | `/notice/receivers` | 是 | 是 | 添加接收地址 |
 | PUT | `/notice/receivers/{id}` | 是 | 是 | 修改接收地址 |
-| DELETE | `/notice/receivers/{id}` | 是 | | 删除接收地址 |
+| DELETE | `/notice/receivers/{id}` | 是 | 是 | 删除接收地址 |
 | POST | `/notice/receivers/{id}/test` | 是 | | 测试发送 |
 | GET | `/notice/subscriptions` | 是 | | 订阅列表 |
-| PUT | `/notice/subscriptions/{event}` | 是 | | 保存订阅 |
+| PUT | `/notice/subscriptions/{event}` | 是 | 订阅已启用时 | 保存订阅 |
 | GET | `/notice/deliveries` | 是 | | 通知投递记录 |
 | POST | `/notice/deliveries/{id}/resend` | 是 | | 重发 |
 | GET | `/sub-channels` | 是 | | 我的子通道（扩展：分账与子通道，见第 15 节） |
@@ -1221,12 +1232,12 @@
 | GET | `/applyments/files/{id}` | 是 | | 读取进件材料 |
 | GET | `/applyments` | 是 | | 我的进件 |
 | GET | `/applyments/{id}` | 是 | | 进件详情 |
-| POST | `/applyments` | 是 | | 新建进件（可同时提交） |
-| PUT | `/applyments/{id}` | 是 | | 修改草稿 / 被驳回的进件 |
-| POST | `/applyments/{id}/submit` | 是 | | 提交上游（首次提交扣进件费） |
+| POST | `/applyments` | 是 | `submit = true` 时 | 新建进件（可同时提交） |
+| PUT | `/applyments/{id}` | 是 | `submit = true` 时 | 修改草稿 / 被驳回的进件 |
+| POST | `/applyments/{id}/submit` | 是 | 是 | 提交上游（首次提交扣进件费） |
 | POST | `/applyments/{id}/query` | 是 | | 查询进度 |
-| POST | `/applyments/{id}/op` | 是 | | 执行插件操作 |
-| POST | `/applyments/{id}/pay-status` | 是 | | 开关支付 |
+| POST | `/applyments/{id}/op` | 是 | 是 | 执行插件操作 |
+| POST | `/applyments/{id}/pay-status` | 是 | 是 | 开关支付 |
 | DELETE | `/applyments/{id}` | 是 | | 删除草稿 / 已取消的进件 |
 | GET | `/mch-risks` | 是 | | 商户管控记录 |
 
@@ -1341,7 +1352,7 @@
 
 - 购买：到期 = 现在 + 周期数 × 周期天数；到期后回到购买前所在的组。
 - 续费（买当前所在的组）：在原到期时间上顺延。
-- 更换（已有未到期的买来的组时买另一个组）：新组从现在起算；平台开启折抵时，原组剩余时长按原价折算抵扣（不找零，多余部分作废）。
+- 更换（已有未到期的买来的组时买另一个组）：新组从现在起算；平台开启折抵时，原组剩余时长按已付金额折算抵扣（不找零，多余部分作废）；续费时原有时长的价值不随之后的调价变化。
 
 `POST /group/buy`：`{"group_id": 3, "periods": 1, "request_id": "…", "password": "******"}`。
 失败：不存在或不可购买 404；未开放 422 / 1401；数量超出 400；余额不足 422 / 1001。成功返回购买记录（下同）并带 `replayed`。
@@ -1510,7 +1521,7 @@
 | `reset` | 找回密码 | 号码没有对应的已验证账号时同样返回成功但不发短信 |
 | `bind` | 绑定 / 更换 / 验证手机号 | 需要登录 + CSRF；号码已是本账号的已验证手机号时 400 |
 
-响应 `{"expires_in": 300}`。`login` / `reset` 场景的短信在后台发送，即使发送失败接口也返回成功（防枚举；平台可在短信发送记录里看到）。验证码 6 位数字、5 分钟有效、一次性、连续输错 5 次作废。频控（任何一项触发都返回 429）：
+响应 `{"expires_in": 300}`。`login` / `reset` 场景的短信在后台发送，即使发送失败接口也返回成功（防枚举；平台可在短信发送记录里看到）。验证码 6 位数字、5 分钟有效、一次性、连续输错 5 次作废。同样只能在申请它的浏览器里使用，失败累计规则见 2.5；加强防护时短信验证码仍为 6 位，但每个只能试 1 次、同一号码每天最多再发 10 条。频控（任何一项触发都返回 429）：
 
 - 同一号码同一场景 60 秒一次；同一号码每小时 5 次；同一 IP 每小时 20 次（与邮箱验证码合计）；本接口每 IP 10 分钟 10 次；
 - 防短信轰炸的日上限（平台可调）：同一号码每天 10 条、同一 IP 每天 20 条、全站每天 1000 条。
@@ -1524,7 +1535,7 @@
 | --- | --- |
 | `phone` + `sms_code` | 短信登录（`scene=login` 的验证码）。请求里有 `phone` 或 `sms_code` 时按短信登录处理 |
 | `login_ticket` + `totp_code` | 短信 / 第三方登录遇到二次验证时，用上一步返回的票据 + 动态码完成登录（不必再提交短信验证码） |
-| `bind_ticket` | 可选，任何登录方式都可附带：第三方账号未绑定时拿到的票据（14.7），登录成功后自动把该第三方账号绑定到此商户 |
+| `bind_ticket` | 可选：第三方账号未绑定时拿到的票据（14.7）。**只有账号密码登录**成功后才会自动绑定；用密钥、短信或第三方登录时登录照常成功，但不绑定（`bind_error` 说明原因），票据不消耗 |
 
 短信登录的失败与密码登录共用锁定规则：验证码错误返回 422 / 1103 并计入失败次数，连续失败被锁定返回 429 / 1003。
 
@@ -1648,7 +1659,7 @@ POST /auth/oauth/finish {state}    ──►  校验 gp_oauth Cookie，兑换结
 | `pending` | 用户还没完成授权 / 还没在手机上确认 | — | 扫码场景：继续轮询；其它场景：提示「授权未完成」并允许重试 |
 | `login` | 登录成功，已 Set-Cookie `gp_merchant` | 与 `POST /auth/login` 成功时相同：`merchant`、`permissions`、`csrf_token` | 保存 `csrf_token`，跳到 `next` 或首页 |
 | `totp` | 账号开启了二次验证 | `login_ticket` | 弹出动态码输入框，调 `POST /auth/login {"login_ticket","totp_code"}`（14.3） |
-| `unbound` | 第三方账号还没有绑定商户 | `bind_ticket`（10 分钟、一次性）、`nickname`（支付宝开启取昵称时有值）、`can_register`、`expires_in`（600） | 显示「该微信 / 支付宝尚未绑定账号」：①登录已有账号（任何登录方式均可），把 `bind_ticket` 放进 `POST /auth/login` 请求体，登录成功后自动绑定；②`can_register=true` 时可选「注册新账号」，调 `POST /auth/oauth/register` |
+| `unbound` | 第三方账号还没有绑定商户 | `bind_ticket`（10 分钟、一次性）、`nickname`（支付宝开启取昵称时有值）、`can_register`、`expires_in`（600） | 显示「该微信 / 支付宝尚未绑定账号」：①用账号密码登录已有账号，把 `bind_ticket` 放进 `POST /auth/login` 请求体，登录成功后自动绑定；②`can_register=true` 时可选「注册新账号」，调 `POST /auth/oauth/register` |
 | `bound` | 绑定成功（purpose=bind） | `nickname` | 刷新绑定列表 |
 | `canceled` | 用户拒绝授权、在手机上取消、或第三方返回失败 | `message`（可读原因） | 显示原因，允许重新发起 |
 
@@ -1749,7 +1760,7 @@ POST /auth/oauth/finish {state}    ──►  校验 gp_oauth Cookie，兑换结
 Telegram 额外返回不敏感的 `chat_id`。
 
 `POST /notice/receivers` 新增，`PUT /notice/receivers/{id}` 修改（渠道不可改；`email`、`url`、`key`、`secret`、`token` **留空表示沿用原值**——这些字段只以 `hint` 遮挡展示，前端编辑时留空即可；`chat_id` 每次都要提交），
-`DELETE /notice/receivers/{id}` 删除（同时从所有订阅里移除）。新增与修改要二次验证登录密码（规则见 1.5；改名、启停也要）。请求体：
+`DELETE /notice/receivers/{id}` 删除（同时从所有订阅里移除）。新增、修改、删除都要二次验证登录密码（规则见 1.5；改名、启停也要；删除时发 JSON 请求体 `{"password": "…"}`）。新增与修改的请求体：
 
 | 字段 | 适用渠道 | 说明 |
 | --- | --- | --- |
@@ -1793,6 +1804,7 @@ Telegram 额外返回不敏感的 `chat_id`。
 
 `PUT /notice/subscriptions/{event}`：`{"enabled": true, "receiver_ids": [3, 5], "params": {"threshold": "100"}}`。
 启用时至少选一个接收地址；接收地址必须属于当前商户；参数按 `param_defs` 校验（金额会规范成两位小数）。成功返回保存后的订阅。
+**该订阅当前已启用时**，任何修改（停用、换接收地址、改参数）都要带登录密码 `password`（规则见 1.5）；启用一个未启用的订阅不需要。
 
 #### 通知记录
 
@@ -1831,7 +1843,7 @@ Telegram 额外返回不敏感的 `chat_id`。
 
 子通道是商户自己的收款参数（例如自己的子商户号、收款密钥），挂在平台的某条支付通道下。平台为商户配置了子通道后，
 该商户在这条通道上的订单会用子通道的参数收款；同一通道下有多个子通道时按金额区间与权重选择。
-收款密钥、证书这类凭证只出现在商户直清通道的子通道里；平台代收通道下的子通道只包含子商户号、授权令牌这类标识。
+收款密钥、证书这类凭证只出现在商户直清通道的子通道里；子商户号、授权令牌会改变收款方，同样只用在商户直清通道下。
 
 商户可以查看平台为自己配置的子通道。平台开放「自助添加子通道」后（系统开关 + 通道开关，且只限商户直清通道），
 商户可以在这些通道下自己新增、修改、启停、删除子通道。新增与修改需要二次验证登录密码（见 1.5，错误码相同）。
@@ -2115,13 +2127,17 @@ Telegram 额外返回不敏感的 `chat_id`。
 
 - `GET /applyments?status=&apply_channel_id=&keyword=&page=&page_size=`：分页，另带 `status_counts`（长度 8，按状态计数，不受 `status` 过滤影响）。
 - `GET /applyments/{id}`：`{applyment, form, info, operations: [{key, label, type: link|action, url?, confirm?}], form_error?}`。
-- `POST /applyments` `{apply_channel_id, mch_type, info, submit}`；`PUT /applyments/{id}` `{mch_type?, info, submit}`：
+- `POST /applyments` `{apply_channel_id, mch_type, info, submit, password?}`；`PUT /applyments/{id}` `{mch_type?, info, submit, password?}`：
+  `submit = true` 时必须带登录密码 `password`（规则见 1.5，先于保存校验），只存草稿不需要。
   保存时只校验已填写项的格式；`submit = true` 时保存后立即提交（提交时校验必填项）。**保存成功但提交失败**时返回失败信封，
   `data` 为 `{id, field?}`：`id` 是已保存的申请，`field` 是出错的表单字段。引用的材料必须是自己在同一渠道下上传的。
-- `POST /applyments/{id}/submit`：草稿或已驳回时可提交，失败同上。
+- `POST /applyments/{id}/submit` `{password}`：草稿或已驳回时可提交，失败同上。
 - `POST /applyments/{id}/query`：向上游查询进度。
-- `POST /applyments/{id}/op` `{op}`：执行 `operations` 中 `type = action` 的操作，返回 `{msg, applyment, form, info, operations}`。
-- `POST /applyments/{id}/pay-status` `{enabled}`：已完成且已关联子通道时开关支付（平台锁定的不能自行打开）。
+- `POST /applyments/{id}/op` `{op, password}`：执行 `operations` 中 `type = action` 的操作，返回 `{msg, url, applyment, form, info, operations}`。
+  `url` 是本次新生成的签约 / 授权链接（没有时为空）；已完成的申请「重新授权」时链接只在这里返回一次，要当场展示。
+  支付宝授权链接 30 分钟有效、只能用一次，过期后执行 `auth_link`「重新获取授权链接」；换一个支付宝账号授权会被拒绝，需要新建申请。
+  `applyment.sign_url` 只在等待签约时返回。
+- `POST /applyments/{id}/pay-status` `{enabled, password}`：已完成且已关联子通道时开关支付（平台锁定的不能自行打开）。
 - `DELETE /applyments/{id}`：仅草稿或已取消。
 
 `applyment` 的字段：`id, apply_no, apply_channel_id, apply_channel_name, plugin, merchant_id, mch_type, mch_type_text, mch_name,

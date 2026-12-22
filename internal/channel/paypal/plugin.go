@@ -140,5 +140,6 @@ func (p *Plugin) Info() channel.Info {
 		Note:             "买家在 PayPal 页面确认付款后跳回本站完成扣款；建议同时配置 Webhook（地址为 /pay/notify/ch/{通道ID}），避免买家付款后未跳回导致掉单。订单金额按上方汇率从人民币换算为收款货币。",
 		ReportsAmount:    true,
 		WebhookByChannel: true,
+		GlobalTradeNo:    true,
 	}
 }

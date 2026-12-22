@@ -2,10 +2,11 @@
 //
 // 规则：
 //   - 子通道只能保存通道插件声明为「可由子通道覆盖」（channel.Input.Sub）的输入项；留空的项沿用平台通道的值；
-//   - 平台代收通道下的子通道（不论谁添加）只能覆盖其中「标识类」的项（channel.Input.SubIdent：服务商模式的子商户号、
-//     第三方应用的商户授权令牌等）；商户号、密钥、证书、验签公钥等凭证只有商户直清通道的子通道才能覆盖。
+//   - 平台代收通道下的子通道（不论谁添加）只能覆盖其中不改变收款方的「标识类」项（channel.Input.SubIdent 且不是
+//     SubPayee，如子商户 AppID）。子商户号、商户授权令牌会让钱直接进商户账户，而平台又要给商户记余额；商户号、密钥、证书、验签公钥等凭证只有商户直清通道的子通道才能覆盖。
 //     平台代收的订单支付成功后要给商户记余额，验签用的凭证必须是平台通道自己的——否则有权编辑子通道的人
 //     可以换上自己的密钥、伪造支付成功通知。交易核心在载入与使用子通道时按同一规则再查一遍（trade/sub.go）；
+//   - 收款凭证必须成套覆盖：换了其中一项，其余必填的也要一起填写，不能沿用平台通道的（checkConfig）；
 //   - 参数整体加密存储（与 channels.config 同一种方式），接口只回显非密钥项与密钥项的掩码；
 //   - 管理员可以为任意商户添加、修改、启停、删除子通道；商户自助添加需要同时满足：系统设置开启了自助添加、
 //     通道开启了「允许商户自助添加子通道」且是商户直清通道（平台代收通道的钱必须进平台账户，
@@ -100,7 +101,7 @@ type View struct {
 }
 
 // pluginOf 返回通道插件及其子通道可以覆盖的输入项：商户直清通道是插件声明的全部可覆盖项，
-// 平台代收通道只有标识类的（见包注释）。
+// 平台代收通道只有不改变收款方的标识类参数（见包注释）。
 func pluginOf(c *model.Channel) (channel.Plugin, []channel.Input, error) {
 	p, ok := channel.Get(c.Plugin)
 	if !ok {
@@ -112,7 +113,7 @@ func pluginOf(c *model.Channel) (channel.Plugin, []channel.Input, error) {
 	}
 	subs := info.SubInputsFor(c.Mode == model.ChannelModeDirect)
 	if len(subs) == 0 {
-		return nil, nil, model.Rejected("平台代收通道下的子通道只能填写子商户号、授权令牌一类的标识，该通道的插件没有这类参数；需要让商户使用自己的收款凭证时，请把通道设为商户直清")
+		return nil, nil, model.Rejected("平台代收通道的款项必须进入平台账户，子通道不能更换收款方或收款凭证，该通道的插件没有其它可以由子通道填写的参数；需要让商户用自己的账户收款时，请使用商户直清通道")
 	}
 	return p, subs, nil
 }
@@ -125,8 +126,78 @@ func credentialKeys(c *model.Channel, p channel.Plugin, cfg map[string]string) [
 	return p.Info().SubCredentialKeys(cfg)
 }
 
+func labels(p channel.Plugin, keys []string) string {
+	var out []string
+	for _, in := range p.Info().Inputs {
+		if slices.Contains(keys, in.Key) {
+			out = append(out, "「"+in.Label+"」")
+		}
+	}
+	return strings.Join(out, "、")
+}
+
+// baseConfig 解密平台通道自身的参数；读不出来时返回 nil。
+func (s *Service) baseConfig(c *model.Channel) map[string]string {
+	if c.Config == "" {
+		return nil
+	}
+	raw := map[string]any{}
+	if s.d.Secret.OpenJSON(c.Config, &raw) != nil {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		if t, ok := v.(string); ok {
+			out[k] = t
+		}
+	}
+	return out
+}
+
+// checkConfig 判断一份覆盖项能否用在该通道上，不能时返回说明了具体参数的业务错误。
+// 交易核心在选路时按同样的规则再查一遍（trade/sub.go 的 subProblem）。
+func (s *Service) checkConfig(c *model.Channel, p channel.Plugin, cfg map[string]string) error {
+	info, base := p.Info(), s.baseConfig(c)
+	if bad := credentialKeys(c, p, cfg); len(bad) > 0 {
+		return model.BadRequest("平台代收通道下的子通道不能覆盖收款凭证（%s），请清除这些参数，或把通道改为商户直清", labels(p, bad))
+	}
+	if c.Mode != model.ChannelModeDirect {
+		if bad := info.SubPayeeKeys(base, cfg); len(bad) > 0 {
+			return model.BadRequest("平台代收通道下的子通道不能设置%s：款项会直接进入商户账户，而平台又会给商户记余额。请改用商户直清通道", labels(p, bad))
+		}
+	}
+	if missing := info.SubMissingCredentials(base, cfg); len(missing) > 0 {
+		keys := make([]string, len(missing))
+		for i := range missing {
+			keys[i] = missing[i].Key
+		}
+		return model.BadRequest("收款凭证必须成套填写，不能与平台通道的混用，还缺少：%s", labels(p, keys))
+	}
+	return nil
+}
+
+// checkStored 在启用、审核通过之前检查库里已有的参数。插件未启用、参数解不开的不在这里判断。
+func (s *Service) checkStored(ctx context.Context, sc *model.SubChannel) error {
+	c, err := store.ChannelGet(ctx, s.d.Pool, sc.ChannelID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return model.NotFound("通道不存在")
+		}
+		return err
+	}
+	p, ok := channel.Get(c.Plugin)
+	if !ok {
+		return nil
+	}
+	cfg, err := s.openConfig(sc)
+	if err != nil {
+		return nil
+	}
+	return s.checkConfig(c, p, cfg)
+}
+
 // SubInputs 返回某通道可由子通道覆盖的输入项（供表单渲染）；通道不支持子通道时返回业务错误。
-// 平台代收通道只返回标识类的输入项（见包注释）。
+// 平台代收通道只返回不改变收款方的标识类输入项（见包注释）。
 func (s *Service) SubInputs(ctx context.Context, channelID int64) (*model.Channel, []channel.Input, error) {
 	c, _, subs, err := s.subInputs(ctx, channelID)
 	return c, subs, err
@@ -265,12 +336,13 @@ func (s *Service) View(ctx context.Context, sc *model.SubChannel, inputs []chann
 		v.ConfigError = "子通道参数无法读取（主密钥可能已更换），请重新填写并保存"
 		return v
 	}
-	// 库里已有的子通道在平台代收通道下覆盖了凭证（规则收紧之前保存的，或通道事后从直清改成了代收）：
-	// 交易核心已不再使用它，这里把原因告诉管理员
+	// 库里已有的子通道不符合现在的规则（规则收紧之前保存的，或通道事后从直清改成了代收）：
+	// 交易核心已不再用它收款，这里把原因告诉管理员
 	if c, err := store.ChannelGet(ctx, s.d.Pool, sc.ChannelID); err == nil {
-		if p, ok := channel.Get(c.Plugin); ok && len(credentialKeys(c, p, cfg)) > 0 {
-			v.ConfigError = "该子通道在平台代收通道下覆盖了收款凭证（商户号、密钥、证书等），已停止使用。" +
-				"请重新保存以清除这些参数（只保留子商户号 / 授权令牌等标识），或把通道改为商户直清"
+		if p, ok := channel.Get(c.Plugin); ok {
+			if err := s.checkConfig(c, p, cfg); err != nil {
+				v.ConfigError = "该子通道已停止收款。" + err.Error()
+			}
 		}
 	}
 	for _, in := range inputs {
@@ -305,6 +377,9 @@ func mergeConfig(inputs, all []channel.Input, old, in map[string]string) (cfg ma
 		if i := slices.IndexFunc(all, func(d channel.Input) bool { return d.Key == k }); i >= 0 && all[i].Sub {
 			if strings.TrimSpace(v) == "" {
 				continue // 表单原样带回的空值：忽略
+			}
+			if all[i].SubPayee {
+				return nil, false, nil, model.BadRequest("该通道下的子通道不能设置「%s」：平台代收通道的款项必须进入平台账户（改变收款方请使用商户直清通道），服务商模式的参数还需要平台通道先开启服务商模式", all[i].Label)
 			}
 			return nil, false, nil, model.BadRequest("平台代收通道下的子通道不能设置「%s」：商户号、密钥、证书等收款凭证只有商户直清通道的子通道才能覆盖", all[i].Label)
 		}
@@ -423,9 +498,8 @@ func (s *Service) Create(ctx context.Context, in Input, byMerchant bool) (*model
 	if err != nil {
 		return nil, err
 	}
-	// mergeConfig 只收 inputs 里的键，这里再按规则核对一遍，防止以后有人改了上面的过滤而漏掉
-	if bad := credentialKeys(c, p, cfg); len(bad) > 0 {
-		return nil, model.BadRequest("平台代收通道下的子通道不能覆盖收款凭证")
+	if err := s.checkConfig(c, p, cfg); err != nil {
+		return nil, err
 	}
 	if sc.Config, err = s.d.Secret.SealJSON(cfg); err != nil {
 		return nil, err
@@ -530,8 +604,8 @@ func (s *Service) Update(ctx context.Context, id int64, in Input, merchantID int
 		if err != nil {
 			return nil, nil, err
 		}
-		if bad := credentialKeys(c, p, cfg); len(bad) > 0 {
-			return nil, nil, model.BadRequest("平台代收通道下的子通道不能覆盖收款凭证")
+		if err := s.checkConfig(c, p, cfg); err != nil {
+			return nil, nil, err
 		}
 		if changed {
 			sealed, err := s.d.Secret.SealJSON(cfg)
@@ -556,6 +630,11 @@ func (s *Service) Update(ctx context.Context, id int64, in Input, merchantID int
 	case in.Status != nil:
 		if *in.Status != model.SubChannelOff && *in.Status != model.SubChannelOn {
 			return nil, nil, model.BadRequest("状态取值不正确")
+		}
+		if *in.Status == model.SubChannelOn && in.Config == nil {
+			if err := s.checkStored(ctx, sc); err != nil {
+				return nil, nil, err
+			}
 		}
 		f["status"] = *in.Status
 		f["admin_locked"] = *in.Status == model.SubChannelOff
@@ -611,6 +690,11 @@ func (s *Service) SetStatus(ctx context.Context, id int64, enable bool, merchant
 			}
 		}
 	}
+	if enable {
+		if err := s.checkStored(ctx, sc); err != nil {
+			return nil, err
+		}
+	}
 	f := store.Fields{"status": to}
 	if merchantID == 0 {
 		f["admin_locked"] = !enable
@@ -644,6 +728,8 @@ func (s *Service) Review(ctx context.Context, id int64, approve bool, note strin
 			return nil, model.BadRequest("请填写驳回原因")
 		}
 		to = model.SubChannelRejected
+	} else if err := s.checkStored(ctx, sc); err != nil {
+		return nil, err
 	}
 	if _, err := store.SubChannelUpdate(ctx, s.d.Pool, id, store.Fields{"status": to, "review_note": note}); err != nil {
 		return nil, err

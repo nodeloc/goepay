@@ -98,9 +98,9 @@ func TestAdminSubChannelCRUD(t *testing.T) {
 	c.post("/sub-channels", map[string]any{"channel_id": plat.ID, "merchant_id": m.ID, "name": "代收-凭证",
 		"config": map[string]string{"secret": subTestSecret}}).fail(http.StatusBadRequest, 0)
 	c.post("/sub-channels", map[string]any{"channel_id": plat.ID, "merchant_id": m.ID, "name": "代收-凭证2",
-		"config": map[string]string{"sub_mchid": "1900000109", "secret": subTestSecret}}).fail(http.StatusBadRequest, 0)
+		"config": map[string]string{"refund_result": "success", "secret": subTestSecret}}).fail(http.StatusBadRequest, 0)
 	ps := c.post("/sub-channels", map[string]any{"channel_id": plat.ID, "merchant_id": m.ID, "name": "代收-子商户号",
-		"config": map[string]string{"sub_mchid": "1900000109"}}).ok()
+		"config": map[string]string{"refund_result": "success"}}).ok()
 	c.put("/sub-channels/"+id(int64(ps.num("sub_channel.id"))), map[string]any{
 		"config": map[string]string{"secret": subTestSecret}}).fail(http.StatusBadRequest, 0)
 }

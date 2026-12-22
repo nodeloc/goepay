@@ -95,6 +95,9 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 	if !ok {
 		return nil, model.Rejected("当前支付通道不支持API退款")
 	}
+	if err := s.checkUpstreamTradeUnique(ctx, o, plugin, ch); err != nil {
+		return nil, err
+	}
 	feeType := int64(0)
 	if s.d.Conf != nil {
 		feeType = s.d.Conf.GetInt(ctx, sysconf.KeyRefundFeeType)
@@ -183,7 +186,7 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 			r := &model.Refund{
 				RefundNo: refundNo, OutRefundNo: outRefundNo, TradeNo: lo.TradeNo, MerchantID: lo.MerchantID,
 				Amount: amount, DeductAmount: deduct, Status: model.RefundProcessing,
-				Source: in.Source, Operator: in.Operator, CreatedAt: s.now(),
+				Source: in.Source, Operator: in.Operator, Reason: refundReason(in.Reason), CreatedAt: s.now(),
 			}
 			if err := store.RefundInsert(ctx, tx, r); err != nil {
 				if db.IsUniqueViolation(err) && db.ConstraintName(err) == outRefundNoConstraint {
@@ -237,7 +240,7 @@ func (s *Service) Refund(ctx context.Context, in RefundInput) (*model.Refund, er
 	uctx, cancel := detach(ctx, upstreamRefundTimeout)
 	defer cancel()
 	res, uerr := refunder.Refund(uctx, &channel.RefundRequest{
-		Channel: ch, Order: channelOrder(o), RefundNo: rf.RefundNo, Amount: rf.Amount, Reason: in.Reason,
+		Channel: ch, Order: channelOrder(o), RefundNo: rf.RefundNo, Amount: rf.Amount, Reason: rf.Reason,
 		ForeignAmount: s.refundForeign(uctx, o, rf.RefundNo, rf.Amount),
 	})
 	return s.settleRefund(uctx, rf.RefundNo, res, uerr, false)
@@ -407,13 +410,19 @@ func chutilFirst(a, b string) string {
 // refundSucceed 是事务 B 的成功分支。from 为退款单当前应处的状态（处理中，或人工处理时的异常待人工）。
 // 幂等：退款单已不在 from 状态时什么都不做。
 func (s *Service) refundSucceed(ctx context.Context, refundNo, apiRefundNo string, from int16) error {
+	rf, err := store.RefundGet(ctx, s.d.Pool, refundNo)
+	if err != nil {
+		return err
+	}
+	// 与入账一样先按商户在进程内排队（见 keylock.go）。排不上队时照常进行：这只是削峰，不能让退款停在处理中
+	if unlock, lerr := s.payLock.lock(ctx, rf.MerchantID); lerr == nil {
+		defer unlock()
+	}
 	now := s.now()
-	return db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
-		rf, err := store.RefundGet(ctx, tx, refundNo)
-		if err != nil {
-			return err
-		}
-		// 加锁顺序与事务 A 一致：订单 → 退款单 →（钩子：分账单 → 商户）→ 商户。
+	return s.inTxRetry(ctx, func(tx pgx.Tx) error {
+		// 加锁顺序与入账（MarkPaid）、事务 A 一致：订单 → 退款单 →（钩子：分账单 → 商户）→ 商户 → 统计行。
+		// 统计行按（日、商户、通道）汇总、同一商户的单据共用，必须最后写：先写统计再等商户行，
+		// 会与已锁商户行、正要写同一统计行的入账互相等待（死锁）。
 		// 分账的退款钩子用 OnRefundTxFirst 注册、排在会锁商户行的钩子之前，见 OnRefundTxFirst。
 		o, err := store.OrderGetForUpdate(ctx, tx, rf.TradeNo)
 		if err != nil {
@@ -423,42 +432,58 @@ func (s *Service) refundSucceed(ctx context.Context, refundNo, apiRefundNo strin
 		if err != nil || !hit {
 			return err
 		}
-		if err := store.StatsAddRefundOrder(ctx, tx, model.DateOf(now), o, rf.Amount); err != nil {
-			return err
-		}
 		if err := s.runRefundTx(ctx, tx, o, rf); err != nil {
 			return err
 		}
-		if o.Refunded < o.PayAmount {
-			return nil
-		}
-		// 订单已全额退款。还有未出结果的退款（处理中 / 异常待人工）时先不收尾（它们可能失败并回滚 refunded）
-		pending, err := store.RefundProcessingCount(ctx, tx, o.TradeNo)
-		if err != nil || pending > 0 {
+		if err := s.finishFullRefund(ctx, tx, o); err != nil {
 			return err
 		}
-		if o.Status == model.OrderFrozen {
-			// 冻结时已扣回商户金额；钱全部退给买家后订单终结，不再允许解冻退回
-			if _, err := store.OrderSetStatus(ctx, tx, o.TradeNo, model.OrderFrozen, model.OrderRefunded); err != nil {
-				return err
-			}
-		}
-		if o.ChannelMode == model.ChannelModeDirect && s.d.Conf != nil && s.d.Conf.GetInt(ctx, sysconf.KeyRefundFeeType) == 0 {
-			// 直清订单全额退款：退回下单时收取的服务费。进入「全额退款且无处理中退款」是一次性的终态，不会重复退回
-			charged, err := store.BalanceRecordSumByTrade(ctx, tx, o.TradeNo, model.BalOrderFee)
-			if err != nil {
-				return err
-			}
-			if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
-				MerchantID: o.MerchantID, Direction: model.DirIncome, Amount: charged,
-				BizType: model.BalRefundFeeReturn, TradeNo: o.TradeNo, Remark: "订单全额退款，退回服务费",
-				Lines: []ledger.Line{ledger.Dr(model.AcctIncOrderFee, charged)},
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return store.StatsAddRefundOrder(ctx, tx, model.DateOf(now), o, rf.Amount)
 	})
+}
+
+// finishFullRefund 在退款成功事务内处理「订单已全额退款」的收尾：冻结订单终结、直清订单退回服务费。未退完时什么都不做。
+func (s *Service) finishFullRefund(ctx context.Context, tx pgx.Tx, o *model.Order) error {
+	if o.Refunded < o.PayAmount {
+		return nil
+	}
+	// 订单已全额退款。还有未出结果的退款（处理中 / 异常待人工）时先不收尾（它们可能失败并回滚 refunded）
+	pending, err := store.RefundProcessingCount(ctx, tx, o.TradeNo)
+	if err != nil || pending > 0 {
+		return err
+	}
+	if o.Status == model.OrderFrozen {
+		// 冻结时已扣回商户金额；钱全部退给买家后订单终结，不再允许解冻退回
+		if _, err := store.OrderSetStatus(ctx, tx, o.TradeNo, model.OrderFrozen, model.OrderRefunded); err != nil {
+			return err
+		}
+	}
+	if o.ChannelMode == model.ChannelModeDirect && s.d.Conf != nil && s.d.Conf.GetInt(ctx, sysconf.KeyRefundFeeType) == 0 {
+		// 直清订单全额退款：退回下单时收取的服务费。进入「全额退款且无处理中退款」是一次性的终态，不会重复退回
+		charged, err := store.BalanceRecordSumByTrade(ctx, tx, o.TradeNo, model.BalOrderFee)
+		if err != nil {
+			return err
+		}
+		if _, err := s.d.Ledger.Change(ctx, tx, ledger.ChangeInput{
+			MerchantID: o.MerchantID, Direction: model.DirIncome, Amount: charged,
+			BizType: model.BalRefundFeeReturn, TradeNo: o.TradeNo, Remark: "订单全额退款，退回服务费",
+			Lines: []ledger.Line{ledger.Dr(model.AcctIncOrderFee, charged)},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inTxRetry 执行事务；遇到死锁 / 序列化失败时重试（最多 3 次）。用于退款的确认与补偿：上游结果已定，不能因为一次锁冲突就丢下。
+func (s *Service) inTxRetry(ctx context.Context, fn func(pgx.Tx) error) error {
+	for attempt := 1; ; attempt++ {
+		err := db.InTx(ctx, s.d.Pool, fn)
+		if err == nil || attempt >= 3 || !db.IsRetryable(err) {
+			return err
+		}
+		s.d.Logger.WarnContext(ctx, "trade: 退款事务锁冲突，重试", "attempt", attempt, "err", err)
+	}
 }
 
 // refundFailed 是事务 B 的失败分支（补偿）：置失败、回滚 orders.refunded、撤销扩展钩子为这笔退款做过的动作
@@ -469,7 +494,7 @@ func (s *Service) refundFailed(ctx context.Context, refundNo, reason string, fro
 		reason = "上游通道拒绝了退款请求"
 	}
 	now := s.now()
-	err := db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
+	err := s.inTxRetry(ctx, func(tx pgx.Tx) error {
 		rf, err := store.RefundGet(ctx, tx, refundNo)
 		if err != nil {
 			return err
@@ -562,25 +587,32 @@ func (s *Service) refundAbnormal(ctx context.Context, refundNo, apiRefundNo, rea
 //     重发被拒绝不作为终态（首次请求可能已经退款成功，上游因「已退款」拒绝重复请求），转为异常待人工。
 //   - 两者都不是（如易支付上游：协议没有退款单号，重发可能重复退款）：不重发，转为异常待人工并告警。
 func (s *Service) RefundSync(ctx context.Context, refundNo string) (*model.Refund, error) {
-	rf, err := store.RefundGet(ctx, s.d.Pool, refundNo)
+	rf, _, err := s.refundSync(ctx, refundNo)
+	return rf, err
+}
+
+// refundSync 是 RefundSync 的实现，另外返回上游查询本身的错误（超时、验签失败等，退款单保持处理中），
+// 供 refund_query 任务统计失败、识别卡住的通道。
+func (s *Service) refundSync(ctx context.Context, refundNo string) (rf *model.Refund, upstreamErr, err error) {
+	rf, err = store.RefundGet(ctx, s.d.Pool, refundNo)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, model.NotFound("退款单不存在")
+			return nil, nil, model.NotFound("退款单不存在")
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if rf.Status != model.RefundProcessing {
-		return rf, nil
+		return rf, nil, nil
 	}
 	o, err := store.OrderGet(ctx, s.d.Pool, rf.TradeNo)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_, plugin, ch, err := s.channelFor(ctx, o)
 	if err != nil {
-		return rf, err
+		return rf, nil, err
 	}
-	req := &channel.RefundRequest{Channel: ch, Order: channelOrder(o), RefundNo: rf.RefundNo, Amount: rf.Amount,
+	req := &channel.RefundRequest{Channel: ch, Order: channelOrder(o), RefundNo: rf.RefundNo, Amount: rf.Amount, Reason: rf.Reason,
 		ForeignAmount: s.refundForeign(ctx, o, rf.RefundNo, rf.Amount)}
 	uctx, cancel := detach(ctx, upstreamRefundTimeout)
 	defer cancel()
@@ -600,20 +632,22 @@ func (s *Service) RefundSync(ctx context.Context, refundNo string) (*model.Refun
 	case canRefund && refundIdempotent(plugin):
 		res, uerr = r.Refund(uctx, req)
 		if uerr == nil && res != nil && res.Status == channel.StatusFailed {
-			return s.refundAbnormal(uctx, refundNo, res.APIRefundNo,
+			rf, err = s.refundAbnormal(uctx, refundNo, res.APIRefundNo,
 				"用原退款单号重发被上游拒绝（"+chutilFirst(res.Msg, "未说明原因")+"），首次请求可能已经退款，请到上游核实")
+			return rf, nil, err
 		}
 	case canRefund:
-		return s.refundAbnormal(uctx, refundNo, "", "该通道不支持退款查询、也不能安全重发，退款结果未知，请到上游核实")
+		rf, err = s.refundAbnormal(uctx, refundNo, "", "该通道不支持退款查询、也不能安全重发，退款结果未知，请到上游核实")
+		return rf, nil, err
 	default:
-		return rf, model.Rejected("当前支付通道不支持退款查询")
+		return rf, nil, model.Rejected("当前支付通道不支持退款查询")
 	}
 	out, err := s.settleRefund(uctx, refundNo, res, uerr, true)
 	if out != nil && out.Status == model.RefundFailed {
 		// 同步操作本身成功了（状态已收敛为失败），不把「退款失败」当作本次调用的错误
-		return out, nil
+		return out, nil, nil
 	}
-	return out, err
+	return out, uerr, err
 }
 
 func refundIdempotent(p channel.Plugin) bool {

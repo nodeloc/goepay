@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,10 @@ func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.Pai
 		if unlock, lerr = s.payLock.lock(ctx, cur.MerchantID); lerr != nil {
 			return nil, lerr // 请求已取消或排队已满（503，上游稍后重发）
 		}
+		// 正常路径在事务结束后立即释放（见下，提交后的工作不占着锁）；事务里 panic 时由 defer 兜底，
+		// 否则这个商户在本进程里再也无法入账
+		unlock = sync.OnceFunc(unlock)
+		defer unlock()
 	}
 	paidAt := s.now()
 	err := db.InTx(ctx, s.d.Pool, func(tx pgx.Tx) error {
@@ -112,6 +117,10 @@ func (s *Service) MarkPaid(ctx context.Context, tradeNo string, paid channel.Pai
 			s.d.Conf.GetBool(ctx, sysconf.KeyBlacklistAutoRefund) &&
 			s.d.Risk.IsBlacklisted(ctx, model.BlackBuyer, o.Buyer) {
 			autoRefund = true
+			// 与入账同一事务落库：同步跳转、手动重发都据此不再给出签名的支付成功参数
+			if err := store.OrderSetIntercepted(ctx, tx, o.TradeNo, true); err != nil {
+				return err
+			}
 		}
 		if needsCallback(o) && !autoRefund {
 			if _, err := store.NotifyTaskInsert(ctx, tx, o.TradeNo, o.MerchantID, paidAt); err != nil {
