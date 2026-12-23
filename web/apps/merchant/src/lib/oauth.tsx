@@ -11,8 +11,8 @@ import { CODE, isCode } from './format';
  */
 
 export const PROVIDER_NAME: Record<OAuthProvider, string> = { wechat: '微信', alipay: '支付宝' };
-/** PayMethod 组件用的支付方式名（借用其品牌色标记） */
-export const PROVIDER_MARK: Record<OAuthProvider, string> = { wechat: 'wxpay', alipay: 'alipay' };
+/** PayMethod 组件用的图标名 */
+export const PROVIDER_MARK: Record<OAuthProvider, string> = { wechat: 'wechat', alipay: 'alipay' };
 
 /** SPA 的 basename（/merchant），用于把服务端带回的 `next`（/merchant/...）换成路由地址。 */
 const BASENAME = import.meta.env.BASE_URL.replace(/\/$/, '');

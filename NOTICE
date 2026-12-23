@@ -11,3 +11,11 @@ source code availability for the MPL-2.0 component
 (github.com/go-sql-driver/mysql, used unmodified), is in
 THIRD_PARTY_LICENSES.md. Docker images ship these files under
 /usr/share/doc/goepay/.
+
+The payment method icons (web/packages/ui/src/icons/pay/ and
+internal/api/paypage/static/icons/) depict trademarks of their respective
+owners and are used only to identify the corresponding payment methods; they
+are not covered by the Apache License of this project and imply no
+endorsement. Vector sources: Simple Icons, gilbarbara/logos and
+cryptocurrency-icons (all CC0-1.0), Wikimedia Commons (public domain), and the
+WeChat Pay and JD.com websites.

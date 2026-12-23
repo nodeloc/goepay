@@ -127,16 +127,15 @@ export function statusOptions(kind: StatusKind, all: boolean | string = true): {
 }
 
 /** 支付方式调用值 → 展示信息（pay_types.name；未知的按原值显示）。 */
-export const PAY_TYPES: Record<string, { label: string; mark: string; className: string }> = {
-  alipay: { label: '支付宝', mark: '支', className: 'alipay' },
-  wxpay: { label: '微信支付', mark: '微', className: 'wxpay' },
-  qqpay: { label: 'QQ钱包', mark: 'Q', className: 'qqpay' },
-  bank: { label: '银联支付', mark: '银', className: 'bank' },
+export const PAY_TYPES: Record<string, { label: string }> = {
+  alipay: { label: '支付宝' },
+  wxpay: { label: '微信支付' },
+  qqpay: { label: 'QQ钱包' },
+  bank: { label: '银联支付' },
 };
 
-export function payTypeMeta(name: string | null | undefined, showName?: string | null): { label: string; mark: string; className: string } {
-  const known = name ? PAY_TYPES[name] : undefined;
-  if (known) return showName ? { ...known, label: showName } : known;
-  const label = showName || name || '-';
-  return { label, mark: Array.from(label)[0]?.toUpperCase() ?? '?', className: 'other' };
+/** mark 是没有品牌图标时色块里显示的首字。 */
+export function payTypeMeta(name: string | null | undefined, showName?: string | null): { label: string; mark: string } {
+  const label = showName || (name && PAY_TYPES[name]?.label) || name || '-';
+  return { label, mark: Array.from(label)[0]?.toUpperCase() ?? '?' };
 }

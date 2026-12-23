@@ -154,7 +154,7 @@ func TestTemplatesParse(t *testing.T) {
 // 「币种.网络」形式的调用值（BEpusdt 的交易类型）按币种取图标；其余未知调用值用通用图标。
 func TestPayIconURL(t *testing.T) {
 	cases := map[string]string{
-		"alipay": "icons/alipay.svg", "usdt": "icons/usdt.svg", "usdt.trc20": "icons/usdt.svg", "usdt.bep20": "icons/usdt.svg",
+		"alipay": "icons/alipay.svg", "douyinpay": "icons/douyinpay.svg", "stripe": "icons/stripe.svg", "usdt": "icons/usdt.svg", "usdt.trc20": "icons/usdt.svg", "usdt.bep20": "icons/usdt.svg",
 		"usdc.polygon": "icons/generic.svg", "tron.trx": "icons/generic.svg", "custom": "icons/generic.svg", "": "icons/generic.svg",
 		"../x.usdt": "icons/generic.svg",
 	}

@@ -570,7 +570,7 @@ function OAuthBindings() {
       <div className="mc-kv">
         {items.map((b) => (
           <div className="mc-kv-row" key={b.provider}>
-            <PayMethod name={PROVIDER_MARK[b.provider]} markOnly size="lg" />
+            <PayMethod name={PROVIDER_MARK[b.provider]} showName={PROVIDER_NAME[b.provider]} markOnly size="lg" />
             <div className="mc-kv-text">
               <span className="mc-kv-title">
                 {b.title}

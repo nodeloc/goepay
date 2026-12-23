@@ -325,7 +325,7 @@ export default function Login() {
     const name = PROVIDER_NAME[bind.provider];
     body = (
       <div className="gp-auth-form">
-        <PayMethod name={PROVIDER_MARK[bind.provider]} markOnly size="lg" />
+        <PayMethod name={PROVIDER_MARK[bind.provider]} showName={name} markOnly size="lg" />
         <AuthHead title={T.unboundTitle(name)} sub={`${T.unboundSub(name, bind.nickname)}${bind.canRegister ? T.unboundSubReg : ''}`} />
         <Button variant="primary" size="lg" block onClick={backToCredentials}>
           {T.unboundLogin}
@@ -454,7 +454,7 @@ export default function Login() {
             <div className="mc-auth-oauth">
               {oauthProviders.map((p) => (
                 <Button key={p} loading={oauthBusy === p} disabled={oauthBusy !== null && oauthBusy !== p} onClick={() => void oauth(p)}>
-                  <PayMethod name={PROVIDER_MARK[p]} markOnly />
+                  <PayMethod name={PROVIDER_MARK[p]} showName={PROVIDER_NAME[p]} markOnly />
                   {T.oauthLogin(PROVIDER_NAME[p])}
                 </Button>
               ))}

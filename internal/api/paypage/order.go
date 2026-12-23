@@ -99,7 +99,7 @@ func (h *Handler) orderView(ctx context.Context, o *model.Order) orderView {
 
 // payIcons 是内置的支付方式图标（static/icons 下的文件名），未知支付方式用通用图标。
 var payIcons = map[string]bool{
-	"alipay": true, "wxpay": true, "qqpay": true, "bank": true, "jdpay": true, "paypal": true, "usdt": true,
+	"alipay": true, "wxpay": true, "qqpay": true, "bank": true, "jdpay": true, "paypal": true, "douyinpay": true, "stripe": true, "usdt": true,
 }
 
 func payIconURL(name string) string {

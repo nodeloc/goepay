@@ -275,6 +275,10 @@ svg.pa-icon { overflow: visible; }
 .gp-split > * { min-width: 0; }
 .pa-alert > .pa-btn, .pa-alert > .pa-icon-btn { flex: none; }
 .pa-avatar--lg { width: 48px; height: 48px; font-size: 18px; }
+/* 首个子项是图片时基线取图片底边，会把整行文字顶高，这里不按基线对齐 */
+.pa-method { vertical-align: top; }
+.pa-method-icon { width: 18px; height: 18px; flex: none; object-fit: contain; }
+.pa-method-icon--lg { width: 28px; height: 28px; }
 .pa-method-mark--lg { width: 28px; height: 28px; font-size: 14px; border-radius: var(--radius-sm); }
 .pa-method-mark--other { background: var(--chart-6); }
 .gp-copy { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }

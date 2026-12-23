@@ -376,7 +376,12 @@ export default function Kitchen() {
           <PayMethod name="wxpay" />
           <PayMethod name="qqpay" />
           <PayMethod name="bank" />
-          <PayMethod name="usdt" showName="自定义方式" />
+          <PayMethod name="jdpay" showName="京东支付" />
+          <PayMethod name="paypal" showName="PayPal" />
+          <PayMethod name="douyinpay" showName="抖音支付" />
+          <PayMethod name="stripe" showName="国际支付" />
+          <PayMethod name="usdt" showName="USDT" />
+          <PayMethod name="custom" showName="自定义方式" />
           <Spinner />
           <Delta value="+8.2%" dir="up" />
           <Delta value="-2.1%" dir="down" />
