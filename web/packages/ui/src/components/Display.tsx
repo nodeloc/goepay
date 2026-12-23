@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type HTMLAttributes, t
 import { Link, type LinkProps } from 'react-router';
 import { cx } from '../cx';
 import { formatMoney } from '../format/money';
+import { payIcon } from '../icons/pay';
 import { payTypeMeta, statusMeta, type StatusKind, type Tone } from '../format/status';
 import { Icon, type IconName } from '../icons/Icon';
 import { M } from '../locale';
@@ -178,16 +179,19 @@ export interface PayMethodProps {
   name: string | null | undefined;
   /** 后端返回的展示名（优先于内置名称） */
   showName?: string | null;
-  /** 只显示色块，不显示文字 */
+  /** 只显示图标，不显示文字 */
   markOnly?: boolean;
   size?: 'md' | 'lg';
 }
 
-/** 支付方式：色块首字 + 名称（.pa-method）。 */
+/** 支付方式：品牌图标 + 名称（.pa-method）；没有内置图标的用色块首字。 */
 export function PayMethod({ name, showName, markOnly, size = 'md' }: PayMethodProps) {
   const meta = payTypeMeta(name, showName);
-  const mark = (
-    <span className={cx('pa-method-mark', `pa-method-mark--${meta.className}`, size === 'lg' && 'pa-method-mark--lg')} aria-hidden={markOnly ? undefined : true} title={markOnly ? meta.label : undefined}>
+  const icon = payIcon(name);
+  const mark = icon ? (
+    <img src={icon} className={cx('pa-method-icon', size === 'lg' && 'pa-method-icon--lg')} alt={markOnly ? meta.label : ''} title={markOnly ? meta.label : undefined} />
+  ) : (
+    <span className={cx('pa-method-mark', 'pa-method-mark--other', size === 'lg' && 'pa-method-mark--lg')} aria-hidden={markOnly ? undefined : true} title={markOnly ? meta.label : undefined}>
       {meta.mark}
     </span>
   );
