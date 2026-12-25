@@ -13,7 +13,7 @@
 # （--platform=$BUILDPLATFORM，Go 按 TARGETOS / TARGETARCH 交叉编译），只有最后的运行镜像按目标平台组装。
 
 # ---------------------------------------------------------------- 1. 前端（管理后台 + 商户中心）
-FROM --platform=$BUILDPLATFORM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS web
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web
 WORKDIR /src/web
 # 先只拷贝依赖清单，充分利用层缓存
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
