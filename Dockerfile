@@ -43,7 +43,7 @@ ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/goepay ./cmd/goepay
 
 # ---------------------------------------------------------------- 3. 运行镜像
-FROM alpine:3.23.8@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # CA 证书：请求上游支付机构与商户回调地址需要；tzdata：日志与运维工具使用（业务时区在程序内固定为 UTC+8）
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 goepay \
